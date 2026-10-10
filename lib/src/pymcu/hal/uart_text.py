@@ -204,10 +204,36 @@ def _f32_decimal_exp(num: float, dec_exp: int16) -> float:
     # scaling primitive both the digit search below and its round-trip check
     # call use -- format and verify share one source of rounding, same as
     # MicroPython's own formatter and parser do (both call mp_decimal_exp).
+    #
+    # DELIBERATE DIVERGENCE from real MicroPython for a subnormal num: real
+    # MicroPython's own mp_decimal_exp (py/parsenum.c, the
+    # MICROPY_FLOAT_FORMAT_IMPL_APPROX branch, `res.p.exp += dec_exp;`) adds
+    # dec_exp into the exponent field exactly like this does, without first
+    # checking whether that field is already zero. A subnormal's field holds
+    # 0.mantissa, not the 1.mantissa a normal float's field means, so adding
+    # to it treats a value far below 2**-126 as if it were close to it --
+    # confirmed on a real MICROPY_FLOAT_IMPL_FLOAT unix build, where bits
+    # 0x1 and 0x2 (two different subnormals) both print the same wrong
+    # "4.29496618e-44". MicroPython being wrong here is not a reason for
+    # this to match it: a value printed wrong does not get to stay, so this
+    # normalizes a subnormal num first instead of inheriting that bug.
     if dec_exp == 0 or num == 0.0:
         return num
     b: uint32 = bitcast(uint32, num)
-    exp: int16 = int16((b >> 23) & 255) + dec_exp
+    sub: int16 = 0
+    if (b >> 23) & 255 == 0:
+        # Promote to the equivalent normal float by a real multiply by
+        # 2**23. That multiply is exact -- a power of two only shifts the
+        # exponent, it cannot change which bits are set -- so every
+        # subnormal lands in the normal range afterward: the smallest,
+        # 2**-149, becomes exactly 2**-126, the smallest normal, and the
+        # largest subnormal lands just under 2**-103. Fold the 23 back out
+        # of the SAME integer add used for dec_exp below instead of costing
+        # a second real divide.
+        nf: float = num * 8388608.0
+        b = bitcast(uint32, nf)
+        sub = 23
+    exp: int16 = int16((b >> 23) & 255) + dec_exp - sub
     b2: uint32 = (b & 2155872255) | (uint32(exp) & 255) << 23
     res: float = bitcast(float, b2)
     if dec_exp < 0 and dec_exp >= -10:
