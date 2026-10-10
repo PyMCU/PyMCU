@@ -110,7 +110,7 @@ class Narrow(ast.NodeTransformer):
         return node
 
 
-FUNCS = ("_f32_pow5", "_f32_decimal_exp", "_f32_order", "_f32_repr")
+FUNCS = ("_f32_pow5", "_f32_decimal_exp", "_f32_order", "_f32_emit_digits", "_f32_repr")
 
 
 def _load():

@@ -247,6 +247,24 @@ def _f32_order(f: float) -> int16:
     return e
 
 
+def _f32_emit_digits(out: bytearray, pos: uint8, xd: bytearray, nd: int8, start: int8, count: int8) -> uint8:
+    # Emits `count` digits of xd (which holds the significant digits LEAST
+    # significant first, as _f32_repr builds it) in MOST-significant-first
+    # order, skipping the first `start` of them: digit xd[nd-1-start] is
+    # written first, then xd[nd-1-start-1], and so on for `count` digits.
+    # Every output-format branch in _f32_repr below needs exactly this walk
+    # (the whole digit string, or everything after the first digit, or
+    # everything after the decimal point) and used to hand-unroll its own
+    # copy of the same loop; one shared non-inline routine instead of up to
+    # six near-identical ones.
+    i: int8 = 0
+    while i < count:
+        out[pos] = xd[nd - 1 - start - i] + 48
+        pos = pos + 1
+        i = i + 1
+    return pos
+
+
 def _f32_repr(value: float, out: bytearray) -> uint8:
     # print(value)/str(value)/repr(value) for an IEEE-754 binary32, following
     # MicroPython's ACTUAL float32 print algorithm (py/formatfloat.c's
@@ -350,11 +368,7 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
         if nd > 1:
             out[pos] = 46
             pos = pos + 1
-            i3: int8 = 1
-            while i3 < nd:
-                out[pos] = xd[nd - 1 - i3] + 48
-                pos = pos + 1
-                i3 = i3 + 1
+            pos = _f32_emit_digits(out, pos, xd, nd, 1, nd - 1)
         out[pos] = 101
         pos = pos + 1
         ex: int8 = decpt - 1
@@ -380,19 +394,11 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
             out[pos] = 48
             pos = pos + 1
             i4 = i4 + 1
-        i4 = 0
-        while i4 < nd:
-            out[pos] = xd[nd - 1 - i4] + 48
-            pos = pos + 1
-            i4 = i4 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, nd)
     elif nd <= decpt:
         # ddd000.0 -- the digits, zero-padded out to the point, then '.0'.
-        i5: int8 = 0
-        while i5 < nd:
-            out[pos] = xd[nd - 1 - i5] + 48
-            pos = pos + 1
-            i5 = i5 + 1
-        i5 = nd
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, nd)
+        i5: int8 = nd
         while i5 < decpt:
             out[pos] = 48
             pos = pos + 1
@@ -403,17 +409,10 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
         pos = pos + 1
     else:
         # dd.ddd -- the point lands inside the digits.
-        i6: int8 = 0
-        while i6 < decpt:
-            out[pos] = xd[nd - 1 - i6] + 48
-            pos = pos + 1
-            i6 = i6 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, decpt)
         out[pos] = 46
         pos = pos + 1
-        while i6 < nd:
-            out[pos] = xd[nd - 1 - i6] + 48
-            pos = pos + 1
-            i6 = i6 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, decpt, nd - decpt)
     return pos
 
 
