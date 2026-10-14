@@ -11666,7 +11666,12 @@ public partial class IRGenerator
                         : constantVariables.TryGetValue(srcName, out int scv)
                             ? WidestElemType(new List<int> { scv }) : DataType.UINT8);
                 variableTypes[dstName] = dt;
-                Emit(new Copy(new Variable(srcName, dt), new Variable(dstName, dt)));
+                // The slot is read at the width the callee wrote it. Naming it at the TARGET's
+                // width filed one slot under two widths (an `int` the callee wrote at 16 bits,
+                // read at the 32 an unannotated local widened to), and the backend homes a name
+                // once; the Copy itself widens or truncates into the target.
+                DataType slotDt = variableTypes.TryGetValue(srcName, out var declaredSlotDt) ? declaredSlotDt : dt;
+                Emit(new Copy(new Variable(srcName, slotDt), new Variable(dstName, dt)));
                 if (constantVariables.TryGetValue(srcName, out int cVal)) constantVariables[dstName] = cVal;
 
                 // The tuple-return counterpart of a buffer-Optional parameter's tag
