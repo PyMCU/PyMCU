@@ -1402,6 +1402,12 @@ public partial class IRGenerator
             && TryResolveModuleGetattr(getattrCall) is { } getattrRes)
             return IsNoneValued(getattrRes);
 
+        // `obj.prop` where `prop` is a @property whose getter returns None on every path: the read
+        // is None the way a call to a None-returning function is, so `if obj.prop:` is decided
+        // here instead of testing the byte the getter's result slot happens to hold.
+        if (e is MemberAccessExpr propRead && PropertyGetterReturnsNone(propRead))
+            return true;
+
         // `obj.field is None`: a field assigned None is tracked under its flattened name
         // (<base>_<field>) by EmitMemberAssign. Resolve the same name without emitting code.
         if (e is MemberAccessExpr ma && ma.Object is VariableExpr mo)
@@ -6497,6 +6503,22 @@ public partial class IRGenerator
             }) is { } cls
            && ResolveMROPropertyClass(cls, expr.Member) is { } propCls
            && propertyGetters.Contains(propCls + "." + expr.Member);
+
+    // A property read whose getter returns None on every path (ReturnsOnlyNone, recorded by the scan).
+    private bool PropertyGetterReturnsNone(MemberAccessExpr expr)
+    {
+        if (propertyGetters.Count == 0) return false;
+        string? cls = expr.Object switch
+        {
+            VariableExpr recv => InstanceClassOfName(recv.Name),
+            MemberAccessExpr fieldRecv => FieldInstanceClass(fieldRecv),
+            _ => null,
+        };
+        return cls != null
+            && ResolveMROPropertyClass(cls, expr.Member) is { } propCls
+            && propertyGetters.Contains(propCls + "." + expr.Member)
+            && noneReturningFunctions.Contains(propCls + "_" + expr.Member);
+    }
 
     // The AST of `<instance>.<member>`, resolved through the MRO. Null when the name is not
     // an instance or its class has no such method.
