@@ -75,6 +75,23 @@ public class ConditionalCompilatorTests
     }
 
     [Fact]
+    public void If_ADefInTheChosenBranch_BecomesAModuleFunction()
+    {
+        var prog = EmptyProgram();
+        BindChips(prog, "__CHIP__");
+        var chosen = new FunctionDef("f", new List<Param>(), "None", MakeBlock());
+        var dead = new FunctionDef("f", new List<Param>(), "None", MakeBlock());
+        prog.GlobalStatements.Add(new IfStmt(
+            new BinaryExpr(new MemberAccessExpr(new VariableExpr("__CHIP__"), "arch"), BinaryOp.Equal, new StringLiteral("pic")),
+            MakeBlock(dead), elseBranch: MakeBlock(chosen)));
+
+        new ConditionalCompilator(AvrConfig()).Process(prog);
+
+        prog.GlobalStatements.Should().BeEmpty();
+        prog.Functions.Should().ContainSingle().Which.Should().BeSameAs(chosen);
+    }
+
+    [Fact]
     public void If_FalseBranch_IsEliminated_WhenConditionDoesNotMatch()
     {
         var prog = EmptyProgram();
