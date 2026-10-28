@@ -252,6 +252,66 @@ public partial class IRGenerator
             valueTrackingAliases.Clear();
         }
         NoteInstructionForIndexChecks(inst);
+        // RFC 0015: a Copy moves the pointer half of a buffer pair, so the
+        // length fact rides with it -- the pair is a VALUE, not a name
+        // property. A Copy from a name with no fact clears the target's (the
+        // rebind ended its buffer life); a Variable/Constant fact is shared
+        // outright while a Temporary one mints the target's own `__len` slot
+        // (the scratch it names can be dead by the time the fact is read).
+        if (inst is Copy { Dst: Variable or Temporary } cp)
+        {
+            string copyDst = cp.Dst is Variable cdv ? cdv.Name : ((Temporary)cp.Dst).Name;
+            Val? copyFact = BufferLenOfVal(cp.Src);
+            if (copyFact is Temporary) NoteBufferLen(copyDst, copyFact);
+            else ShareBufferLen(copyDst, copyFact);
+
+            // An arena OFFSET scalar moves the same way: `r[0]`'s tuple slot, an
+            // iret_ result slot, `x = buf` -- every new holder of the value is a
+            // name `buf[i]`/`len(buf)` resolves through arena.read8, exactly the
+            // propagation Assign.cs already performs for a VariableExpr source.
+            // A copy from a non-arena source ends the dst's buffer life.
+            if (cp.Src is Variable arenaCopySrc && arenaBufferNames.Contains(arenaCopySrc.Name))
+            {
+                arenaBufferNames.Add(copyDst);
+                if (arenaBufferLenVar.TryGetValue(arenaCopySrc.Name, out var arenaCopyLen))
+                    arenaBufferLenVar[copyDst] = arenaCopyLen;
+            }
+            else if (arenaBufferNames.Remove(copyDst))
+                arenaBufferLenVar.Remove(copyDst);
+
+            // The same move carries the rest of the value's metadata: a heap
+            // list's element maps and an element's class tag. `x = f()` keeps
+            // the call's result temp as an alias target even when the
+            // optimizer folds the copy into the call's own dst, so the maps
+            // must live on `x` itself -- reads resolve the name, not the
+            // temp the fold left unwritten.
+            if (cp.Src is Variable or Temporary)
+            {
+                string copySrc = cp.Src is Variable csvv ? csvv.Name : ((Temporary)cp.Src).Name;
+                if (listVarElemTypes.TryGetValue(copySrc, out var copyElemDt))
+                {
+                    listVarElemTypes[copyDst] = copyElemDt;
+                    if (listVarElemClass.TryGetValue(copySrc, out var copyElemCls))
+                        listVarElemClass[copyDst] = copyElemCls;
+                    if (listInnerElemTypes.TryGetValue(copySrc, out var copyInnerDt))
+                        listInnerElemTypes[copyDst] = copyInnerDt;
+                    if (listElemRuntimeBufPair.Contains(copySrc))
+                        listElemRuntimeBufPair.Add(copyDst);
+                }
+                // The class tag moves only when the VALUE is the instance -- a
+                // collapsed single-field handle, where the copied scalar IS the
+                // object. A copy of a multi-field instance moves its
+                // representative scalar only; tagging the target as the class
+                // would let `param.field` read storage nothing wrote, which is
+                // the exact miscompile the unannotated-parameter refusal guards.
+                if (factoryHandleInstances.Contains(copySrc))
+                {
+                    factoryHandleInstances.Add(copyDst);
+                    if (instanceClasses.TryGetValue(copySrc, out var copyCls))
+                        instanceClasses[copyDst] = copyCls;
+                }
+            }
+        }
         CheckSlotWrite(inst);
         currentInstructions.Add(inst);
         if (inst is ExnRecordMark { Restore: true } recordMark)

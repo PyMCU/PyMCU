@@ -3624,6 +3624,12 @@ public partial class IRGenerator
         optionalMembersByName.Remove(paramName);
         narrowedOptionals.Remove(paramName);
         bytearrayParams.Remove(paramName);
+        // RFC 0015: the pair's pointer half is the same fact -- an argument
+        // carrying a buffer length IS a byte pointer whichever union shape the
+        // tag check below finds (or does not find). Without it `param[i]` in
+        // the expansion kept only the argument's class tag and misdispatched
+        // to a `__getitem__` the class never wrote.
+        if (BufferLenOfVal(argVal) != null) bytearrayParams.Add(paramName);
         if (argName.Length > 0 && TagOfVal(argVal) is { } srcTag)
         {
             optionalTagSlots[paramName] = srcTag;

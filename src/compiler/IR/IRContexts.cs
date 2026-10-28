@@ -40,6 +40,11 @@ public class InlineContext
     // ResultListElem for the same reason -- listVarElemClass is rebuilt at branch joins.
     public string? ResultListElemClass { get; set; }
 
+    // RFC 0015: the returned list's elements physically store pointer+length
+    // when their type can hold a buffer -- the caller must index them four
+    // bytes wide, the same stride the callee's own appends used.
+    public bool ResultListElemPair { get; set; }
+
     // RFC 0009: the tag byte an `-> Optional[X]` callee's result carries. Minted alongside
     // ResultTemp when the callee's declared return members include None; each return writes
     // the member index into it (None is the last member, a payload is index 0).

@@ -1698,13 +1698,22 @@ public partial class IRGenerator
                             + "caller through a parameter.", tup.Elements[k]);
 
                     if (!noneInBufferOptionalSlot) (ctx.ReturnedScalarSlots ??= new()).Add(k);
+                    // A buffer element's slot carries the POINTER half of the pair:
+                    // `Variable(array)` on fixed storage copies byte 0, not the base
+                    // address -- the pair moves whole (ptr into the slot, len fact
+                    // onto the slot's name) so `t = f(); t[0][i]` reads the buffer.
+                    Val? retBufLen = BufferLenOfVal(elemVal);
+                    if (retBufLen != null) elemVal = BufferPtrOfVal(elemVal) ?? elemVal;
                     // The result slots carry the annotated element widths when the callee
                     // declared them (see EmitInlineFunctionCall); the element's own width
                     // otherwise, so a uint16 member does not truncate to uint8.
-                    DataType dt = variableTypes.TryGetValue(ctx.ResultVars[k], out var slotDt)
-                        ? slotDt : GetValType(elemVal);
+                    DataType dt = retBufLen != null
+                        ? DataType.UINT16
+                        : variableTypes.TryGetValue(ctx.ResultVars[k], out var slotDt)
+                            ? slotDt : GetValType(elemVal);
                     variableTypes[ctx.ResultVars[k]] = dt;
                     Emit(new Copy(elemVal, new Variable(ctx.ResultVars[k], dt)));
+                    if (retBufLen != null) ShareBufferLen(ctx.ResultVars[k], retBufLen);
                     // Several `return` arms inside this one expansion write the same
                     // result slot: a constant entry an earlier arm filed keeps that
                     // value unless it is cleared here, and a later `x = t__k` read
@@ -2076,6 +2085,13 @@ public partial class IRGenerator
                         ctx.ResultListElemClass = retListCls;
                         listVarElemClass[ctx.ResultTemp.Name] = retListCls;
                     }
+                    // RFC 0015: and the element stride -- the elements physically
+                    // store pointer+length when the element type carries a buffer.
+                    if (ListReturnElemIsPair(stmt.Value, val))
+                    {
+                        ctx.ResultListElemPair = true;
+                        listElemRuntimeBufPair.Add(ctx.ResultTemp.Name);
+                    }
                     // The result temp carries the source's mutability class too, so a
                     // caller that prints it (or binds it to a name) sees a tuple where
                     // the value is one -- same freshness guard as the assign path.
@@ -2178,7 +2194,14 @@ public partial class IRGenerator
                     && declRet.StartsWith("list[") && declRet.EndsWith("]")
                     && outListElem != DataType.UNKNOWN
                     && DataTypeExtensions.StringToDataType(declRet[5..^1]) is var declElem
-                    && declElem != outListElem)
+                    && (declElem == DataType.UNKNOWN
+                        // `-> list[Cls]`: the element is a class, not a width --
+                        // compare classes (a single-field class stores its one
+                        // field, whose DataType is the width the check above
+                        // would wrongly refuse).
+                        ? !(QualifiedClassKey(declRet[5..^1]) is { } declCls
+                            && ListReturnElemClass(stmt.Value, val) == declCls)
+                        : declElem != outListElem))
                     throw UserError(
                         $"this returns a list of {outListElem.ToString().ToLowerInvariant()}, but the " +
                         $"function returns {declRet}; declare the list the same way, like " +
@@ -2186,6 +2209,11 @@ public partial class IRGenerator
                 funcListReturnElems[currentFunction] = outListElem;
                 if (ListReturnElemClass(stmt.Value, val) is { } outListCls)
                     funcListReturnClass[currentFunction] = outListCls;
+                // RFC 0015: the element pair stride crosses the outlined-call
+                // boundary under the function's own name, the way the element
+                // class does -- the call site binds it onto the result's key.
+                if (ListReturnElemIsPair(stmt.Value, val))
+                    funcListReturnElemPair.Add(currentFunction);
             }
             // An unannotated return whose inference found no type ("void") still hands the
             // value back in the return register, where the caller reads a byte.

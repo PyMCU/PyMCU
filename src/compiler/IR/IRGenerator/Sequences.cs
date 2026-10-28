@@ -957,6 +957,19 @@ public partial class IRGenerator
                 : constantVariables.TryGetValue(src, out int srcConst)
                     ? WidestElemType(new List<int> { srcConst })
                     : DataType.UINT8;
+            // A buffer element's slot holds the POINTER half of the pair, not
+            // the source name's byte value: `Variable(src)` on array storage
+            // copies byte 0. The length fact moves whole into `dst`'s pair.
+            if (BufferLenOfName(src) is Val tupLen
+                && BufferPtrOfName(src) is Val tupPtr)
+            {
+                Emit(new Copy(tupPtr, new Variable(dst, DataType.UINT16)));
+                variableTypes[dst] = DataType.UINT16;
+                widest = DataType.UINT16;
+                elems.Add(dst);
+                NoteBufferLen(dst, tupLen);
+                continue;
+            }
             Emit(new Copy(new Variable(src, dt), new Variable(dst, dt)));
             variableTypes[dst] = dt;
             if (constantVariables.TryGetValue(src, out int cv)) constantVariables[dst] = cv;

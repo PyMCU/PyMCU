@@ -812,9 +812,20 @@ public partial class IRGenerator
                             // o.m())` printed the heap pointer.
                             if (rt is { } oRt && oRt.StartsWith("list[") && oRt.EndsWith("]"))
                             {
-                                listVarElemTypes[oDst.Name] =
-                                    DataTypeExtensions.StringToDataType(oRt[5..^1]);
+                                listVarElemTypes[oDst.Name] = ListElemDataType(oRt[5..^1]);
                                 variableTypes[oDst.Name] = DataType.GC_REF;
+                                // The single-field-class tag, same as the
+                                // append side records -- an element read re-tags
+                                // the handle it loads.
+                                if (QualifiedClassKey(oRt[5..^1]) is { } oElemCls
+                                    && classFieldLayout.TryGetValue(oElemCls, out var oElemLay)
+                                    && oElemLay.Count == 1)
+                                    listVarElemClass[oDst.Name] = oElemCls;
+                                // RFC 0015: a declared buffer-carrying element
+                                // type fixes the stride the callee's appends
+                                // already chose -- pointer+len, four bytes.
+                                if (ListElemTypeCarriesPair(oRt[5..^1]))
+                                    listElemRuntimeBufPair.Add(oDst.Name);
                             }
                             return oDst;
                         }
@@ -1947,6 +1958,34 @@ public partial class IRGenerator
             }
 
             Val argEvaluated = VisitExpression(arg);
+            // RFC 0004: an arena-backed buffer's variable stores an OFFSET into _arena, but
+            // an outlined callee's bytearray parameter is an indirect byte pointer (the
+            // BytearrayLoad its `buf[i]` lowers to dereferences it). Marshal the absolute
+            // address -- `_arena + off` -- so the callee reads the argument exactly like a
+            // fixed-array one. Inline callees keep the offset: the inline binding registers
+            // the parameter in arenaBufferNames and `buf[i]` there resolves through
+            // arena.read8, which is itself offset arithmetic.
+            if (arg is VariableExpr arenaArgVe
+                && TryResolveArenaBuffer(arenaArgVe.Name, out string arenaArgQ))
+            {
+                var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
+                    ? DataType.UINT32 : DataType.UINT16);
+                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                    new Variable(arenaArgQ, DataTypeExtensions.PointerWidth >= 4
+                        ? DataType.UINT32 : DataType.UINT16), arenaPtr));
+                argEvaluated = arenaPtr;
+            }
+            else if (arg is MemberAccessExpr arenaArgMem
+                && TryResolveArenaBufferField(arenaArgMem.Object, arenaArgMem.Member,
+                    out string arenaFieldQ))
+            {
+                var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
+                    ? DataType.UINT32 : DataType.UINT16);
+                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                    new Variable(arenaFieldQ, DataTypeExtensions.PointerWidth >= 4
+                        ? DataType.UINT32 : DataType.UINT16), arenaPtr));
+                argEvaluated = arenaPtr;
+            }
             // A field holding a fixed array reaches here through an inline binding as a
             // Variable naming the storage (`self.temp` -> `buf` -> the array's flat var).
             // Copying that Variable hands the callee the array's first byte where it needs
@@ -2321,6 +2360,14 @@ public partial class IRGenerator
         lastCallReturnListElem = funcListReturnElems.TryGetValue(callee, out var flre)
             ? flre : (DataType?)null;
         lastCallReturnListClass = funcListReturnClass.TryGetValue(callee, out var flrc) ? flrc : null;
+        // RFC 0015: whether the result's elements store pointer+length. Two
+        // sources, same answer by construction: the callee's own body when it
+        // already lowered (funcListReturnElemPair), and the declared `-> list[T]`
+        // text, which is the one that can answer at a call site lowered first.
+        lastCallReturnElemPair = funcListReturnElemPair.Contains(callee)
+            || (rType is { Length: > 0 } rtPair && rtPair.StartsWith("list[")
+                && rtPair.EndsWith("]")
+                && ListElemTypeCarriesPair(rtPair.Substring(5, rtPair.Length - 6)));
         // The callee's body has not been compiled yet and its def does not say it returns a
         // list: nothing here can type the result. Refused rather than lowered as the void
         // call it used to be, whose result `print(f())` read out of a stale register.
@@ -2357,6 +2404,22 @@ public partial class IRGenerator
         {
             instanceClasses[dstC.Name] = rType;
             factoryHandleInstances.Add(dstC.Name);
+            // RFC 0015: a factory whose one field is a buffer returns that
+            // field's pointer -- the result's pair is the pair of the argument
+            // the constructor stored there.
+            if (classFieldLayout.TryGetValue(rType, out var facLay)
+                && facLay.Count == 1 && DeclaredTypeIsBuffer(facLay[0].Type))
+            {
+                int facIdx = 0;
+                if (!string.IsNullOrEmpty(facLay[0].SourceParam)
+                    && functionParams.TryGetValue(rType + "___init__", out var facInitParams))
+                {
+                    int pi = facInitParams.IndexOf(facLay[0].SourceParam);
+                    if (pi >= 1) facIdx = pi - 1;
+                }
+                if (facIdx < argValuesL.Count && BufferLenOfVal(argValuesL[facIdx]) is { } facLen)
+                    bufferPairLen[dstC.Name] = facLen;
+            }
         }
         // An outlined sequence result whose element type is resolvable at the call
         // site: `-> list[T]` names it, and a bare `-> list`/`-> tuple` answers
@@ -2370,6 +2433,10 @@ public partial class IRGenerator
             listVarElemTypes[dstC.Name] = seqElem;
             if (rType != null && (rType.Contains("tuple") || rType.Contains("Tuple")))
                 tupleBoundNames.Add(dstC.Name);
+            // RFC 0015: a declared `-> list[T]` whose T can hold a buffer stores
+            // the pair per element -- the flag the callee's own appends used.
+            if (lastCallReturnElemPair)
+                listElemRuntimeBufPair.Add(dstC.Name);
         }
         else if (retDt == DataType.GC_REF && !listVarElemTypes.ContainsKey(dstC.Name)
                  && lastCallReturnListElem is { } callListElem)
@@ -2381,6 +2448,9 @@ public partial class IRGenerator
             // method call on the element) dispatches instead of reading an untagged number.
             if (lastCallReturnListClass is { } callListCls)
                 listVarElemClass[dstC.Name] = callListCls;
+            // RFC 0015: and the stored-pair element stride with it.
+            if (lastCallReturnElemPair)
+                listElemRuntimeBufPair.Add(dstC.Name);
         }
         return dstC;
     }
@@ -3253,6 +3323,30 @@ public partial class IRGenerator
             // argument under, not which branch did the binding.
             ForwardRuntimeLenToInlineParam(callee, func.Params[paramIdx].Name, paramName, argValues[i]);
             boundParams.Add(paramIdx);
+
+            // RFC 0015: the pair counterpart, recorded BEFORE the dispatch chain
+            // picks this parameter's branch for the same reason the forwarding
+            // above runs here -- every branch (alias, copy, constant fold) then
+            // leaves `len(param)` an answer of the value's own making, and a
+            // parameter key reused by a later call site at this depth cannot
+            // keep a stale fact from the argument before it.
+            Val? argPairLen = BufferLenOfVal(argValues[i]);
+            NoteBufferLen(paramName, argPairLen);
+
+            // The pointer half of the registration Statements.cs makes for a
+            // real subroutine's `buf: bytearray` parameter: `buf[i]` resolves to
+            // BytearrayLoad(paramName) only while `bytearrayParams` knows the
+            // name is a byte pointer. An inline parameter needs the same entry
+            // when a buffer VALUE bound to it -- a `bytearray` parameter whose
+            // argument arrived through a single-field class keeps the
+            // instance's class tag (Addr), and without the pointer fact
+            // `buf[i]` misdispatches to a `__getitem__` the class never wrote.
+            // A binding to a non-buffer argument clears it, matching
+            // NoteBufferLen's own stale-fact rule at a key call sites reuse.
+            if (func.Params[paramIdx].Type == "bytearray" || argPairLen != null)
+                bytearrayParams.Add(paramName);
+            else
+                bytearrayParams.Remove(paramName);
 
             // Remember where this argument was written, for a refusal that is about the
             // argument rather than about the line inside the library that noticed it.
@@ -4480,6 +4574,9 @@ public partial class IRGenerator
             // RFC 0015 / RFC 0001: the class-tag counterpart, right alongside.
             if (finishedCtx.ResultListElemClass is { } resListCls)
                 listVarElemClass[listRes.Name] = resListCls;
+            // RFC 0015: and the element pair stride, same record.
+            if (finishedCtx.ResultListElemPair)
+                listElemRuntimeBufPair.Add(listRes.Name);
         }
 
         currentSourcePath = savedSourcePath;
@@ -7204,6 +7301,17 @@ public partial class IRGenerator
             bufferLengthParams[qualifiedParamName] = callerLenVar;
             return;
         }
+        // RFC 0015: the argument's own pair IS the hidden length -- the value
+        // carries what the alias ladder below could not name (a field read, a
+        // heap-list element, a tuple slot). A Variable fact is already a stable
+        // slot; anything else lands in the param's own `__len` slot, the same
+        // one NoteBufferLen minted for the binding itself.
+        if (BufferLenOfVal(argVal) is { } pairFwdLen)
+        {
+            bufferLengthParams[qualifiedParamName] =
+                MaterializePairLenSlot(qualifiedParamName, pairFwdLen);
+            return;
+        }
         // RFC 0015 (buffers carry their length): the caller's argument can have no RUNTIME
         // length variable at all and still need forwarding, when its size is a COMPILE-TIME
         // constant reached through a property getter or a field alias rather than a bare
@@ -7397,9 +7505,14 @@ public partial class IRGenerator
         // the end of this method gives rather than a second evaluation further down.
         if (IsDeclaredBufferResult(expr.Args[0]))
         {
-            if (VisitExpression(expr.Args[0]) is Variable { Name: var retBuf }
+            Val declRes = VisitExpression(expr.Args[0]);
+            if (declRes is Variable { Name: var retBuf }
                 && arraySizes.TryGetValue(retBuf, out int retBufSize))
                 return new Constant(LogicalArrayLen(retBuf, retBufSize));
+            // RFC 0015: the value's own pair answers what the name does not --
+            // `len(a.rom)` where the getter collapsed to the element's pointer.
+            if (BufferLenOfVal(declRes) is { } declPairLen)
+                return declPairLen;
             throw UserError("len() argument must be a fixed-size array or list literal", ArgAt(expr, 0));
         }
 
@@ -7615,6 +7728,17 @@ public partial class IRGenerator
             if (lenKey != null && bufferLengthParams.TryGetValue(lenKey, out string lenParam))
                 return new Variable(lenParam, variableTypes[lenParam]);
         }
+
+        // RFC 0015: last, the value's own pair. Whatever storage shape carried the
+        // buffer here -- a field, a heap-list element, a tuple slot, a copy --
+        // recorded the length fact on the name the pointer sits in, so the same
+        // question the ladders above could not answer by form is answered by the
+        // value. A `Constant` answer costs nothing; a `Variable` one reads the
+        // pair's own slot.
+        if (BufferLenOfExpr(expr.Args[0]) is { } pairLenByShape)
+            return pairLenByShape;
+        if (BufferLenOfVal(argVal) is { } pairLenByVal)
+            return pairLenByVal;
 
         throw UserError("len() argument must be a fixed-size array or list literal", ArgAt(expr, 0));
     }
@@ -13778,7 +13902,7 @@ public partial class IRGenerator
     private DataType? ResolveOutlinedSeqElem(string callee, string? rType, List<Val> argValues)
     {
         if (rType is { Length: > 0 } rt && rt.StartsWith("list[") && rt.EndsWith("]"))
-            return DataTypeExtensions.StringToDataType(rt.Substring(5, rt.Length - 6));
+            return ListElemDataType(rt.Substring(5, rt.Length - 6));
         if (!funcReturnSeqExprs.TryGetValue(callee, out var seq)) return null;
         // A returned parameter answers with the argument bound at THIS call.
         if (functionParams.TryGetValue(callee, out var fparams)
@@ -14257,7 +14381,9 @@ public partial class IRGenerator
         {
             if (!variableAliases.TryGetValue(resolved, out string next)) break;
             resolved = next;
-            if (listVarElemTypes.ContainsKey(resolved)) return resolved;
+            if (listVarElemTypes.ContainsKey(resolved))
+                return PreferListStorageSpelling(name, qualified ?? name, resolved,
+                                                 LocalScopeBinds(name));
         }
         return "";
     }
@@ -14780,6 +14906,27 @@ public partial class IRGenerator
                 listVarElemClass[listVar.Name] = appendClsQ;
         }
 
+        // RFC 0015: a buffer-carrying element makes the whole element a stored
+        // pair -- pointer at +0, uint16 length at +2, four bytes a slot. The
+        // question is asked of the value's TYPE (a bytearray argument, a field
+        // holding one, the single-field instance that IS one), the same one a
+        // `-> list[T]` reader answers from the annotation, so a caller lowered
+        // before this body and this body itself decide one stride.
+        Val? appendElemLen = BufferLenOfExpr(valExpr);
+        if (ElemCarriesBufferPair(valExpr))
+        {
+            listElemRuntimeBufPair.Add(listVar.Name);
+            // The stored element is the pair's pointer half: an unannotated
+            // list inferred `uint8` from the bytearray's element type, which
+            // would store one byte where a pointer must land.
+            if (elemDt != DataType.UINT16)
+            {
+                elemDt = DataType.UINT16;
+                listVarElemTypes[listVar.Name] = DataType.UINT16;
+            }
+        }
+        int elemSize = ListElemStride(listVar.Name, elemDt);
+
         // The element type of a list bound to a literal was read off the literal's elements;
         // nothing declared it. A value those elements cannot hold would be stored in their
         // width -- `v = [1, 2]` then `v.append(300)` kept 44 -- so it is refused here, where
@@ -14803,8 +14950,6 @@ public partial class IRGenerator
         // site: the flag is idempotent and each site may run first at runtime.
         if (elemDt == DataType.GC_REF && promotedEmptyLists.Contains(listVar.Name))
             EmitRefPayloadFlag(listVar);
-
-        int elemSize = elemDt.SizeOf();
 
         // Load current length (offset 0) and capacity (offset 1)
         Temporary tmpLen = MakeTemp(DataType.UINT8);
@@ -14990,7 +15135,30 @@ public partial class IRGenerator
                     valExpr);
         }
         Temporary appendAddr = EmitElemAddr(listVar, tmpLen, elemSize);
+        // RFC 0015: the pointer half of a stored pair is the buffer's base
+        // ADDRESS -- a static array evaluated as `Variable("b")` carries the
+        // array's first bytes as its value, so storing it would point the
+        // element at whatever b[0..1] held; a constructor's `__cN` anchor is
+        // likewise a name the maps bind, not a slot holding the pointer.
+        if (listElemRuntimeBufPair.Contains(listVar.Name)
+            && BufferPtrOfVal(elemVal) is { } pairPtr)
+            elemVal = MarshalPairPtr(pairPtr);
         Emit(new StoreIndirect(elemVal, appendAddr, elemDt));
+        // RFC 0015: in a stored-pair list the length half lands right beside the
+        // pointer -- the pair physically moves into the element whole. A buffer
+        // that reaches this point without a length fact is a hole in the pair,
+        // so it refuses rather than store a word it cannot stand behind.
+        if (listElemRuntimeBufPair.Contains(listVar.Name))
+        {
+            Val? wordLen = appendElemLen ?? BufferLenOfVal(elemVal);
+            if (wordLen == null)
+            {
+                throw UserError(
+                    $"a buffer element of '{listVar.Name}' has no length to store " +
+                    "beside its pointer", valExpr);
+            }
+            EmitElemLenStore(appendAddr, wordLen);
+        }
 
         // length += 1
         Temporary newLen = MakeTemp(DataType.UINT8);

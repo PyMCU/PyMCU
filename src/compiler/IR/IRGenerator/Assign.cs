@@ -564,6 +564,7 @@ public partial class IRGenerator
                     listVarElemTypes[listKey] = listVarElemTypes[litVar.Name];
                     if (listInnerElemTypes.TryGetValue(litVar.Name, out var litInner))
                         listInnerElemTypes[listKey] = litInner;
+                    PropagateListPair(listKey, litVar.Name);
                     variableTypes[listKey] = DataType.GC_REF;
                     inferredLiteralLists.Add(listKey);
                     Emit(new Copy(litVar, new Variable(listKey, DataType.GC_REF)));
@@ -590,6 +591,7 @@ public partial class IRGenerator
                     listVarElemTypes[listKey] = listVarElemTypes[litVar.Name];
                     if (listInnerElemTypes.TryGetValue(litVar.Name, out var litInner))
                         listInnerElemTypes[listKey] = litInner;
+                    PropagateListPair(listKey, litVar.Name);
                     variableTypes[listKey] = DataType.GC_REF;
                     Emit(new Copy(litVar, new Variable(listKey, DataType.GC_REF)));
                     return;
@@ -1210,6 +1212,7 @@ public partial class IRGenerator
                 listVarElemTypes[compKey] = listVarElemTypes[compRes.Name];
                 if (listInnerElemTypes.TryGetValue(compRes.Name, out var compInner))
                     listInnerElemTypes[compKey] = compInner;
+                PropagateListPair(compKey, compRes.Name);
                 Emit(new Copy(compRes, new Variable(compKey, DataType.GC_REF)));
                 return;
             }
@@ -2179,6 +2182,7 @@ public partial class IRGenerator
                 listInnerElemTypes[key] = innerElem;
             if (listVarElemClass.TryGetValue(valueListKey, out var valueListCls))
                 listVarElemClass[key] = valueListCls;
+            PropagateListPair(key, valueListKey);
             variableTypes[key] = DataType.GC_REF;
             // The bound name inherits the source's mutability class: a tuple-returning
             // call's result must print `( ... )` and refuse `x[i] = v`, not read as
@@ -2554,6 +2558,7 @@ public partial class IRGenerator
                             mutableGlobals[moduleGlobalName] = DataType.GC_REF;
                             if (ListReturnInnerElemType(stmt.Value, value) is { } mgInner)
                                 listInnerElemTypes[moduleGlobalName] = mgInner;
+                            PropagateListPair(moduleGlobalName, ListPairSourceKey(stmt.Value, value));
                             // `x = f()` with f declared `-> tuple`: the name is
                             // tuple-bound even though the heap object shares a
                             // list's shape -- the repr and indexed stores look
@@ -2592,6 +2597,7 @@ public partial class IRGenerator
                                 listVarElemClass[qualifiedName] = qualListCls;
                             if (ListReturnInnerElemType(stmt.Value, value) is { } innerElem)
                                 listInnerElemTypes[qualifiedName] = innerElem;
+                            PropagateListPair(qualifiedName, ListPairSourceKey(stmt.Value, value));
                             // `x = f()` with f declared `-> tuple`: the name is
                             // tuple-bound even though the heap object shares a
                             // list's shape -- the repr and indexed stores look
@@ -2775,6 +2781,15 @@ public partial class IRGenerator
             try { Emit(new Copy(value, target)); }
             finally { storeReadsItsTarget = false; }
         }
+
+        // RFC 0015: a buffer pointer that lands here -- by the copy just emitted or
+        // by the alias the tail below records -- brings its length with it as a
+        // fact of the value. Recording it under the target's resolved name keeps
+        // `len(x)` answerable even where the value-tracking alias is the part that
+        // does not survive a loop's labels. A non-buffer value arriving under the
+        // same name clears whatever fact a previous binding left.
+        if (target is Variable pairTgt)
+            NoteBufferLen(pairTgt.Name, BufferLenOfVal(value));
 
         // RFC 0009: a name that can hold a runtime optional gets its tag byte written
         // alongside every payload write -- including `x = None`, which emits no payload
@@ -3673,6 +3688,11 @@ public partial class IRGenerator
             // writes to the caller's storage through it (held-instance-field).
             localConstantValues.Remove(flattenedName);
             InvalidateAliasesPointingAt(flattenedName);
+            // RFC 0015: whatever buffer-pair length this field carried belongs to
+            // the value it is about to lose. Every path below that binds a buffer
+            // pointer records the new fact itself; the ones that bind anything
+            // else must not let the old one answer for them.
+            bufferPairLen.Remove(flattenedName);
 
             // Reaching here on a known class means the member is not one of its fields: every real
             // field write (slot store, write-back, instance array) returned above. The write lands
@@ -4078,6 +4098,7 @@ public partial class IRGenerator
                 listVarElemTypes[flattenedName] = refKey != null ? listVarElemTypes[refKey] : DataType.UNKNOWN;
                 if (refKey != null && listInnerElemTypes.TryGetValue(refKey, out var refInner))
                     listInnerElemTypes[flattenedName] = refInner;
+                PropagateListPair(flattenedName, refKey);
                 if (refSrc != null && IsTupleBound(refSrc)) tupleBoundNames.Add(flattenedName);
                 else tupleBoundNames.Remove(flattenedName);
                 if (moduleInstanceMutableFields.Contains(flattenedName))
@@ -4144,6 +4165,11 @@ public partial class IRGenerator
 
             Emit(new Copy(value, new Variable(flattenedName, fdt)));
             if (fdt != DataType.UINT8) variableTypes[flattenedName] = fdt;
+            // RFC 0015: a buffer pointer stored in a field carries its length
+            // with it -- a compile-time fact as map metadata, a run-time one as
+            // the field's own `__len` word (RFC 0013: the pair is static state
+            // when the field is, and this slot mints alongside it).
+            NoteBufferLen(flattenedName, BufferLenOfVal(value));
             return;
 
             bool TryTempName(string tname)
@@ -5371,7 +5397,9 @@ public partial class IRGenerator
             && listVarElemTypes[innerListQ] == DataType.GC_REF
             && listInnerElemTypes.TryGetValue(innerListQ, out var innerElemDt))
         {
-            Val outerPtr = new Variable(innerListQ, DataType.GC_REF);
+            Val outerPtr = new Variable(
+                PreferListStorageSpelling(innerVe.Name, "", innerListQ, LocalScopeBinds(innerVe.Name)),
+                DataType.GC_REF);
             Val innerIdxVal = VisitExpression(innerSub.Index);
             Temporary innerAddr = EmitElemAddr(outerPtr, innerIdxVal, DataType.GC_REF.SizeOf());
             Temporary innerRef = MakeTemp(DataType.GC_REF);
@@ -5553,6 +5581,7 @@ public partial class IRGenerator
                              : listVarElemTypes.ContainsKey(qualified) ? qualified
                              : listVarElemTypes.ContainsKey(ve.Name) ? ve.Name
                              : "";
+                listQ = PreferListStorageSpelling(ve.Name, qualified, listQ, LocalScopeBinds(ve.Name));
                 if (!string.IsNullOrEmpty(listQ))
                 {
                     DataType elemDt = listVarElemTypes[listQ];
@@ -5569,12 +5598,45 @@ public partial class IRGenerator
                         if (elemDt == DataType.GC_REF && promotedEmptyLists.Contains(listQ))
                             EmitRefPayloadFlag(new Variable(listQ, DataType.GC_REF));
                     }
+                    // RFC 0015: a buffer-carrying value stored by index turns the
+                    // elements into stored pairs the same way append does -- the
+                    // slot type becomes the pointer half (uint16), and the flag
+                    // must stand before EmitElemAddr computes the stride.
+                    if (ElemCarriesBufferPair(stmt.Value))
+                    {
+                        listElemRuntimeBufPair.Add(listQ);
+                        if (elemDt != DataType.UINT16)
+                        {
+                            elemDt = DataType.UINT16;
+                            listVarElemTypes[listQ] = DataType.UINT16;
+                        }
+                    }
                     Val listPtr = new Variable(listQ, DataType.GC_REF);
                     Val idxVal = VisitExpression(indexExpr.Index);
                     Val srcVal = VisitExpression(stmt.Value);
                     RefuseInstanceElementValue(stmt.Value, $"an element of '{ve.Name}'", srcVal);
-                    Temporary elemAddr = EmitElemAddr(listPtr, idxVal, elemDt.SizeOf());
+                    Temporary elemAddr = EmitElemAddr(listPtr, idxVal, ListElemStride(listQ, elemDt));
+                    // RFC 0015: the pointer half lands the same way EmitListAppend's
+                    // does -- the buffer's base address, not the variable's first
+                    // bytes (a static `b` or a ctor anchor evaluated to a name).
+                    if (listElemRuntimeBufPair.Contains(listQ)
+                        && BufferPtrOfVal(srcVal) is { } storePairPtr)
+                        srcVal = MarshalPairPtr(storePairPtr);
                     Emit(new StoreIndirect(srcVal, elemAddr, elemDt));
+                    // RFC 0015: storing a buffer pointer into a stored-pair list
+                    // writes the length half into the element's +2 word too, so
+                    // the pair physically lands whole. A buffer that reaches the
+                    // store without a length fact leaves a hole in the pair, so
+                    // it refuses rather than write a word it cannot stand behind.
+                    if (listElemRuntimeBufPair.Contains(listQ))
+                    {
+                        Val? storeElemLen = BufferLenOfVal(srcVal) ?? BufferLenOfExpr(stmt.Value);
+                        if (storeElemLen == null)
+                            throw UserError(
+                                $"a buffer element of '{ve.Name}' has no length to " +
+                                "store beside its pointer", stmt.Value);
+                        EmitElemLenStore(elemAddr, storeElemLen);
+                    }
                     return;
                 }
             }
@@ -7346,15 +7408,22 @@ public partial class IRGenerator
             bool replayingModuleLevel = string.IsNullOrEmpty(currentInlinePrefix)
                 && (currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
-            if (replayingModuleLevel
-                && !arraySizes.ContainsKey(qualified) && arraySizes.ContainsKey(stmt.Name))
+            if (replayingModuleLevel && !arraySizes.ContainsKey(qualified)
+                && (arraySizes.ContainsKey(stmt.Name)
+                    || mutableGlobals.ContainsKey(currentModulePrefix + stmt.Name)))
             {
                 // Slice assign (and anything else that starts from TerminalAliasOf)
                 // looks up `main.buf`. The storage is the bare module name; without
                 // the alias it never reaches arraySizes["buf"] because LocalScopeBinds
-                // sees the assignment in boundNames (adafruit_framebuf).
-                variableAliases[qualified] = stmt.Name;
-                qualified = stmt.Name;
+                // sees the assignment in boundNames (adafruit_framebuf). The
+                // mutableGlobals disjunct is the same collapse for a runtime-sized
+                // bytearray(n): the scan put no fixed array under the bare name, but
+                // the module binding IS a global, and every read resolves through
+                // QualifyBoundName to `buf` -- writing `main.buf` instead split one
+                // value into two storages, one written and one read.
+                string gname = currentModulePrefix + stmt.Name;
+                variableAliases[qualified] = gname;
+                qualified = gname;
             }
 
             // A fresh buffer is a rebinding: whatever the name held before -- None from a
@@ -7384,10 +7453,23 @@ public partial class IRGenerator
                 string storageQ = !string.IsNullOrEmpty(currentInlinePrefix)
                     ? currentInlinePrefix + storage
                     : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + storage : storage);
-                Emit(new Copy(new ArrayBase(storageQ), new Variable(qualified, GcPtrWidth())));
+                // The union slot the pointer and facts land on: an inlined
+                // parameter bound to a caller's tagged name is an ALIAS to the
+                // caller's storage, so `qualified` alone would write a slot
+                // nobody reads -- the tag byte was already carried to the
+                // caller's own $tag (rebindTag), the payload and the narrowing
+                // must reach the same name.
+                string unionSlot = qualified;
+                for (int ud = 0; ud < 20 && variableAliases.TryGetValue(unionSlot, out var ua); ud++)
+                    unionSlot = ua;
+                Emit(new Copy(new ArrayBase(storageQ), new Variable(unionSlot, GcPtrWidth())));
                 Emit(new Copy(new Constant(bufIdx), rebindTag));
                 narrowedOptionals[qualified] = bufIdx;
+                if (unionSlot != qualified) narrowedOptionals[unionSlot] = bufIdx;
                 noneValuedNames.Remove(qualified);
+                if (unionSlot != qualified) noneValuedNames.Remove(unionSlot);
+                NoteBufferLen(unionSlot, new Constant(count));
+                if (unionSlot != qualified) NoteBufferLen(qualified, new Constant(count));
                 return;
             }
             int rebindBaseDepth = inlineStack.Count > 0 ? inlineStack[^1].EntryBranchDepth : 0;
@@ -7429,7 +7511,7 @@ public partial class IRGenerator
                 // constant that just happened to fold to <= 0) allocates from the arena when
                 // the once rule proves the statement runs at most once. Returns false (falls
                 // through to the refusal below, unchanged) for every other case.
-                if (TryLowerArenaBytearray(sizeSource, qualified)) return;
+                if (TryLowerArenaBytearray(sizeSource, qualified, stmt.Name)) return;
                 throw UserError("bytearray: could not determine buffer size from initializer.",
                                 sizeSource);
             }
@@ -7439,6 +7521,10 @@ public partial class IRGenerator
             arrayElemTypes[qualified] = DataType.UINT8;
             variableTypes[qualified] = DataType.UINT8;
             arraysWithVariableIndex.Add(qualified);
+            // The name IS the array now -- an `Optional[bytearray]` parameter bound to None
+            // still carried bytearrayParams from the bind, and `param[i]` emitted
+            // BytearrayLoad(*param): a double dereference of array bytes as a pointer.
+            bytearrayParams.Remove(qualified);
 
             if ((string.IsNullOrEmpty(currentFunction) && string.IsNullOrEmpty(currentInlinePrefix))
                 || replayingModuleLevel)
@@ -7640,6 +7726,7 @@ public partial class IRGenerator
                 listVarElemTypes[seqTarget.Name] = listVarElemTypes[declaredSeqKey];
                 if (listInnerElemTypes.TryGetValue(declaredSeqKey, out var seqInner))
                     listInnerElemTypes[seqTarget.Name] = seqInner;
+                PropagateListPair(seqTarget.Name, declaredSeqKey);
                 variableTypes[seqTarget.Name] = DataType.GC_REF;
             }
 
@@ -9143,8 +9230,13 @@ public partial class IRGenerator
     private void EmitListAnnAssign(AnnAssign stmt)
     {
         string elemTypeName = stmt.Annotation.Substring(5, stmt.Annotation.Length - 6);
-        DataType elemDt = DataTypeExtensions.StringToDataType(elemTypeName);
-        int elemSize = elemDt.SizeOf();
+        DataType elemDt = ListElemDataType(elemTypeName);
+        // RFC 0015: the pair stride is fixed here, before any store emits --
+        // a `list[bytearray]` element is pointer+len, four bytes, the same
+        // answer EmitListAppend and a `-> list[T]` reader reach.
+        bool declCarriesPair = ListElemTypeCarriesPair(elemTypeName);
+        if (declCarriesPair) elemDt = DataType.UINT16;
+        int elemSize = declCarriesPair ? 4 : elemDt.SizeOf();
 
         // `rows: list[list[T]] = [[0]*W] * H`: the same aliased-row hazard the unannotated
         // `g = [[0]*W] * H` path already refuses, with the same clear diagnostic -- caught
@@ -9204,6 +9296,20 @@ public partial class IRGenerator
 
         listVarElemTypes[qualified] = elemDt;
         variableTypes[qualified] = DataType.GC_REF;
+        // A declared `list[SomeSingleFieldClass]` tags its elements the way an
+        // append of the constructor would -- `xs[i].field` dispatches instead
+        // of reading an untagged number.
+        if (QualifiedClassKey(elemTypeName) is { } declElemCls
+            && classFieldLayout.TryGetValue(declElemCls, out var declElemLay)
+            && declElemLay.Count == 1)
+            listVarElemClass[qualified] = declElemCls;
+        // RFC 0015: a declared buffer element type -- `list[bytearray]`, or a
+        // `list[Addr]` whose one field is a buffer -- fixes the element stride
+        // at declaration: pointer+len, four bytes. Every append, index store,
+        // and a `-> list[T]` call site derives the same width from the same
+        // text, so the storage agrees without consulting lowering order.
+        if (ListElemTypeCarriesPair(elemTypeName))
+            listElemRuntimeBufPair.Add(qualified);
         // list[list[T]]: the elements are pointers to inner lists. Record the
         // INNER element type so `bins[b][0]`, `for kb in bins`, and nested
         // stores can resolve T on the GC_REF a subscript/iteration yields.
@@ -9215,6 +9321,7 @@ public partial class IRGenerator
         {
             int capacity = 8;
             List<Val>? initElements = null;
+            List<Val?>? initElemLens = null;
 
             if (stmt.Value is CallExpr listCall && listCall.Callee is VariableExpr calleeV &&
                 calleeV.Name == "list")
@@ -9243,7 +9350,8 @@ public partial class IRGenerator
             }
             else if (stmt.Value is ListExpr le)
             {
-                initElements = MaterializeListAnnElements(le.Elements, qualified, stmt.Target);
+                initElemLens = new List<Val?>();
+                initElements = MaterializeListAnnElements(le.Elements, qualified, stmt.Target, initElemLens);
                 if (le.Elements.Count > capacity) capacity = le.Elements.Count;
             }
             else if (stmt.Value is BinaryExpr { Op: Frontend.BinaryOp.Mul } repMul)
@@ -9335,7 +9443,27 @@ public partial class IRGenerator
             if (initElements != null)
             {
                 for (int k = 0; k < initElements.Count; k++)
-                    EmitListStore(tmpPtr, 2 + k * elemSize, initElements[k], elemDt);
+                {
+                    Val ev = initElements[k];
+                    // The stored element is the pair's pointer half, marshaled
+                    // the way EmitListAppend's is: an arena offset becomes the
+                    // absolute `_arena + off` address it points at.
+                    if (declCarriesPair && BufferPtrOfVal(ev) is { } initPairPtr)
+                        ev = MarshalPairPtr(initPairPtr);
+                    EmitListStore(tmpPtr, 2 + k * elemSize, ev, elemDt);
+                    if (declCarriesPair)
+                    {
+                        Val? evLen = initElemLens?[k] ?? BufferLenOfVal(ev);
+                        if (evLen == null)
+                            throw UserError(
+                                $"a buffer element of '{stmt.Target}' has no length to " +
+                                "store beside its pointer", stmt.Value);
+                        Temporary initLenAddr = MakeTemp(DataType.UINT16);
+                        Emit(new Binary(BinaryOp.Add, tmpPtr with { Type = DataType.UINT16 },
+                            new Constant(2 + k * elemSize + 2), initLenAddr));
+                        Emit(new StoreIndirect(evLen, initLenAddr, DataType.UINT16));
+                    }
+                }
             }
 
             Emit(new Copy(tmpPtr, new Variable(qualified, DataType.GC_REF)));
@@ -9351,7 +9479,7 @@ public partial class IRGenerator
     /// materialize it into its own heap object so the outer payload stores a real pointer.
     /// </summary>
     private List<Val> MaterializeListAnnElements(IReadOnlyList<Expression> elements, string qualified,
-        string targetName)
+        string targetName, List<Val?>? lens = null)
     {
         var result = new List<Val>(elements.Count);
         listInnerElemTypes.TryGetValue(qualified, out var declaredInner);
@@ -9366,6 +9494,7 @@ public partial class IRGenerator
                 : VisitExpression(e);
             RefuseInstanceElementValue(e, $"an element of '{targetName}'", ev);
             result.Add(ev);
+            lens?.Add(BufferLenOfExpr(e));
         }
         return result;
     }
@@ -9465,7 +9594,7 @@ public partial class IRGenerator
     // uses this name for anything but holding the arena.alloc() result, so there is no
     // second binding to keep in sync. TryResolveArenaBuffer / arenaBufferLenVar (State.cs)
     // are the read side: indexing, len() and this registration all key off the same string.
-    private bool TryLowerArenaBytearray(Expression? sizeSource, string qualified)
+    private bool TryLowerArenaBytearray(Expression? sizeSource, string qualified, string boundName)
     {
         if (sizeSource == null || sizeSource is ListExpr) return false;
         if (TryEvalElemConst(sizeSource, out _)) return false;
@@ -9522,17 +9651,38 @@ public partial class IRGenerator
                 "`import pymcu.arena as _pymcu_arena` to the entry file.", sizeSource);
         }
 
+        // `bytearray(src)` where src names a runtime buffer is the COPY constructor --
+        // `self._pre = bytearray(self._post)` in adafruit_pixelbuf. The size is the
+        // pair's length half, so `len(src)` is handed to alloc and to the copy loop
+        // below. The bare expression must never reach alloc: it evaluates to the
+        // source's arena OFFSET, and `alloc(offset)` both sizes the new region wrong
+        // and copies nothing (the diagnostic this used to trip on the way in).
+        // ElemCarriesBufferPair also catches `bytearray(xs[0])`: a heap-list
+        // element stored as a pair reads back its absolute pointer, and
+        // len(xs[0]) answers the length half -- the copy constructor works for
+        // it exactly as for a named arena buffer. (xs itself must never reach
+        // ArenaOffsetSource -- its own value is the LIST pointer, not a
+        // buffer's offset.)
+        bool isCopy = ArenaOffsetSource(sizeSource) != null
+            || ElemCarriesBufferPair(sizeSource);
+        Expression allocArg = isCopy
+            ? new CallExpr(new VariableExpr("len"),
+                new List<Expression> { sizeSource }) { Line = sizeSource.Line }
+            : sizeSource;
+
         Val offVal = VisitExpression(new CallExpr(
             new MemberAccessExpr(new VariableExpr(arenaMod), "alloc"),
-            new List<Expression> { sizeSource }));
-        Val lenVal = VisitExpression(sizeSource);
+            new List<Expression> { allocArg }));
+        Val lenVal = VisitExpression(allocArg);
 
         variableTypes[qualified] = DataType.UINT16;
-        Emit(new Copy(offVal, new Variable(qualified, DataType.UINT16)));
+        Emit(new Copy(offVal, new Variable(qualified,
+            BoundNameStorageType(qualified, DataType.UINT16))));
 
         string lenQualified = qualified + "__arena_len";
         variableTypes[lenQualified] = DataType.UINT16;
-        Emit(new Copy(lenVal, new Variable(lenQualified, DataType.UINT16)));
+        Emit(new Copy(lenVal, new Variable(lenQualified,
+            BoundNameStorageType(lenQualified, DataType.UINT16))));
 
         arenaBufferNames.Add(qualified);
         arenaBufferLenVar[qualified] = lenQualified;
@@ -9541,6 +9691,30 @@ public partial class IRGenerator
         // which it only does once it knows the arena is in play. The token is how it
         // knows: on seeing it the driver injects and recompiles (build.py).
         Logger.ArenaUsed();
+
+        if (isCopy)
+        {
+            // for __bcpyN in range(len(src)): dst[i] = src[i] -- the bound is a
+            // run-time length so the loop runs as a counter, and both subscripts
+            // lower to arena read8/write8 through the names just registered. The
+            // read is staged into a plain local first: a member-access expression
+            // handed straight to write8's argument re-resolves inside that inline
+            // expansion and loses _arena (PyMCU#415), so the value crosses the call
+            // as a name, the shape the write8 path below already takes for fields.
+            string cpIdx = "__bcpy" + (arenaFieldTempId++);
+            string cpVal = "__bcpyv" + (arenaFieldTempId++);
+            var cpBody = new Block { Line = sizeSource.Line };
+            cpBody.Statements.Add(new VarDecl(cpVal, "uint8",
+                new IndexExpr(sizeSource, new VariableExpr(cpIdx) { Line = sizeSource.Line }))
+            { Line = sizeSource.Line });
+            cpBody.Statements.Add(new AssignStmt(
+                new IndexExpr(new VariableExpr(boundName) { Line = sizeSource.Line },
+                    new VariableExpr(cpIdx) { Line = sizeSource.Line }),
+                new VariableExpr(cpVal) { Line = sizeSource.Line })
+            { Line = sizeSource.Line });
+            VisitStatement(new ForStmt(cpIdx, null, allocArg, null, cpBody)
+                { Line = sizeSource.Line });
+        }
         return true;
     }
 
@@ -9604,11 +9778,24 @@ public partial class IRGenerator
     // rebuilding one from the string this returns.
     private bool TryResolveArenaBuffer(string bareName, out string qualified)
     {
-        string q1 = !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + bareName : bareName;
-        if (arenaBufferNames.Contains(q1)) { qualified = q1; return true; }
-        string q2 = !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + bareName : bareName;
-        if (arenaBufferNames.Contains(q2)) { qualified = q2; return true; }
-        if (arenaBufferNames.Contains(bareName)) { qualified = bareName; return true; }
+        string? q1 = !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + bareName : null;
+        if (q1 != null && arenaBufferNames.Contains(q1)) { qualified = q1; return true; }
+        string? q2 = !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + bareName : null;
+        if (q2 != null && arenaBufferNames.Contains(q2)) { qualified = q2; return true; }
+        // The bare (module-level) spelling is only reachable when the current
+        // scope does not bind bareName itself: inside `fill(buf)` the parameter's
+        // own binding shadows the module's `buf`, so `buf` there is the argument,
+        // never the module's arena name -- the same precedence ResolveNameKey's
+        // candidate ladder gives an inner binding. Inside main / a module init
+        // the qualified and bare spellings are the same binding (module-level
+        // statements ARE the entry point's locals), so no shadow is possible.
+        bool moduleScope = currentFunction == "main"
+            || (currentFunction?.EndsWith("___module_init", StringComparison.Ordinal) ?? false);
+        bool localShadows = q2 != null && q2 != bareName && !moduleScope
+            && (variableTypes.ContainsKey(q2) || bytearrayParams.Contains(q2)
+                || arraySizes.ContainsKey(q2) || constantVariables.ContainsKey(q2)
+                || variableAliases.ContainsKey(q2));
+        if (!localShadows && arenaBufferNames.Contains(bareName)) { qualified = bareName; return true; }
         qualified = bareName;
         return false;
     }
@@ -11673,6 +11860,10 @@ public partial class IRGenerator
                 DataType slotDt = variableTypes.TryGetValue(srcName, out var declaredSlotDt) ? declaredSlotDt : dt;
                 Emit(new Copy(new Variable(srcName, slotDt), new Variable(dstName, dt)));
                 if (constantVariables.TryGetValue(srcName, out int cVal)) constantVariables[dstName] = cVal;
+                // RFC 0015: a buffer element's length crosses the unpack with the
+                // pointer -- `rom, diff = f()` where the callee's slot names a
+                // bytearray leaves rom answering len() through its own pair fact.
+                NoteBufferLen(dstName, BufferLenOfName(srcName));
 
                 // The tuple-return counterpart of a buffer-Optional parameter's tag
                 // (ResolveTupleReturnBufferOptionalSlots / Statements.cs's tuple-return

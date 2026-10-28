@@ -3031,7 +3031,7 @@ public partial class IRGenerator
                         Emit(new Binary(PyMCU.IR.BinaryOp.GreaterEqual, lstIdxVar, lstLen, lstCmp));
                         Emit(new JumpIfNotZero(lstCmp, lstLoopEnd));
 
-                        Temporary lstElemAddr = EmitElemAddr(lstIterPtr, lstIdxVar, lstElemDt.SizeOf());
+                        Temporary lstElemAddr = EmitElemAddr(lstIterPtr, lstIdxVar, ListElemStride(lstIterQ, lstElemDt));
                         Temporary lstElemTmp = MakeTemp(lstElemDt);
                         Emit(new LoadIndirect(lstElemAddr, lstElemTmp, lstElemDt));
                         Emit(new Copy(lstElemTmp, lstValVar));
@@ -3042,6 +3042,8 @@ public partial class IRGenerator
                         // not the scalar shape that check cares about.
                         if (lstElemDt != DataType.GC_REF) provenScalarElements.Add(lstValQ);
                         else provenScalarElements.Remove(lstValQ);
+                        // RFC 0015: the element's pair reaches the loop variable.
+                        NoteListElemPairLen(lstIterQ, lstValVar.Name, lstElemAddr);
 
                         VisitStatement(stmt.Body);
 
@@ -3912,10 +3914,12 @@ public partial class IRGenerator
                     Emit(new Binary(PyMCU.IR.BinaryOp.GreaterEqual, idxVar, listLen, cmpTmp));
                     Emit(new JumpIfNotZero(cmpTmp, loopEnd));
 
-                    Temporary elemAddr = EmitElemAddr(listPtr, idxVar, elemDt.SizeOf());
+                    Temporary elemAddr = EmitElemAddr(listPtr, idxVar, ListElemStride(listQ, elemDt));
                     Temporary elemTmp = MakeTemp(elemDt);
                     Emit(new LoadIndirect(elemAddr, elemTmp, elemDt));
                     Emit(new Copy(elemTmp, elemVar));
+                    // RFC 0015: the element's pair reaches the loop variable.
+                    NoteListElemPairLen(listQ, elemVar.Name, elemAddr);
 
                     VisitStatement(stmt.Body);
 
@@ -4249,8 +4253,16 @@ public partial class IRGenerator
                 string offLocal = $"__arena_itr_off_{arenaFieldTempId++}";
                 string lenLocal = $"__arena_itr_len_{arenaFieldTempId++}";
                 string idxLocal = $"__arena_itr_i_{arenaFieldTempId++}";
-                string offQ = currentInlinePrefix + offLocal;
-                string lenQ = currentInlinePrefix + lenLocal;
+                // Same qualification the buffer-parameter loop above applies: a bare
+                // `currentInlinePrefix + name` only resolves inside an expansion; at
+                // module level (`for b in buf` over a module-scope arena buffer) it
+                // wrote a name nothing reads -- the copies died as dead stores and the
+                // loop compared its counter against a zero slot, so it never ran.
+                string itrPrefix = !string.IsNullOrEmpty(currentInlinePrefix)
+                    ? currentInlinePrefix
+                    : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." : "");
+                string offQ = itrPrefix + offLocal;
+                string lenQ = itrPrefix + lenLocal;
 
                 variableTypes[offQ] = DataType.UINT16;
                 Emit(new Copy(VisitExpression(stmt.Iterable), new Variable(offQ, DataType.UINT16)));

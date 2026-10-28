@@ -1562,6 +1562,11 @@ private static Function CloneFunction(Function f)
                     {
                         if (val is Temporary tUse) currentLive.Add(tUse.Name);
                     });
+                    // bald/bast hold the pointer-holder name as a raw string; the
+                    // Temporary filter above never sees it, so a lind/ld into that
+                    // name looked dead and the load was dropped under a live bald.
+                    if (instr is BytearrayLoad blL) currentLive.Add(blL.PtrName);
+                    else if (instr is BytearrayStore bsL) currentLive.Add(bsL.PtrName);
                 }
 
                 liveIn[block] = currentLive;
@@ -1615,6 +1620,8 @@ private static Function CloneFunction(Function f)
                 {
                     if (val is Temporary tUse) currentLive.Add(tUse.Name);
                 });
+                if (instr is BytearrayLoad blE) currentLive.Add(blE.PtrName);
+                else if (instr is BytearrayStore bsE) currentLive.Add(bsE.PtrName);
             }
 
             newInstructions.Reverse();
@@ -2042,7 +2049,14 @@ private static Function CloneFunction(Function f)
         var useCount = new Dictionary<string, int>();
 
         foreach (var instr in func.Body)
+        {
             RegisterUses(instr, RegisterUse);
+            // bald/bast carry the pointer-holder name as a raw string -- RegisterUses
+            // wraps it as a Variable, which RegisterUse's Temporary filter drops, so a
+            // name read only that way counted once and the fold retargeted its def.
+            if (instr is BytearrayLoad blU) RegisterUsePtr(blU.PtrName);
+            else if (instr is BytearrayStore bsU) RegisterUsePtr(bsU.PtrName);
+        }
 
         var newBody = new List<Instruction>();
         for (var i = 0; i < func.Body.Count; ++i)
@@ -2105,6 +2119,12 @@ private static Function CloneFunction(Function f)
             if (v is not Temporary t) return;
             useCount.TryGetValue(t.Name, out var count);
             useCount[t.Name] = count + 1;
+        }
+
+        void RegisterUsePtr(string name)
+        {
+            useCount.TryGetValue(name, out var count);
+            useCount[name] = count + 1;
         }
     }
 
@@ -2778,11 +2798,23 @@ private static Function CloneFunction(Function f)
             FlashLoadPtr flp => flp with { Ptr = replace(flp.Ptr), Index = replace(flp.Index) },
             InlineAsm ia when ia.Operands != null => ia with { Operands = ia.Operands.Select(replace).ToList() },
             ArrayStore ast => ast with { Index = replace(ast.Index), Src = replace(ast.Src) },
-            BytearrayStore bst => bst with { Index = replace(bst.Index), Src = replace(bst.Src) },
-            BytearrayLoad bld => bld with { Index = replace(bld.Index) },
+            // PtrName is a slot READ spelled as a string, not a Val -- a rename or
+            // coalescing that only visited Val fields left the load/store reading
+            // the dead name while the surviving slot went by its new one.
+            BytearrayStore bst => bst with { Index = replace(bst.Index), Src = replace(bst.Src),
+                PtrName = ReplacePtrName(bst.PtrName, replace) },
+            BytearrayLoad bld => bld with { Index = replace(bld.Index),
+                PtrName = ReplacePtrName(bld.PtrName, replace) },
             _ => instr,
         };
     }
+
+    // A string-spelled slot name goes through the same replacement a Val would:
+    // wrapped as a Variable, replaced, unwrapped. A replacement that is not a
+    // Variable (a folded Constant) keeps the name -- a pointer slot cannot fold
+    // to a literal.
+    private static string ReplacePtrName(string name, Func<Val, Val> replace) =>
+        replace(new Variable(name, DataType.UINT16)) is Variable rv ? rv.Name : name;
 
     private const int MaxUnrollTripCount = 16;
 
