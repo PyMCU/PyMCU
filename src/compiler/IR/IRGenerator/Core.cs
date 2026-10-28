@@ -280,7 +280,7 @@ public partial class IRGenerator
                 arenaBufferLenVar.Remove(copyDst);
 
             // The same move carries the rest of the value's metadata: a heap
-            // list's element maps and an element's class tag. `x = f()` keeps
+            // list's element maps. `x = f()` keeps
             // the call's result temp as an alias target even when the
             // optimizer folds the copy into the call's own dst, so the maps
             // must live on `x` itself -- reads resolve the name, not the
@@ -297,18 +297,6 @@ public partial class IRGenerator
                         listInnerElemTypes[copyDst] = copyInnerDt;
                     if (listElemRuntimeBufPair.Contains(copySrc))
                         listElemRuntimeBufPair.Add(copyDst);
-                }
-                // The class tag moves only when the VALUE is the instance -- a
-                // collapsed single-field handle, where the copied scalar IS the
-                // object. A copy of a multi-field instance moves its
-                // representative scalar only; tagging the target as the class
-                // would let `param.field` read storage nothing wrote, which is
-                // the exact miscompile the unannotated-parameter refusal guards.
-                if (factoryHandleInstances.Contains(copySrc))
-                {
-                    factoryHandleInstances.Add(copyDst);
-                    if (instanceClasses.TryGetValue(copySrc, out var copyCls))
-                        instanceClasses[copyDst] = copyCls;
                 }
             }
         }

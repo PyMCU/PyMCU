@@ -14913,7 +14913,7 @@ public partial class IRGenerator
         // `-> list[T]` reader answers from the annotation, so a caller lowered
         // before this body and this body itself decide one stride.
         Val? appendElemLen = BufferLenOfExpr(valExpr);
-        if (ElemCarriesBufferPair(valExpr))
+        if (!bufferRecord && !generalRecord && ElemCarriesBufferPair(valExpr))
         {
             listElemRuntimeBufPair.Add(listVar.Name);
             // The stored element is the pair's pointer half: an unannotated
