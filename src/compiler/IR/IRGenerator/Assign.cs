@@ -7410,7 +7410,7 @@ public partial class IRGenerator
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
             if (replayingModuleLevel && !arraySizes.ContainsKey(qualified)
                 && (arraySizes.ContainsKey(stmt.Name)
-                    || mutableGlobals.ContainsKey(currentModulePrefix + stmt.Name)))
+                    || (count <= 0 && mutableGlobals.ContainsKey(currentModulePrefix + stmt.Name))))
             {
                 // Slice assign (and anything else that starts from TerminalAliasOf)
                 // looks up `main.buf`. The storage is the bare module name; without
