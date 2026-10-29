@@ -262,8 +262,17 @@ public partial class IRGenerator
         {
             string copyDst = cp.Dst is Variable cdv ? cdv.Name : ((Temporary)cp.Dst).Name;
             Val? copyFact = BufferLenOfVal(cp.Src);
-            if (copyFact is Temporary) NoteBufferLen(copyDst, copyFact);
-            else ShareBufferLen(copyDst, copyFact);
+            // A buffer-Optional parameter (RFC 0009/0016) is a pointer slot by declaration: a
+            // pointer copied in with no length fact (the loop-carried `rom$ptr` companion) sets
+            // where it points, it does not end its life as a buffer pointer.
+            bool optionalBufferPtr = copyFact == null && bytearrayParams.Contains(copyDst)
+                && optionalMembersByName.TryGetValue(copyDst, out var optMembers)
+                && optMembers.Any(m => m is "bytearray" or "bytes");
+            if (!optionalBufferPtr)
+            {
+                if (copyFact is Temporary) NoteBufferLen(copyDst, copyFact);
+                else ShareBufferLen(copyDst, copyFact);
+            }
 
             // An arena OFFSET scalar moves the same way: `r[0]`'s tuple slot, an
             // iret_ result slot, `x = buf` -- every new holder of the value is a
