@@ -172,4 +172,26 @@ public class BufferReturnedThroughFieldTests
             .NotContain(v => v.Name.Contains("__ptrbuf__"),
                 because: "a name bound to that pointer is not a compile-time sequence of elements");
     }
+
+    [Fact]
+    public void AnImportedModulesFixedBufferIsOneArrayNotTwo()
+    {
+        // The module-level `_BUFFER = bytearray(1)` of an imported module is filed by the
+        // scan under its bare name; replaying it in the module init must alias to that
+        // name, not to a module-prefixed second array that nothing reads.
+        var pack = new Parser(new Lexer(
+            "_BUFFER = bytearray(1)\n" +
+            "def grow() -> None:\n" +
+            "    _BUFFER.extend(bytes(2))\n").Tokenize()).ParseProgram();
+        var program = new IRGenerator().Generate(
+            new Parser(new Lexer(
+                "from pack import _BUFFER, grow\n" +
+                "grow()\n" +
+                "_BUFFER[1] = 7\n").Tokenize()).ParseProgram(),
+            new Dictionary<string, ProgramNode> { ["pack"] = pack },
+            new DeviceConfig { Arch = "avr" },
+            projectModules: new HashSet<string> { "pack" });
+
+        program.GlobalArrays.Keys.Should().NotContain(k => k.EndsWith("pack__BUFFER"));
+    }
 }

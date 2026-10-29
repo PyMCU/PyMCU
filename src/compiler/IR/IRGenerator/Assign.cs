@@ -7421,7 +7421,9 @@ public partial class IRGenerator
                 // the module binding IS a global, and every read resolves through
                 // QualifyBoundName to `buf` -- writing `main.buf` instead split one
                 // value into two storages, one written and one read.
-                string gname = currentModulePrefix + stmt.Name;
+                // The scan filed a fixed array under the bare name; only the runtime-sized
+                // binding (a mutable global the scan put no array under) is prefixed.
+                string gname = arraySizes.ContainsKey(stmt.Name) ? stmt.Name : currentModulePrefix + stmt.Name;
                 variableAliases[qualified] = gname;
                 qualified = gname;
             }
