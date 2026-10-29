@@ -306,6 +306,12 @@ public partial class IRGenerator
     /// </summary>
     private Val? BufferLenOfVal(Val? v) => v switch
     {
+        // A Variable that names fixed array storage evaluates to the array's byte 0, not to
+        // a buffer value (that is an ArrayBase): a module-level `w` tuple read through an
+        // inlined scalar `w` that resolved to the same key is a number.
+        Variable vv when arraySizes.ContainsKey(vv.Name) && !bytearrayParams.Contains(vv.Name)
+            && !variableAliases.ContainsKey(vv.Name) && !arenaBufferNames.Contains(vv.Name)
+            && !bufferPairLen.ContainsKey(vv.Name) => null,
         Variable vv => BufferLenOfName(vv.Name),
         Temporary tv => BufferLenOfName(tv.Name),
         // A fixed array evaluated as a value IS its base address: `return rom`
