@@ -131,4 +131,45 @@ public class BufferReturnedThroughFieldTests
             && c.Args.Any(a => a is ArrayBase),
             because: "the tuple-unpacked buffer, stored by the constructor, must be passed by a real array base");
     }
+
+    [Fact]
+    public void ABufferReadOutOfAListOfRecordsAndBoundToANameStaysAPointer()
+    {
+        // `r = found[1].rom` binds the record handle's `__ptrbuf` pointer; the copy that
+        // fills it carries no length fact and used to clear its buffer-pointer status, so
+        // `r[0]` lowered as an ArrayLoad on a name that holds an address, not an array.
+        var program = Gen(
+            "from pymcu.types import uint8\n" +
+            "def uart_write_str(s: const[str]):\n" +
+            "    pass\n" +
+            "def uart_write_decimal_u8(v: uint8):\n" +
+            "    pass\n" +
+            "class Addr:\n" +
+            "    def __init__(self, rom: bytearray) -> None:\n" +
+            "        self._rom = rom\n" +
+            "    @property\n" +
+            "    def rom(self) -> bytearray:\n" +
+            "        return self._rom\n" +
+            "class Finder:\n" +
+            "    def scan(self, n: int) -> list[Addr]:\n" +
+            "        devs = []\n" +
+            "        for k in range(n):\n" +
+            "            rom = bytearray(8)\n" +
+            "            for i in range(8):\n" +
+            "                rom[i] = k * 16 + i\n" +
+            "            devs.append(Addr(rom))\n" +
+            "        return devs\n" +
+            "f = Finder()\n"+
+            "found = f.scan(3)\n" +
+            "r = found[1].rom\n" +
+            "print(found[0].rom[3])\n" +
+            "print(r[0], r[7])\n");
+        var main = program.Functions.Single(f => f.Name == "main").Body;
+
+        main.OfType<ArrayLoad>().Should().NotContain(l => l.ArrayName.EndsWith("__ptrbuf"),
+            because: "a record handle's buffer is read through its pointer");
+        main.OfType<Call>().SelectMany(c => c.Args).OfType<Variable>().Should()
+            .NotContain(v => v.Name.Contains("__ptrbuf__"),
+                because: "a name bound to that pointer is not a compile-time sequence of elements");
+    }
 }

@@ -262,13 +262,15 @@ public partial class IRGenerator
         {
             string copyDst = cp.Dst is Variable cdv ? cdv.Name : ((Temporary)cp.Dst).Name;
             Val? copyFact = BufferLenOfVal(cp.Src);
-            // A buffer-Optional parameter (RFC 0009/0016) is a pointer slot by declaration: a
-            // pointer copied in with no length fact (the loop-carried `rom$ptr` companion) sets
-            // where it points, it does not end its life as a buffer pointer.
-            bool optionalBufferPtr = copyFact == null && bytearrayParams.Contains(copyDst)
-                && optionalMembersByName.TryGetValue(copyDst, out var optMembers)
-                && optMembers.Any(m => m is "bytearray" or "bytes");
-            if (!optionalBufferPtr)
+            // A pointer slot registered as a buffer by declaration -- a buffer-Optional parameter
+            // (RFC 0009/0016) or a RegisterPointerBuffer name (a record handle's `__ptrbuf`) --
+            // that takes a pointer with no length fact (the loop-carried `rom$ptr` companion, the
+            // handle itself) is set to point somewhere; that does not end its life as a buffer.
+            bool declaredBufferPtr = copyFact == null && bytearrayParams.Contains(copyDst)
+                && (arraySizes.ContainsKey(copyDst)
+                    || (optionalMembersByName.TryGetValue(copyDst, out var optMembers)
+                        && optMembers.Any(m => m is "bytearray" or "bytes")));
+            if (!declaredBufferPtr)
             {
                 if (copyFact is Temporary) NoteBufferLen(copyDst, copyFact);
                 else ShareBufferLen(copyDst, copyFact);
