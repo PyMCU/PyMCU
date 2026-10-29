@@ -299,7 +299,11 @@ public partial class IRGenerator
             if (cp.Src is Variable or Temporary)
             {
                 string copySrc = cp.Src is Variable csvv ? csvv.Name : ((Temporary)cp.Src).Name;
-                if (listVarElemTypes.TryGetValue(copySrc, out var copyElemDt))
+                // A destination that already carries its own element type keeps it:
+                // `array.array("H", [0] * n)` files the uint16 type on the name before the
+                // copy from the repeat's uint8 scratch list.
+                if (listVarElemTypes.TryGetValue(copySrc, out var copyElemDt)
+                    && !listVarElemTypes.ContainsKey(copyDst))
                 {
                     listVarElemTypes[copyDst] = copyElemDt;
                     if (listVarElemClass.TryGetValue(copySrc, out var copyElemCls))
