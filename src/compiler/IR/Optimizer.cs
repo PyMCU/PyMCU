@@ -309,6 +309,7 @@ public static class Optimizer
                 // For non-reachable functions: the whole body is dead code.
                 foreach (var func in optimized.Functions)
                 {
+                    var before = func.Body.Count;
                     func.Body.RemoveAll(instr =>
                     {
                         // Remove any instruction whose sole destination is a dead global.
@@ -319,6 +320,8 @@ public static class Optimizer
                         if (instr is Copy { Dst: Variable cv } && deadGlobals.Contains(cv.Name)) return true;
                         return false;
                     });
+                    if (writeOnly.Count > 0 && func.Body.Count != before)
+                        OptimizeFunction(func, globalNames, isrShared, unroll: false);
                 }
             }
         }
@@ -689,7 +692,10 @@ private static Function CloneFunction(Function f)
         return shared;
     }
 
-    private static void OptimizeFunction(Function func, HashSet<string>? globalNames = null, HashSet<string>? volatileNames = null)
+    // `unroll: false` is for a function that already went through this once. Unrolling is a
+    // size decision made on the first look at a loop; taking it again after later passes
+    // reshaped the body unrolled loops the first run had judged too heavy.
+    private static void OptimizeFunction(Function func, HashSet<string>? globalNames = null, HashSet<string>? volatileNames = null, bool unroll = true)
     {
         for (var i = 0; i < 10; ++i)
         {
@@ -709,7 +715,7 @@ private static Function CloneFunction(Function f)
             func.Body = cfg.Blocks.SelectMany(b => b.Instructions).ToList();
         }
 
-        if (UnrollConstantLoops(func))
+        if (unroll && UnrollConstantLoops(func))
         {
             for (var i = 0; i < 10; ++i)
             {

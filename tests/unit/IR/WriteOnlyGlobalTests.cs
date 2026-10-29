@@ -118,6 +118,28 @@ public class WriteOnlyGlobalTests
     }
 
     [Fact]
+    public void ThePurgeLeavesTheSurvivingUseOfItsSourceFolded()
+    {
+        // `t` feeds the write-only global and `y`; while the store to `g` stands, `t` has
+        // two readers and the Binary cannot adopt `y` as its destination. Once the purge
+        // takes the store away, the function is cleaned again and the copy folds.
+        var t = new Temporary("t", DataType.UINT8);
+        var a = new Variable("main.a", DataType.UINT8);
+        var y = new Variable("main.y", DataType.UINT8);
+        var prog = Program(Main(
+            new Copy(new MemoryAddress(0xC6), a),
+            new Binary(BinaryOp.Add, a, new Constant(1), t),
+            new Copy(t, G),
+            new Copy(t, y),
+            new Copy(y, Port)));
+
+        var optimized = Optimizer.Optimize(prog);
+
+        optimized.Functions.Single(f => f.Name == "main").Body
+            .OfType<Copy>().Any(c => c.Src is Temporary).Should().BeFalse();
+    }
+
+    [Fact]
     public void LibraryBuild_KeepsItsGlobals()
     {
         var prog = Program(Main(new Copy(new Constant(7), G)));
