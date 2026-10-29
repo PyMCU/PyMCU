@@ -94,7 +94,9 @@ def _bsets(ops):
 
 
 def _bchks(ops):
-    return {(op["source"]["address"], op["bit"]) for op in ops if op["$t"] == "bchk"}
+    # A bit test feeding a branch is fused into jbs/jbc once the function is cleaned up again.
+    return {(op["source"]["address"], op["bit"]) for op in ops
+            if op["$t"] in ("bchk", "jbs", "jbc")}
 
 
 @pytest.mark.parametrize("py_parser", [False, True], ids=["hand-written", "cpython"])

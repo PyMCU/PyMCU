@@ -140,6 +140,30 @@ public class WriteOnlyGlobalTests
     }
 
     [Fact]
+    public void AnInlineMarkerBetweenAProducerAndItsCopy_DoesNotSurviveTheOutliner()
+    {
+        // `op t; <marker>; copy t -> y` cannot fold while the marker stands between the
+        // pair. The outliner strips the markers after the per-function pipeline, and the
+        // functions that held one are cleaned again.
+        var t = new Temporary("t", DataType.UINT32);
+        var a = new Variable("main.a", DataType.UINT16);
+        var y = new Variable("main.y", DataType.UINT16);
+        var tag = Optimizer.InlineMarkerTag + "read8";
+        var prog = Program(Main(
+            new Copy(new MemoryAddress(0xC6), a),
+            new Binary(BinaryOp.Add, a, new Constant(1), t),
+            new InlineExpansionMarker(tag, false),
+            new Copy(t, y),
+            new Copy(y, Port),
+            new InlineExpansionMarker(tag, true)));
+
+        var optimized = Optimizer.Optimize(prog);
+
+        optimized.Functions.Single(f => f.Name == "main").Body
+            .OfType<Copy>().Any(c => c.Src is Temporary).Should().BeFalse();
+    }
+
+    [Fact]
     public void LibraryBuild_KeepsItsGlobals()
     {
         var prog = Program(Main(new Copy(new Constant(7), G)));

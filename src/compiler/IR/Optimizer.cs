@@ -108,10 +108,15 @@ public static class Optimizer
             profile = null;
         }
         var preOutline = new HashSet<string>(optimized.Functions.Select(f => f.Name));
-        OutlineInlineExpansions(optimized, globalNames, profile);
+        var hadTags = OutlineInlineExpansions(optimized, globalNames, profile);
         foreach (var func in optimized.Functions)
             if (!preOutline.Contains(func.Name))
                 OptimizeFunction(func, globalNames, isrShared);
+            else if (hadTags.Contains(func))
+                // The markers sat between a producer and the copy that binds its result
+                // to an expansion's parameter, which kept the pair from folding the first
+                // time round; with them gone it folds.
+                OptimizeFunction(func, globalNames, isrShared, unroll: false);
 
         // Identical constant-argument calls share one marshalling subroutine.
         // Runs after outlining so calls inside freshly lifted regions count too;
@@ -3204,10 +3209,12 @@ private static Function CloneFunction(Function f)
         public Val? LiveOutSite;                         // this site's produced value, if any
     }
 
-    private static void OutlineInlineExpansions(ProgramIR program, HashSet<string> globalNames,
+    private static HashSet<Function> OutlineInlineExpansions(ProgramIR program, HashSet<string> globalNames,
         PgoProfile? profile)
     {
         int counter = 0;
+        // Functions that held an @inline marker going in: the ones this pass strips.
+        var hadTags = program.Functions.Where(f => f.Body.Any(IsInlineTag)).ToHashSet();
         // Sites inside functions that DFE is about to drop must not be counted:
         // a group that looks shared across eight dead call sites and one live one
         // would pay for a subroutine nobody but that single site calls. The live
@@ -3242,6 +3249,8 @@ private static Function CloneFunction(Function f)
         foreach (var (func, kept) in hotKept)
             func.Body.Insert(0, new DebugLine(0,
                 $"pgo: kept {kept} region(s) inline -- hot under the workload", ""));
+
+        return hadTags;
     }
 
     private static bool OutlineOneRound(

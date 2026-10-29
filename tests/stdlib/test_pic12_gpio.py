@@ -72,7 +72,8 @@ def test_gp3_can_be_read(tmp_path):
         "            led.high()\n")
     assert "[BUILD_OK]" in proc.stdout, proc.stdout + proc.stderr
     assert (TRISGPIO, 3, "bset") in bit_ops(ir), "GP3 must be left as an input"
-    assert any(i.get("$t") == "bchk" and i["source"].get("address") == GPIO
+    # A bit test feeding a branch is fused into jbs/jbc once the function is cleaned up again.
+    assert any(i.get("$t") in ("bchk", "jbs", "jbc") and i["source"].get("address") == GPIO
                and i.get("bit") == 3
                for f in ir["functions"] for i in f["body"]), \
         "reading GP3 emitted no test of GPIO<3>"
