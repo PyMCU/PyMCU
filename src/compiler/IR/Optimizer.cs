@@ -286,13 +286,15 @@ public static class Optimizer
             // (pymcu.arena's arena_high_water when no one calls high_water(), an arena
             // buffer's offset when the buffer is never indexed). A library build or an
             // @export_c entry hands its globals to a caller the IR cannot see, and a
-            // GC_REF global is a collector root, so neither is ever dropped this way.
+            // GC_REF global is a collector root, so neither is ever dropped this way. pymcu_arena_*
+            // stays: RFC 0004 names arena_high_water as readable from the map or a debugger.
             // The stores are purged below.
             var writeOnly = new HashSet<string>();
             if (!program.IsLibrary && !program.Functions.Any(f => f.IsExportC))
                 foreach (var g in optimized.Globals)
                     if (referencedGlobals.Contains(g.Name) && !readGlobals.Contains(g.Name)
                         && !impureWrites.Contains(g.Name) && g.Type != DataType.GC_REF
+                        && !g.Name.StartsWith("pymcu_arena_", StringComparison.Ordinal)
                         && !optimized.GlobalArrays.ContainsKey(g.Name))
                         writeOnly.Add(g.Name);
             deadGlobals.UnionWith(writeOnly);

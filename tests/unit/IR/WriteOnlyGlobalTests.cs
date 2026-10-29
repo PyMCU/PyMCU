@@ -164,6 +164,18 @@ public class WriteOnlyGlobalTests
     }
 
     [Fact]
+    public void TheArenaHighWaterMark_IsKeptForTheMapAndTheDebugger()
+    {
+        var hw = new Variable("pymcu_arena_arena_high_water", DataType.UINT16);
+        var prog = Program(Main(new Copy(new Constant(7), hw)));
+        prog.Globals.Add(hw);
+
+        var optimized = Optimizer.Optimize(prog);
+
+        optimized.Globals.Any(g => g.Name == hw.Name).Should().BeTrue();
+    }
+
+    [Fact]
     public void LibraryBuild_KeepsItsGlobals()
     {
         var prog = Program(Main(new Copy(new Constant(7), G)));
