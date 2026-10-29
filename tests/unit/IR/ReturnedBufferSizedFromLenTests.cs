@@ -40,11 +40,16 @@ public class ReturnedBufferSizedFromLenTests
             $"could not find '{relativePath}' walking up from {AppContext.BaseDirectory}");
     }
 
-    private static ProgramIR Gen(string src) =>
-        Optimizer.Optimize(new IRGenerator().Generate(
+    // `optimize: false` pins what the generator emits for a module-level name nothing reads;
+    // the optimizer drops such a name together with its stores.
+    private static ProgramIR Gen(string src, bool optimize = true)
+    {
+        var ir = new IRGenerator().Generate(
             new Parser(new Lexer(src).Tokenize()).ParseProgram(),
             new Dictionary<string, ProgramNode> { ["pymcu.arena"] = ArenaModuleAst },
-            new DeviceConfig { Arch = "avr" }));
+            new DeviceConfig { Arch = "avr" });
+        return optimize ? Optimizer.Optimize(ir) : ir;
+    }
 
     [Fact]
     public void LenOfABufferParameterSizesTheReturnedBuffer()
@@ -58,7 +63,7 @@ public class ReturnedBufferSizedFromLenTests
             "    return out\n" +
             "src = bytearray(3)\n" +
             "a = dbl(src)\n" +
-            "n: uint8 = len(a)\n").Functions.Single(f => f.Name == "main").Body;
+            "n: uint8 = len(a)\n", optimize: false).Functions.Single(f => f.Name == "main").Body;
 
         main.Any(i => i is Copy { Src: Constant { Value: 6 }, Dst: Variable { Name: "n" } })
             .Should().BeTrue(because: "the returned buffer is 2 * len(src) = 6 bytes");

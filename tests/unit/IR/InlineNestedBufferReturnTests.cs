@@ -45,7 +45,7 @@ public class InlineNestedBufferReturnTests
     [Fact]
     public void ABufferReturnedThroughTwoInlineHopsIsIndexedNotBitChecked()
     {
-        var ir = Gen(Program);
+        var ir = Gen(Program, optimize: false);
         var main = ir.Functions.Single(f => f.Name == "main");
 
         Assert.DoesNotContain(main.Body,
@@ -61,7 +61,7 @@ public class InlineNestedBufferReturnTests
     {
         // Each call refills the same expansion slot; a second `s = outer(1)`
         // must bind s to it too, or s[k] reads whatever the scalar copy left.
-        var ir = Gen(Program + "s = outer(1)\n" + "w = s[0]\n");
+        var ir = Gen(Program + "s = outer(1)\n" + "w = s[0]\n", optimize: false);
         var main = ir.Functions.Single(f => f.Name == "main");
 
         Assert.DoesNotContain(main.Body,

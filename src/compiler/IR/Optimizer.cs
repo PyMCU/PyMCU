@@ -184,6 +184,12 @@ public static class Optimizer
             globalVarNames.UnionWith(optimized.GlobalArrays.Keys);
 
             var referencedGlobals = new HashSet<string>();
+            // The subset of referencedGlobals that something READS (or that naked asm
+            // names), and the subset written by an instruction that is not a pure
+            // definition. A scalar global in neither is write-only: no reachable
+            // instruction can observe the value its stores leave, so it is dead too.
+            var readGlobals = new HashSet<string>();
+            var impureWrites = new HashSet<string>();
             foreach (var func in optimized.Functions.Where(f => reachable.Contains(f.Name)))
             {
                 foreach (var instr in func.Body)
@@ -192,7 +198,10 @@ public static class Optimizer
                     RegisterUses(instr, val =>
                     {
                         if (val is Variable v && globalVarNames.Contains(v.Name))
+                        {
                             referencedGlobals.Add(v.Name);
+                            readGlobals.Add(v.Name);
+                        }
                         // ArrayBase (address-of) keeps a global array alive even when it is
                         // only ever passed by address -- e.g. a ZCA SRAM slot whose fields are
                         // written/read through a self pointer inside a factory/method, never by
@@ -215,7 +224,15 @@ public static class Optimizer
                     // Also capture write destinations (Copy, AugAssign, etc.)
                     var dst = GetDst(instr);
                     if (dst is Variable vDst && globalVarNames.Contains(vDst.Name))
+                    {
                         referencedGlobals.Add(vDst.Name);
+                        if (!IsPureDefinition(instr)) impureWrites.Add(vDst.Name);
+                    }
+                    if (instr is Call { TagDst: Variable tagDst } && globalVarNames.Contains(tagDst.Name))
+                    {
+                        referencedGlobals.Add(tagDst.Name);
+                        impureWrites.Add(tagDst.Name);
+                    }
                     if (instr is AugAssign { Target: Variable aaDst } && globalVarNames.Contains(aaDst.Name))
                         referencedGlobals.Add(aaDst.Name);
 
@@ -243,12 +260,14 @@ public static class Optimizer
                             if (asmStr.Contains(gName.Replace('.', '_')))
                             {
                                 referencedGlobals.Add(gName);
+                                readGlobals.Add(gName);
                                 continue;
                             }
                             foreach (var ph in placeholders)
                                 if (gName == ph || gName.EndsWith("_" + ph, StringComparison.Ordinal))
                                 {
                                     referencedGlobals.Add(gName);
+                                    readGlobals.Add(gName);
                                     break;
                                 }
                         }
@@ -257,6 +276,21 @@ public static class Optimizer
             }
 
             var deadGlobals = globalVarNames.Except(referencedGlobals).ToHashSet();
+
+            // Write-only scalar globals: stored by pure definitions and read by nothing
+            // (pymcu.arena's arena_high_water when no one calls high_water(), an arena
+            // buffer's offset when the buffer is never indexed). A library build or an
+            // @export_c entry hands its globals to a caller the IR cannot see, and a
+            // GC_REF global is a collector root, so neither is ever dropped this way.
+            // The stores are purged below.
+            var writeOnly = new HashSet<string>();
+            if (!program.IsLibrary && !program.Functions.Any(f => f.IsExportC))
+                foreach (var g in optimized.Globals)
+                    if (referencedGlobals.Contains(g.Name) && !readGlobals.Contains(g.Name)
+                        && !impureWrites.Contains(g.Name) && g.Type != DataType.GC_REF
+                        && !optimized.GlobalArrays.ContainsKey(g.Name))
+                        writeOnly.Add(g.Name);
+            deadGlobals.UnionWith(writeOnly);
 
             if (deadGlobals.Count > 0)
             {
@@ -2496,6 +2530,17 @@ private static Function CloneFunction(Function f)
                 }
             }
         }
+    }
+
+    // A definition with no effect besides its destination: deleting it cannot change what
+    // the program does unless something reads that destination. An instruction touching a
+    // memory-mapped register stays, because the access itself is the effect.
+    private static bool IsPureDefinition(Instruction instr)
+    {
+        if (instr is not (Copy or Binary or Unary or Bitcast or BitCheck)) return false;
+        var touchesHardware = false;
+        RegisterUses(instr, v => touchesHardware |= v is MemoryAddress);
+        return !touchesHardware;
     }
 
     private static Val? GetDst(Instruction instr) => instr switch

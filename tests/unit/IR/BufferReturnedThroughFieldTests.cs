@@ -15,11 +15,16 @@ namespace PyMCU.UnitTests;
 /// </summary>
 public class BufferReturnedThroughFieldTests
 {
-    private static ProgramIR Gen(string src) =>
-        Optimizer.Optimize(new IRGenerator().Generate(
+    // `optimize: false` pins what the generator emits for a module-level name nothing reads;
+    // the optimizer drops such a name together with its stores.
+    private static ProgramIR Gen(string src, bool optimize = true)
+    {
+        var ir = new IRGenerator().Generate(
             new Parser(new Lexer(src).Tokenize()).ParseProgram(),
             new Dictionary<string, ProgramNode>(),
-            new DeviceConfig { Arch = "avr" }));
+            new DeviceConfig { Arch = "avr" });
+        return optimize ? Optimizer.Optimize(ir) : ir;
+    }
 
     private const string Addr =
         "from pymcu.types import uint8\n" +
@@ -44,7 +49,7 @@ public class BufferReturnedThroughFieldTests
     [Fact]
     public void LenOfAPropertyReturningABufferFieldIsItsLength()
     {
-        var main = Gen(Addr + "n: uint8 = len(a.rom)\n").Functions.Single(f => f.Name == "main").Body;
+        var main = Gen(Addr + "n: uint8 = len(a.rom)\n", optimize: false).Functions.Single(f => f.Name == "main").Body;
 
         main.Any(i => i is Copy { Src: Constant { Value: 3 }, Dst: Variable { Name: "n" } }).Should().BeTrue();
     }

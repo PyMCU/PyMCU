@@ -102,15 +102,21 @@ def test_an_unannotated_accumulator_is_as_wide_as_its_sum(tmp_path):
     assert printed_widths(mir) == ["u16"], printed_widths(mir)
 
 
+# A name every read of which constant-folds has no reader left, and a global nothing reads is
+# removed with its stores. `peek` is the reader the fold cannot see through, so the name
+# stays and the width it was given can still be asserted.
 ANNOTATED = (
     HEAD
     + "total: uint16 = 0\n\n\n"
+    + "def peek():\n"
+    + "    return total\n\n\n"
     + "def main():\n"
     + STDOUT_OPEN
     + "    r: uint16 = 300\n"
     + "    global total\n"
     + "    total = total + r\n"
     + "    print(total)\n"
+    + "    peek()\n"
 )
 
 
@@ -126,12 +132,15 @@ def test_a_written_annotation_is_what_the_name_gets(tmp_path):
 NARROWER = (
     HEAD
     + "n = 0\n\n\n"
+    + "def peek():\n"
+    + "    return n\n\n\n"
     + "def main():\n"
     + STDOUT_OPEN
     + "    a: uint8 = 7\n"
     + "    global n\n"
     + "    n = a\n"
     + "    print(n)\n"
+    + "    peek()\n"
 )
 
 
@@ -165,12 +174,15 @@ def test_a_local_accumulator_is_untouched(tmp_path):
 INITIALIZER_VS_FUNCTION = (
     HEAD
     + "wide = 300\n\n\n"
+    + "def peek():\n"
+    + "    return wide\n\n\n"
     + "def main():\n"
     + STDOUT_OPEN
     + "    print(wide)\n"
     + "    global wide\n"
     + "    wide = 7\n"
     + "    print(wide)\n"
+    + "    peek()\n"
 )
 
 

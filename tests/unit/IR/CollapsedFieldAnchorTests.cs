@@ -33,7 +33,7 @@ public class CollapsedFieldAnchorTests
                 new Parser(new Lexer(src).Tokenize()).ParseProgram(),
                 new Dictionary<string, ProgramNode>(),
                 new DeviceConfig { Arch = "avr" });
-            if (!seeds.Grew || run == 5) return (Optimizer.Optimize(ir), run);
+            if (!seeds.Grew || run == 5) return (ir, run);
         }
     }
 
