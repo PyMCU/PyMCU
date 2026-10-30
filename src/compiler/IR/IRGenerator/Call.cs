@@ -15788,6 +15788,7 @@ public partial class IRGenerator
             // survive a store the caller cannot see (RFC 0009 phase 3).
             noneValuedNames.Remove(bse + "_" + field);
             narrowedOptionals.Remove(bse + "_" + field);
+            DropHeldFieldAliases(bse + "_" + field);
         }
     }
 

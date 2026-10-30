@@ -3930,6 +3930,10 @@ public partial class IRGenerator
                 argumentOrigin[flattenedName] = stmt.Value;
             }
 
+            // A name the program has found to be mutable carries no constant: one left over from
+            // the constructor (recorded before the first differing write killed the name) kept
+            // folding every later read of the field to the value __init__ stored.
+            if (killedConstants.Contains(flattenedName)) constantVariables.Remove(flattenedName);
             if (value is Constant c)
             {
                 if (baseName != null && !virtualInstances.Contains(baseName))
