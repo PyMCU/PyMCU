@@ -7655,6 +7655,19 @@ public partial class IRGenerator
                         return EmitListLoad(lenMemVal, 0, DataType.UINT8);
                 }
             }
+            // `len(self._recv._xs)`: the receiver is itself a field -- the generator machine
+            // keeps the method's `self` as its `_recv` -- so the owner's name is whatever that
+            // field aliases, and the list is filed under it.
+            if (lenMem.Object is MemberAccessExpr
+                && !IsPropertyGetterRead(lenMem) && !IsDescriptorMemberRead(lenMem)
+                && VisitExpression(lenMem.Object) is { } lenOwnerVal
+                && lenOwnerVal switch { Variable lov => lov.Name, Temporary lot => lot.Name, _ => null }
+                    is { } lenOwnerName)
+            {
+                string lenOwnerKey = FollowAliases(lenOwnerName) + "_" + lenMem.Member;
+                if (listVarElemTypes.ContainsKey(lenOwnerKey))
+                    return EmitListLoad(new Variable(lenOwnerKey, DataType.GC_REF), 0, DataType.UINT8);
+            }
             if (TryGetDictFor(lenMem, out var lenDict)) return new Constant(lenDict.Entries.Count);
             if (TryGetSetFor(lenMem, out var lenSet)) return new Constant(lenSet.Elements.Count);
             if (TryResolveInstanceSequence(lenMem, out _, out int lenSeqCount))

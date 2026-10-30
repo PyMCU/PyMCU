@@ -49,4 +49,24 @@ public class HeapListFieldTests
             .OfType<StoreIndirect>().Where(s => s.Src is Constant { Value: 0 });
         Assert.NotEmpty(stores);
     }
+
+    // The generator machine keeps the method's `self` as its `_recv`, so the list is reached as
+    // `self._recv._xs`: a field of a field. len() of it did not find the list.
+    [Fact]
+    public void LenOfTheListInsideAGeneratorMethod_Compiles()
+    {
+        var ir = Gen(
+            "class Collector:\n" +
+            "    def __init__(self):\n" +
+            "        self._xs = []\n" +
+            "    def run(self, n: int):\n" +
+            "        for i in range(n):\n" +
+            "            self._xs.append(i + 5)\n" +
+            "            yield len(self._xs)\n" +
+            "c = Collector()\n" +
+            "total = 0\n" +
+            "for k in c.run(3):\n" +
+            "    total = total + k\n");
+        Assert.NotNull(ir);
+    }
 }
