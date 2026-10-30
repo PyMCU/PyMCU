@@ -1578,6 +1578,25 @@ public partial class IRGenerator
                 return;
             }
 
+            // `self._pulses = []`, `self._xs = [a, b]` with run-time elements: the field holds a
+            // growable heap list, as the same literal bound to a local does. The literal is
+            // built into a hidden local that the empty-list promotion owns, and the field takes
+            // that reference exactly like `self.f = xs` does for a list handed in.
+            if (stmt.Value is ListExpr heapFieldLit
+                && !heapFieldLit.Elements.Any(e => InstanceClassOfValueExpr(e) is not null))
+            {
+                string heapFieldTmp = $"__field_list_{arenaFieldTempId++}";
+                promotableEmptyLists.Add(!string.IsNullOrEmpty(currentInlinePrefix)
+                    ? currentInlinePrefix + heapFieldTmp
+                    : (!string.IsNullOrEmpty(currentFunction)
+                        ? currentFunction + "." + heapFieldTmp : heapFieldTmp));
+                VisitStatement(new AssignStmt(new VariableExpr(heapFieldTmp), heapFieldLit)
+                    { Line = stmt.Line });
+                VisitStatement(new AssignStmt(listMem, new VariableExpr(heapFieldTmp))
+                    { Line = stmt.Line });
+                return;
+            }
+
             if (stmt.Value is ListExpr refusedList)
             {
                 throw UserError(
@@ -4096,6 +4115,10 @@ public partial class IRGenerator
             {
                 variableTypes[flattenedName] = DataType.GC_REF;
                 listVarElemTypes[flattenedName] = refKey != null ? listVarElemTypes[refKey] : DataType.UNKNOWN;
+                // A field that took a still-untyped empty list learns its element type at its
+                // own first append, the way the promoted local it came from would have.
+                if (refKey != null && promotedEmptyLists.Contains(refKey))
+                    promotedEmptyLists.Add(flattenedName);
                 if (refKey != null && listInnerElemTypes.TryGetValue(refKey, out var refInner))
                     listInnerElemTypes[flattenedName] = refInner;
                 PropagateListPair(flattenedName, refKey);
