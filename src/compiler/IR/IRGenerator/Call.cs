@@ -13652,26 +13652,48 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// A handler registered at several vectors. An interrupt routine ends in reti and owns one
+    /// table slot, so the shared body becomes an ordinary function and every vector, the first
+    /// included, gets a one-call interrupt entry of its own.
+    /// </summary>
+    private static IEnumerable<Function> SplitSharedIsr(Function body, List<int> extraVectors)
+    {
+        var vectors = new List<int> { body.InterruptVector };
+        vectors.AddRange(extraVectors);
+        body.IsInterrupt = false;
+        body.InterruptVector = 0;
+        foreach (int v in vectors)
+            yield return new Function
+            {
+                Name = $"{body.Name}__vec{v:X4}",
+                OriginalName = body.OriginalName,
+                ReturnType = DataType.VOID,
+                IsInterrupt = true,
+                InterruptVector = v,
+                Body = new List<Instruction>
+                {
+                    new Call(body.Name, new List<Val>(), new NoneVal()),
+                    new Return(new NoneVal()),
+                },
+            };
+    }
+
+    /// <summary>
     /// Files one `compile_isr(handler, vector)`. A handler already registered at ANOTHER
-    /// vector is refused here instead of overwriting the first registration: the table holds
-    /// one vector per routine, so the earlier vector was silently left on
-    /// `__bad_interrupt` and every edge on that pin was lost. Two pins handled by the same
-    /// code on two vectors -- a quadrature encoder on INT0 and INT1 is the case every Arduino
-    /// guide wires -- is exactly the shape that hit it (#325).
+    /// vector is remembered, not allowed to overwrite the first registration: the table holds
+    /// one vector per routine, so the earlier vector was silently left on `__bad_interrupt`
+    /// and every edge on that pin was lost (#325). Two pins handled by the same code on two
+    /// vectors -- a quadrature encoder on INT0 and INT1, a pulse capture on a PORTB and a
+    /// PORTD pin -- is the shape that hit it; SplitSharedIsr gives each vector its own entry.
     /// </summary>
     private void RegisterIsr(string handlerName, int vector, CallExpr expr)
     {
         if (pendingIsrRegistrations.TryGetValue(handlerName, out int already) && already != vector)
         {
-            pendingIsrOrigins.TryGetValue(handlerName, out var first);
-            string firstAt = first.Line > 0 ? $" (registered at line {first.Line})" : "";
-            throw UserError(
-                $"'{handlerName}' is already the handler for interrupt vector 0x{already:X4}" +
-                $"{firstAt}, and this call asks for 0x{vector:X4}. A routine can only sit at " +
-                "one vector: the table has one entry per routine, and the earlier vector would " +
-                "be left on the bad-interrupt handler. Give the second vector a function of " +
-                "its own that calls the shared body -- `def on_int1(): step()` -- and register " +
-                "that.", expr.Callee);
+            if (!pendingIsrExtraVectors.TryGetValue(handlerName, out var extra))
+                pendingIsrExtraVectors[handlerName] = extra = new List<int>();
+            if (!extra.Contains(vector)) extra.Add(vector);
+            return;
         }
 
         pendingIsrRegistrations[handlerName] = vector;

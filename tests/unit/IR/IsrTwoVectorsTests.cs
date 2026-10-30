@@ -13,8 +13,7 @@ namespace PyMCU.UnitTests;
 /// programmed, and the program was quietly deaf to half the interrupts it asked for.
 ///
 /// Two pins handled by the same code is the ordinary shape for anything watching a pair of
-/// lines, so the second registration is now refused where it is written, naming both vectors
-/// and the wrapper that fixes it.
+/// lines, so each vector gets an interrupt entry of its own that calls the shared body.
 /// </summary>
 public class IsrTwoVectorsTests
 {
@@ -32,16 +31,17 @@ public class IsrTwoVectorsTests
         "\n";
 
     [Fact]
-    public void OneRoutineAtTwoVectors_IsRefusedNamingBoth()
+    public void OneRoutineAtTwoVectors_GetsAnEntryPerVectorCallingTheSharedBody()
     {
-        var ex = Assert.ThrowsAny<PyMCU.Common.CompilerError>(() => Gen(Prelude +
+        var ir = Gen(Prelude +
             "def main():\n" +
             "    compile_isr(step, 0x0002)\n" +
-            "    compile_isr(step, 0x0004)\n"));
+            "    compile_isr(step, 0x0004)\n");
 
-        Assert.Contains("0x0002", ex.Message);
-        Assert.Contains("0x0004", ex.Message);
-        Assert.Contains("one vector", ex.Message);
+        var isrs = ir.Functions.Where(f => f.IsInterrupt).OrderBy(f => f.InterruptVector).ToList();
+        Assert.Equal(new[] { 0x0002, 0x0004 }, isrs.Select(f => f.InterruptVector));
+        var body = ir.Functions.Single(f => f.Name.EndsWith("step") && !f.IsInterrupt);
+        Assert.All(isrs, f => Assert.Contains(f.Body, i => i is Call c && c.FunctionName == body.Name));
     }
 
     [Fact]

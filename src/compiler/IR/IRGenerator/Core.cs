@@ -817,6 +817,7 @@ public partial class IRGenerator
         functionsToCompile.Clear();
         intrinsicNames.Clear();
         pendingIsrRegistrations.Clear();
+        pendingIsrExtraVectors.Clear();
         pendingIsrOrigins.Clear();
         pendingZcaIsrBindings.Clear();
         zcaHandlerAstNodes.Clear();
@@ -1904,6 +1905,7 @@ public partial class IRGenerator
             irProgram.Functions.Add(sf);
         pendingZcaSynthFunctions.Clear();
 
+        var wrappers = new List<Function>();
         foreach (var kvp in pendingIsrRegistrations)
         {
             string bareName = kvp.Key;
@@ -1918,6 +1920,8 @@ public partial class IRGenerator
                 {
                     fn.IsInterrupt = true;
                     fn.InterruptVector = vec;
+                    if (pendingIsrExtraVectors.TryGetValue(bareName, out var extra))
+                        wrappers.AddRange(SplitSharedIsr(fn, extra));
                     found = true;
                     break;
                 }
@@ -1945,7 +1949,9 @@ public partial class IRGenerator
             }
         }
 
+        irProgram.Functions.AddRange(wrappers);
         pendingIsrRegistrations.Clear();
+        pendingIsrExtraVectors.Clear();
         pendingIsrOrigins.Clear();
 
         irProgram.UsesRefPayloads = usesRefPayloads;
