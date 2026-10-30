@@ -4419,11 +4419,24 @@ public partial class IRGenerator
                 // source of the sequence (the terminal of the alias chain): `signal` being
                 // handed to send() counts as a write under the broad count, and only a
                 // `signal[i] = v` can contradict a flash table that has no SRAM slot.
-                if (seqIdxVal is not Constant && nameStoreCounts.GetValueOrDefault(ve.Name) == 0)
+                //
+                // Which name is asked depends on how the sequence got here. A name bound
+                // directly is asked about itself. A PARAMETER aliasing it is a different
+                // name from the sequence: `buf[i] = ...` in some other function (or the user's
+                // own `buf = bytearray(9)`) is a store into another object, so asking the
+                // parameter's spelling vetoed `bus.write(_MATCH_ROM)` in any program that also
+                // had a `buf` written somewhere. The sequence's own name decides, plus the
+                // stores the open expansions make through their parameters.
+                string seqWritten = TerminalAliasOf(ve.Name);
+                int seqDot = seqWritten.LastIndexOf('.');
+                if (seqDot >= 0) seqWritten = seqWritten[(seqDot + 1)..];
+                bool seqAliased = seqWritten != ve.Name;
+                if (seqIdxVal is not Constant
+                    && (seqAliased
+                        ? nameStoreCounts.GetValueOrDefault(seqWritten) == 0
+                          && !ActiveExpansionsStoreThroughParams()
+                        : nameStoreCounts.GetValueOrDefault(ve.Name) == 0))
                 {
-                    string seqWritten = TerminalAliasOf(ve.Name);
-                    int seqDot = seqWritten.LastIndexOf('.');
-                    if (seqDot >= 0) seqWritten = seqWritten[(seqDot + 1)..];
                     if (ConstValuesOf(nameSeq) is { } seqValues
                         && TryMaterialiseConstTableFromValues("seq:" + seqWritten, seqWritten,
                                                               seqValues, storeOnly: true)
