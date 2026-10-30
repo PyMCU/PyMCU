@@ -462,6 +462,11 @@ public partial class IRGenerator
                         {
                             case "append" when expr.Args.Count == 1:
                                 return EmitListAppend(listVar, expr.Args[0]);
+                            // The length is the header's first byte; the capacity stays, so the
+                            // next append reuses the buffer instead of growing from nothing.
+                            case "clear" when expr.Args.Count == 0:
+                                EmitListStore(listVar, 0, new Constant(0));
+                                return new NoneVal();
                             default:
                                 throw UserError($"list.{memC.Member}(): method not supported", memC);
                         }
