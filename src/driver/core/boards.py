@@ -117,6 +117,42 @@ BOARD_LABELS: dict[str, str] = {
     "pico2_w":              "Raspberry Pi Pico 2 W",
 }
 
+# What `pymcu flash` has to know about a board that its chip does not say: which
+# bootloader answers, at what speed, how to wake it, and how much flash is left
+# once the bootloader has taken its share. The values are the `upload.*` entries
+# of Arduino's boards.txt. A project overrides any of them, or describes a board
+# that is not listed here, with the same keys under [tool.pymcu.flash].
+#
+#   protocol       avrdude programmer id (-c). Default "arduino".
+#   baud           upload speed (-b). Default 115200.
+#   maximum_size   bytes of flash the application may use. Default: the whole chip.
+#   touch_1200bps  open the port at 1200 baud first, which asks a USB-native
+#                  board (ATmega32U4) to reboot into its bootloader.
+#   wait_for_port  the bootloader shows up as a new serial port: wait for it.
+#   extra_args     list of arguments appended to the programmer's command line.
+BOARD_FLASH: dict[str, dict] = {
+    "arduino_uno":      {"maximum_size": 32256},
+    "arduino_nano":     {"maximum_size": 30720},
+    "arduino_mega":     {"protocol": "wiring", "maximum_size": 253952},
+    # Caterina bootloader; an Arduino Leonardo takes these same five values.
+    "arduino_micro":    {"protocol": "avr109", "baud": 57600, "maximum_size": 28672,
+                         "touch_1200bps": True, "wait_for_port": True},
+}
+
+FLASH_KEYS = ("protocol", "baud", "maximum_size", "touch_1200bps",
+              "wait_for_port", "extra_args")
+
+
+def flash_settings(board: str | None, project_flash: dict | None = None) -> dict:
+    """The board's flash settings with the project's [tool.pymcu.flash] on top."""
+    key = str(board or "").replace("-", "_")
+    merged = dict(BOARD_FLASH.get(key, {}))
+    for name in FLASH_KEYS:
+        if project_flash and name in project_flash:
+            merged[name] = project_flash[name]
+    return merged
+
+
 # Silkscreen capitalisation. Nobody writes "atmega328p" on a datasheet, and a
 # rule that lowercases everything after "AT" would still get ATmega32U4 wrong.
 CHIP_LABELS: dict[str, str] = {
