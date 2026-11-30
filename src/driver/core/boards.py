@@ -13,6 +13,8 @@
 # -----------------------------------------------------------------------------
 
 import difflib
+import tomllib
+from pathlib import Path
 
 # Canonical mapping from well-known board names to chip identifiers.
 # Extension packages may supplement this at build time via board_chips.py.
@@ -143,14 +145,67 @@ FLASH_KEYS = ("protocol", "baud", "maximum_size", "touch_1200bps",
               "wait_for_port", "extra_args")
 
 
-def flash_settings(board: str | None, project_flash: dict | None = None) -> dict:
-    """The board's flash settings with the project's [tool.pymcu.flash] on top."""
+def flash_settings(board: str | None, project_flash: dict | None = None,
+                   local: dict | None = None) -> dict:
+    """The board's flash settings with the project's [tool.pymcu.flash] on top.
+
+    [local] is the project's own definition of the board (see local_board); its
+    [flash] table sits between the two.
+    """
     key = str(board or "").replace("-", "_")
     merged = dict(BOARD_FLASH.get(key, {}))
-    for name in FLASH_KEYS:
-        if project_flash and name in project_flash:
-            merged[name] = project_flash[name]
+    for layer in ((local or {}).get("flash"), project_flash):
+        for name in FLASH_KEYS:
+            if layer and name in layer:
+                merged[name] = layer[name]
     return merged
+
+
+def local_board(root: Path, board: str | None) -> dict:
+    """The project's own definition of [board], or {} when it has none.
+
+    A board whose chip is supported needs no change to the driver or to a
+    stdlib layer: the project describes it in boards/<board>.toml.
+
+        chip      = "atmega32u4"     # required
+        frequency = 16000000         # optional; the chip's default otherwise
+        label     = "Leostick"       # optional; the name on the box
+
+        [flash]                      # optional; the keys of BOARD_FLASH
+        protocol = "avr109"
+
+        [pins]                       # optional; becomes the `board` module
+        LED = "PC7"
+
+    A file here wins over a board of the same name the driver or a layer knows.
+    """
+    if not board:
+        return {}
+    path = Path(root) / "boards" / f"{str(board).replace('-', '_')}.toml"
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path}: {exc}") from None
+    if not isinstance(data.get("chip"), str) or not data["chip"]:
+        raise ValueError(f'{path}: a board file must name its chip, e.g. chip = "atmega328p"')
+    pins = data.get("pins", {})
+    bad = [n for n, v in pins.items() if not n.isidentifier() or not isinstance(v, str)]
+    if bad:
+        raise ValueError(
+            f"{path}: [pins] maps a Python name to a pin name such as \"PB5\"; "
+            f"not valid: {', '.join(bad)}"
+        )
+    return data
+
+
+def board_module_source(local: dict) -> str | None:
+    """The `board` module a project board's [pins] table stands for, or None."""
+    pins = local.get("pins")
+    if not pins:
+        return None
+    return "".join(f'{name} = "{pin}"\n' for name, pin in pins.items())
 
 
 # Silkscreen capitalisation. Nobody writes "atmega328p" on a datasheet, and a
@@ -173,9 +228,9 @@ CHIP_LABELS: dict[str, str] = {
 }
 
 
-def board_label(board: str) -> str:
+def board_label(board: str, local: dict | None = None) -> str:
     """The product name for *board*, or the key itself if we have none."""
-    return BOARD_LABELS.get(board, board)
+    return (local or {}).get("label") or BOARD_LABELS.get(board, board)
 
 
 def chip_label(chip: str) -> str:
