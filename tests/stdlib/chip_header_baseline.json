@@ -7,8 +7,6 @@
     "addresses and wants its own campaign with per-chip silicon reasoning."
   ],
   "known": {
-    "atmega32u4:PLLCSR": "0x52/u8, header says 0x49/u8",
-    "atmega32u4:TCNT4": "0xBE/u8, header says 0xBE/u16",
     "atmega48p:EEARH": "absent from the vendor header",
     "attiny13:ACSR": "0x25/u8, header says 0x28/u8",
     "attiny13:ADC": "0x20/u16, header says 0x24/u16",
