@@ -184,6 +184,10 @@ def local_board(root: Path, board: str | None) -> dict:
     path = Path(root) / "boards" / f"{str(board).replace('-', '_')}.toml"
     if not path.is_file():
         return {}
+    return _read_board_file(path)
+
+
+def _read_board_file(path: Path) -> dict:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
@@ -226,6 +230,25 @@ CHIP_LABELS: dict[str, str] = {
     "pic10f200": "PIC10F200", "pic12f508": "PIC12F508",
     "ch32v003": "CH32V003", "ch32v203": "CH32V203",
 }
+
+
+# Boards the driver ships as files, in the format local_board() documents plus
+# an optional `group` for the `pymcu new` picker. A new board for a supported
+# chip is one file in this directory. The tables above predate the format and
+# are filled in from it, so every reader of them sees both kinds alike.
+BOARD_FILES_DIR = Path(__file__).resolve().parent.parent / "boards"
+BOARD_PINS: dict[str, dict] = {}
+
+for _path in sorted(BOARD_FILES_DIR.glob("*.toml")):
+    _data = _read_board_file(_path)
+    BOARD_CHIPS[_path.stem] = _data["chip"]
+    BOARD_PINS[_path.stem] = _data
+    for _table, _key in ((BOARD_FREQUENCIES, "frequency"), (BOARD_LABELS, "label"),
+                         (BOARD_FLASH, "flash")):
+        if _key in _data:
+            _table[_path.stem] = _data[_key]
+    if "group" in _data:
+        BOARD_GROUPS.setdefault(_data["group"], []).append(_path.stem)
 
 
 def board_label(board: str, local: dict | None = None) -> str:
