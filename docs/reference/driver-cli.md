@@ -173,6 +173,31 @@ port       = "/dev/cu.usbmodem14101"   # optional; --port overrides it
 baud       = 115200                    # optional
 ```
 
+A board that is not an Uno says how it is flashed with the same section. The
+known boards already carry their values (`arduino_mega` uses `wiring`,
+`arduino_micro` the Caterina settings below), and a project overrides any of
+them or describes a board the driver does not list:
+
+```toml
+# Arduino Leonardo and compatibles (ATmega32U4, Caterina bootloader)
+[tool.pymcu]
+target    = "atmega32u4"
+frequency = 16000000
+
+[tool.pymcu.flash]
+protocol      = "avr109"   # avrdude -c; default "arduino"
+baud          = 57600
+maximum_size  = 28672      # flash left after the bootloader; the build enforces it
+touch_1200bps = true       # open the port at 1200 baud to enter the bootloader
+wait_for_port = true       # the bootloader comes back on a new serial port
+# extra_args  = ["-V"]     # appended to the programmer's command line
+```
+
+A PyMCU program has no USB stack, so once one is on a Leonardo there is no
+port left to touch: run `pymcu flash`, press the board's reset button, and the
+upload starts when the bootloader's port appears. A USB programmer
+(`protocol = "usbasp"` or `"usbtiny"`) needs no port at all.
+
 **PIC (PICkit 2, PICkit 3 or PKOB):**
 
 ```toml
