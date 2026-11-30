@@ -9,10 +9,9 @@
 # ATmega32U4 GPIO HAL
 #
 # Ports B/C/D/E/F (all I/O range 0x23-0x31): SBI/CBI/IN/OUT accessible.
-# External interrupts: INT0-INT3 on PD0-PD3 (EICRA), INT4-INT7 on PE4/PE5/PE6/PE7 (n/a on 32U4 -- only INT4-INT6 exist)
+# External interrupts: INT0-INT3 on PD0-PD3 (EICRA), INT6 on PE6 (EICRB). The die has no INT4/INT5/INT7 pins.
 # Interrupt vectors (byte offsets):
-#   INT0=0x0002, INT1=0x0004, INT2=0x0006, INT3=0x0008
-#   INT4=0x000A, INT5=0x000C, INT6=0x000E
+#   INT0=0x0002, INT1=0x0004, INT2=0x0006, INT3=0x0008, INT6=0x000E
 # -----------------------------------------------------------------------------
 
 from pymcu.chips.atmega32u4 import (
@@ -186,38 +185,6 @@ def pin_irq_setup(name: const, trigger: uint8, handler: const = 0):
         EIMSK[3] = 1
         SREG[7] = 1
         compile_isr(handler, 0x0008)
-    elif name == "PE4":
-        if trigger == 1:
-            EICRB[0] = 0
-            EICRB[1] = 1
-        elif trigger == 2:
-            EICRB[0] = 1
-            EICRB[1] = 1
-        elif trigger == 3:
-            EICRB[0] = 1
-            EICRB[1] = 0
-        elif trigger == 4:
-            EICRB[0] = 0
-            EICRB[1] = 0
-        EIMSK[4] = 1
-        SREG[7] = 1
-        compile_isr(handler, 0x000A)
-    elif name == "PE5":
-        if trigger == 1:
-            EICRB[2] = 0
-            EICRB[3] = 1
-        elif trigger == 2:
-            EICRB[2] = 1
-            EICRB[3] = 1
-        elif trigger == 3:
-            EICRB[2] = 1
-            EICRB[3] = 0
-        elif trigger == 4:
-            EICRB[2] = 0
-            EICRB[3] = 0
-        EIMSK[5] = 1
-        SREG[7] = 1
-        compile_isr(handler, 0x000C)
     elif name == "PE6":
         if trigger == 1:
             EICRB[4] = 0
