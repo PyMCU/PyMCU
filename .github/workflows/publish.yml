@@ -128,6 +128,11 @@ jobs:
       - name: Build pymcu-sdk wheel
         run: uv build --wheel --project extensions/pymcu-sdk -o dist
 
+      # Stays at 2.0.0 across lockstep releases: the publish step's
+      # skip-existing skips it by filename.
+      - name: Build pymcu metapackage wheel
+        run: uv build --wheel --project extensions/pymcu -o dist
+
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@v4
         with:
