@@ -230,6 +230,9 @@ board = "leostick"
 
 `[tool.pymcu.flash]` in the project still wins over the board file, key by key,
 and a board file wins over a board of the same name the driver already knows.
+A board worth sharing goes into the driver in the same format: one file in
+`src/driver/boards/`, with an optional `group` for the `pymcu new` picker
+(`arduino_leonardo.toml` is the model).
 The `[pins]` table holds names and port pins only; `board.I2C()` and the other
 helpers a CircuitPython board module offers are not generated from it.
 
