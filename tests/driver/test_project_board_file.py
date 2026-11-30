@@ -126,7 +126,7 @@ def test_flash_takes_chip_and_settings_from_the_board_file(project, monkeypatch)
 
 
 def test_build_takes_chip_frequency_and_pins_from_the_board_file(
-    project, monkeypatch, mock_toolchain, mock_compiler
+    project, monkeypatch, mock_toolchain, mock_compiler, unwrapped
 ):
     pytest.importorskip("pymcu.toolchain.avr", reason="pymcu-avr not installed")
     from src.driver.core.compiler import PyMCUCompiler
@@ -147,7 +147,7 @@ def test_build_takes_chip_frequency_and_pins_from_the_board_file(
 
     result = CliRunner().invoke(app, ["build"], catch_exceptions=False)
 
-    assert "Unknown board" not in result.output
+    assert "Unknown board" not in unwrapped(result.output)
     assert "atmega32u4" in seen["call"] and "16000000" in seen["call"]
     shim = (project / "dist" / "_generated" / "board.py").read_text()
     assert 'D13 = "PC7"\nLED = "PC7"\n' in shim
