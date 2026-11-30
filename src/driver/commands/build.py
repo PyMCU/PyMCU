@@ -43,6 +43,7 @@ from ..core.boards import (
     board_frequency,
     default_frequency,
     load_extension_board_chips,
+    flash_settings,
     resolve_chip_for_board,
     suggest_boards,
 )
@@ -1064,6 +1065,13 @@ def _avr_preamble_bytes(artifacts_dir) -> int | None:
     return table + stub
 
 
+def _flash_limit(board: str | None, pymcu_config: dict, target: str) -> int:
+    """Bytes of flash the application may use: what the board leaves after its
+    bootloader when it says so, the whole chip otherwise."""
+    limit = flash_settings(board, pymcu_config.get("flash", {})).get("maximum_size")
+    return int(limit) if limit else FLASH_SIZES.get(target.lower(), 0)
+
+
 def _check_flash_capacity(flash_bytes: int, flash_total: int, target: str) -> None:
     """Refuse to call an over-capacity image a successful build.
 
@@ -1076,7 +1084,7 @@ def _check_flash_capacity(flash_bytes: int, flash_total: int, target: str) -> No
         over = flash_bytes - flash_total
         console.print(
             f"[bold red]Error:[/bold red] firmware is {flash_bytes} bytes but "
-            f"{target} has {flash_total} bytes of flash ({over} bytes over). "
+            f"{target} has {flash_total} bytes of flash available ({over} bytes over). "
             "Reduce code size or pick a larger chip."
         )
         raise typer.Exit(code=1)
@@ -2091,7 +2099,7 @@ def build(
                         if p.exists():
                             shutil.move(str(p), str(debug_dir / p.name))
 
-                    flash_total = FLASH_SIZES.get(target.lower(), 0)
+                    flash_total = _flash_limit(board_key, pymcu_config, target)
                     flash_bytes = bin_file.stat().st_size
                     for line in _flash_report_lines(flash_bytes, flash_total, target,
                                                     output_dir):
@@ -2124,7 +2132,7 @@ def build(
                 progress.update(build_task, description="Reporting size...")
                 flash_bytes = _parse_hex_flash_bytes(hex_file)
                 if flash_bytes > 0:
-                    flash_total = FLASH_SIZES.get(target.lower(), 0)
+                    flash_total = _flash_limit(board_key, pymcu_config, target)
                     for line in _flash_report_lines(flash_bytes, flash_total, target,
                                                     output_dir):
                         console.print(line)
