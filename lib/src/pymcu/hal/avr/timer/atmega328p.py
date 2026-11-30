@@ -2,6 +2,7 @@ from pymcu.chips.atmega328p import TCCR0A, TCCR0B, TCNT0, TIMSK0, TIFR0, OCR0A
 from pymcu.chips.atmega328p import TCCR1A, TCCR1B, TCNT1L, TCNT1H, TIMSK1, TIFR1, OCR1A, OCR1AL, OCR1AH
 from pymcu.chips.atmega328p import TCCR2A, TCCR2B, TCNT2, TIMSK2, TIFR2, OCR2A
 from pymcu.chips.atmega328p import SREG
+from pymcu.chips import __CHIP__
 from pymcu.types import uint8, uint16, uint32, inline, asm, compile_isr, Callable
 
 # ---- millis() / micros() counter (Timer0 overflow, prescaler 64) ----
@@ -229,19 +230,31 @@ def timer2_stop_ctc():
 def timer0_irq_setup(handler: Callable):
     TIMSK0[0] = 1
     SREG[7] = 1
-    compile_isr(handler, 0x0020)
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x002E)
+        case _:
+            compile_isr(handler, 0x0020)
 
 @inline
 def timer1_irq_setup(handler: Callable):
     TIMSK1[0] = 1
     SREG[7] = 1
-    compile_isr(handler, 0x001A)
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x0028)
+        case _:
+            compile_isr(handler, 0x001A)
 
 @inline
 def timer2_irq_setup(handler: Callable):
     TIMSK2[0] = 1
     SREG[7] = 1
-    compile_isr(handler, 0x0012)
+    match __CHIP__.name:
+        case "atmega2560":
+            compile_isr(handler, 0x001E)
+        case _:
+            compile_isr(handler, 0x0012)
 
 # ---- timer_irq_compa_setup: register a handler at the COMPA vector via compile_isr ----
 # Timer0 COMPA vector: byte 0x001C (word 0x000E)
@@ -252,19 +265,31 @@ def timer2_irq_setup(handler: Callable):
 def timer0_irq_compa_setup(handler: Callable):
     TIMSK0[1] = 1        # OCIE0A
     SREG[7] = 1          # SEI
-    compile_isr(handler, 0x001C)
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x002A)
+        case _:
+            compile_isr(handler, 0x001C)
 
 @inline
 def timer1_irq_compa_setup(handler: Callable):
     TIMSK1[1] = 1        # OCIE1A
     SREG[7] = 1          # SEI
-    compile_isr(handler, 0x0016)
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x0022)
+        case _:
+            compile_isr(handler, 0x0016)
 
 @inline
 def timer2_irq_compa_setup(handler: Callable):
     TIMSK2[1] = 1        # OCIE2A
     SREG[7] = 1          # SEI
-    compile_isr(handler, 0x000E)
+    match __CHIP__.name:
+        case "atmega2560":
+            compile_isr(handler, 0x001A)
+        case _:
+            compile_isr(handler, 0x000E)
 
 
 # ---- millis_init / millis / micros ----
@@ -289,7 +314,11 @@ def millis_init():
     TCNT0.value  = 0
     TIMSK0[0]    = 1      # TOIE0: enable Timer0 overflow interrupt
     SREG[7]      = 1      # SEI: enable global interrupts
-    compile_isr(_millis_ovf_isr, 0x0020)   # Timer0 OVF vector (byte address)
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(_millis_ovf_isr, 0x002E)
+        case _:
+            compile_isr(_millis_ovf_isr, 0x0020)   # Timer0 OVF vector (byte address)
 
 
 def _millis_fold_in_progress_overflow(ms: uint32, fract: uint8, tc: uint8, pending: uint8) -> uint32:
