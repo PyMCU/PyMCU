@@ -198,6 +198,41 @@ port left to touch: run `pymcu flash`, press the board's reset button, and the
 upload starts when the bootloader's port appears. A USB programmer
 (`protocol = "usbasp"` or `"usbtiny"`) needs no port at all.
 
+### A board of your own
+
+A board whose chip is supported needs no change to the driver or to a stdlib
+layer. Describe it once in `boards/<name>.toml` at the project root and name it
+in `[tool.pymcu]`:
+
+```toml
+# boards/leostick.toml
+chip      = "atmega32u4"          # required
+frequency = 16000000              # optional; the chip's default otherwise
+label     = "Freetronics LeoStick"
+
+[flash]                           # optional; the keys of [tool.pymcu.flash] above
+protocol      = "avr109"
+baud          = 57600
+maximum_size  = 28672
+touch_1200bps = true
+wait_for_port = true
+
+[pins]                            # optional; what `import board` offers
+D13 = "PC7"
+LED = "PC7"
+```
+
+```toml
+# pyproject.toml
+[tool.pymcu]
+board = "leostick"
+```
+
+`[tool.pymcu.flash]` in the project still wins over the board file, key by key,
+and a board file wins over a board of the same name the driver already knows.
+The `[pins]` table holds names and port pins only; `board.I2C()` and the other
+helpers a CircuitPython board module offers are not generated from it.
+
 **PIC (PICkit 2, PICkit 3 or PKOB):**
 
 ```toml
