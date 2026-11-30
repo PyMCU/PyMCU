@@ -16,6 +16,8 @@
 #   SCK  = PB5  (Arduino pin 13) -- Controller: output; Peripheral: input
 #   SS   = PB2  (Arduino pin 10) -- Controller: output; Peripheral: input
 #
+# ATmega32U4 and ATmega2560: SS = PB0, SCK = PB1, MOSI = PB2, MISO = PB3.
+#
 # Register map (all in IN/OUT range 0x40-0x5F -> I/O offset -0x20):
 #   SPCR = 0x4C  -- SPI Control Register
 #   SPSR = 0x4D  -- SPI Status Register
@@ -88,14 +90,27 @@ def spi_spsr(baudrate: const[uint32]) -> uint8:
     return 0
 
 
+# The pins of the controller: SCK, MOSI and SS output (SS is driven by hand as chip-select
+# and idles high), MISO input (HW-controlled).
+@inline
+def spi_pins_init():
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            DDRB[2] = 1   # MOSI
+            DDRB[1] = 1   # SCK
+            DDRB[0] = 1   # SS
+            PORTB[0] = 1
+        case _:
+            DDRB[3] = 1   # MOSI
+            DDRB[5] = 1   # SCK
+            DDRB[2] = 1   # SS
+            PORTB[2] = 1
+
+
 @inline
 def spi_init(baudrate: const[uint32] = 4000000, polarity: const[uint8] = 0,
              phase: const[uint8] = 0, lsb_first: const[uint8] = 0):
-    # MOSI (PB3), SCK (PB5), SS (PB2) -> output; MISO (PB4) -> input (HW-controlled)
-    DDRB[3] = 1   # MOSI: output
-    DDRB[5] = 1   # SCK:  output
-    DDRB[2] = 1   # SS:   output (we drive it manually as chip-select)
-    PORTB[2] = 1  # SS:   idle high (no device selected)
+    spi_pins_init()
 
     # The bit rate, the mode and the bit order, all compile-time constants, so this folds to
     # the same pair of register writes the literal 0x50 was: the default 4 MHz at a 16 MHz
@@ -117,11 +132,19 @@ def spi_configure(baudrate: const[uint32] = 4000000, polarity: const[uint8] = 0,
 
 
 def spi_select():
-    PORTB[2] = 0  # SS low -- activate device
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            PORTB[0] = 0  # SS low -- activate device
+        case _:
+            PORTB[2] = 0
 
 
 def spi_deselect():
-    PORTB[2] = 1  # SS high -- deactivate device
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            PORTB[0] = 1  # SS high -- deactivate device
+        case _:
+            PORTB[2] = 1
 
 
 def spi_transfer(data: uint8) -> uint8:
@@ -162,10 +185,19 @@ def spi_write_readinto_n(write_buf, read_buf, n: uint16):
 
 # --- Peripheral (slave) mode -------------------------------------------------
 
+# MISO (PB4, PB3 on the 32U4 and the 2560) -> output: the peripheral drives MISO.
+@inline
+def spi_miso_output():
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            DDRB[3] = 1
+        case _:
+            DDRB[4] = 1
+
+
 @inline
 def spi_peripheral_init():
-    # MOSI (PB3), SCK (PB5), SS (PB2) -> input; MISO (PB4) -> output.
-    DDRB[4] = 1   # MISO: output (peripheral drives MISO)
+    spi_miso_output()
     # MOSI, SCK, SS are inputs by default after reset; no DDRB write needed.
     # SPCR = 0x40: SPE(6)=1 (enable SPI) | MSTR(4)=0 (peripheral mode)
     # DORD(5)=0 (MSB first), CPOL(3)=0, CPHA(2)=0 (mode 0), SPR[1:0]=00
