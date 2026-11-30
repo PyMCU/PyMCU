@@ -36,7 +36,8 @@ class HardwareProgrammer(CacheableTool):
     """
 
     @abstractmethod
-    def flash(self, hex_file: Path, chip: str, *, port: str | None = None, baud: int | None = None) -> None:
+    def flash(self, hex_file: Path, chip: str, *, port: str | None = None,
+              baud: int | None = None, options: dict | None = None) -> None:
         """
         Flashes the firmware to the target chip.
 
@@ -46,5 +47,9 @@ class HardwareProgrammer(CacheableTool):
             port: Serial port to use (e.g. "/dev/cu.usbmodem14101"). Optional;
                   programmers that auto-select their device may ignore it.
             baud: Baud rate for communication. Optional; defaults to programmer default.
+            options: The board's flash settings merged with the project's
+                  [tool.pymcu.flash] (protocol, maximum_size, touch_1200bps,
+                  wait_for_port, extra_args, ...). A programmer that does not
+                  declare this parameter is simply not handed it.
         """
         pass

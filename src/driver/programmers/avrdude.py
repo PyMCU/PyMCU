@@ -18,10 +18,19 @@ import platform
 import shutil
 import sys
 import subprocess
+import time
 from pathlib import Path
 from typing import Dict, Any
 from .base import HardwareProgrammer
 from rich.prompt import Confirm
+
+# avrdude programmer ids that talk to a bootloader over a serial port. They
+# take -D: the bootloader erases page by page and has no chip erase to offer.
+_BOOTLOADERS = frozenset({"arduino", "avr109", "wiring", "urclock"})
+
+# shortcut: the two USB programmers people own; anything else that needs no
+# port can pass `port` plus extra_args until it earns an entry here.
+_USB_PROGRAMMERS = frozenset({"usbasp", "usbtiny"})
 
 # Mapping from PyMCU chip names to avrdude abbreviated part names.
 _CHIP_MAP: dict[str, str] = {
@@ -269,6 +278,31 @@ class AvrdudeProgrammer(HardwareProgrammer):
         from ..core import serial_port
         return serial_port.candidate_ports()
 
+    def _enter_bootloader(self, port: str | None, opts: dict) -> str | None:
+        """Wake the bootloader of a USB-native board and return the port it is on.
+
+        With no port to touch -- a PyMCU program carries no USB stack, so after
+        the first upload the board shows no port at all -- this waits for the
+        user to press reset and for the bootloader's port to appear.
+        """
+        from ..core import serial_port
+
+        before = self.candidate_ports()
+        if port and opts.get("touch_1200bps"):
+            self.console.print(f"Asking the board on {port} to enter its bootloader...")
+            serial_port.touch_1200bps(port)
+        if not opts.get("wait_for_port"):
+            return port
+        self.console.print(
+            "Waiting for the bootloader's serial port "
+            "(press the board's reset button if nothing happens)..."
+        )
+        found = serial_port.wait_for_new_port(before, port)
+        if found:
+            # The port exists a moment before the bootloader answers on it.
+            time.sleep(0.5)
+        return found or port
+
     def auto_detect_port(self) -> str | None:
         """
         The one detected port, or None when there is not exactly one.
@@ -423,7 +457,8 @@ class AvrdudeProgrammer(HardwareProgrammer):
     # Flash
     # ------------------------------------------------------------------
 
-    def flash(self, hex_file: Path, chip: str, *, port: str | None = None, baud: int | None = None) -> None:
+    def flash(self, hex_file: Path, chip: str, *, port: str | None = None,
+              baud: int | None = None, options: dict | None = None) -> None:
         if not self.is_cached():
             raise RuntimeError("avrdude not installed. Run install() first.")
 
@@ -433,9 +468,16 @@ class AvrdudeProgrammer(HardwareProgrammer):
         # Find avrdude.conf (only for cached downloads; system avrdude finds its own conf).
         conf_path = None if self.find_system_avrdude() else self._find_cached_conf()
 
+        opts = options or {}
+        protocol = str(opts.get("protocol") or "arduino")
+        # A USB programmer is found by avrdude itself: no serial port, no speed.
+        needs_port = protocol not in _USB_PROGRAMMERS
+
         # Resolve port: caller > auto-detect > error
-        resolved_port = port or self.auto_detect_port()
-        if not resolved_port:
+        resolved_port = (port or self.auto_detect_port()) if needs_port else None
+        if needs_port and (opts.get("touch_1200bps") or opts.get("wait_for_port")):
+            resolved_port = self._enter_bootloader(resolved_port, opts)
+        if needs_port and not resolved_port:
             # Only reached when detection declined, so this list has zero entries
             # or several -- never the one that would have been picked. The rule
             # for "detected" lives in auto_detect_port alone: it used to be
@@ -462,14 +504,14 @@ class AvrdudeProgrammer(HardwareProgrammer):
         cmd = [str(avrdude)]
         if conf_path and conf_path.exists():
             cmd += ["-C", str(conf_path)]
-        cmd += [
-            "-p", part,
-            "-c", "arduino",
-            "-P", resolved_port,
-            "-b", str(baud or 115200),
-            "-D",
-            "-U", f"flash:w:{hex_file}:i",
-        ]
+        cmd += ["-p", part, "-c", protocol]
+        if needs_port:
+            cmd += ["-P", resolved_port, "-b", str(baud or 115200)]
+        if protocol in _BOOTLOADERS:
+            # A bootloader cannot erase the chip it is running from.
+            cmd.append("-D")
+        cmd += [str(a) for a in opts.get("extra_args") or []]
+        cmd += ["-U", f"flash:w:{hex_file}:i"]
 
         self.console.print(f"[bold cyan]avrdude[/bold cyan] {' '.join(cmd[1:])}")
         try:
