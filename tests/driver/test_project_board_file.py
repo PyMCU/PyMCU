@@ -151,3 +151,34 @@ def test_build_takes_chip_frequency_and_pins_from_the_board_file(
     assert "atmega32u4" in seen["call"] and "16000000" in seen["call"]
     shim = (project / "dist" / "_generated" / "board.py").read_text()
     assert 'D13 = "PC7"\nLED = "PC7"\n' in shim
+
+
+class TestBoardsTheDriverShipsAsFiles:
+    """The same format, in src/driver/boards/: one file is one new board."""
+
+    def test_the_leonardo_file_fills_every_table_the_commands_read(self):
+        from src.driver.core.boards import (
+            BOARD_CHIPS, BOARD_GROUPS, board_frequency, board_label)
+
+        assert BOARD_CHIPS["arduino_leonardo"] == "atmega32u4"
+        assert board_frequency("arduino_leonardo") == 16000000
+        assert board_label("arduino_leonardo") == "Arduino Leonardo"
+        assert "arduino_leonardo" in BOARD_GROUPS["Arduino"]
+        assert flash_settings("arduino_leonardo") == flash_settings("arduino_micro")
+
+    def test_its_pins_win_over_the_stdlibs_native_board_module(
+        self, tmp_path, monkeypatch, mock_toolchain, mock_compiler
+    ):
+        # pymcu/boards/arduino_leonardo.py has LED_BUILTIN and no LED, which is
+        # the name a CircuitPython program asks for.
+        pytest.importorskip("pymcu.toolchain.avr", reason="pymcu-avr not installed")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "main.py").write_text("def main(): pass\n")
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pymcu]\nboard = "arduino_leonardo"\nsources = "src"\nentry = "main.py"\n')
+        monkeypatch.chdir(tmp_path)
+
+        CliRunner().invoke(app, ["build"], catch_exceptions=False)
+
+        shim = (tmp_path / "dist" / "_generated" / "board.py").read_text()
+        assert 'LED = "PC7"\n' in shim and 'D13 = "PC7"\n' in shim
