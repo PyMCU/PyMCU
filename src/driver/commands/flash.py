@@ -12,13 +12,17 @@
 # TRAFFIC CONTROL, DIRECT LIFE SUPPORT MACHINES, OR WEAPONS SYSTEMS.
 # -----------------------------------------------------------------------------
 
+import inspect
 from pathlib import Path
 from typing import Optional
 import tomlkit
 import typer
 from rich.console import Console
 from ..programmers import get_programmer, registered_programmers
-from ..core.boards import BOARD_CHIPS, default_programmer, firmware_artifacts
+from ..core.boards import (
+    default_programmer, extension_board_chips, firmware_artifacts, flash_settings,
+    resolve_chip_for_board,
+)
 
 console = Console()
 
@@ -73,8 +77,13 @@ def flash(
 
         pymcu_config = config.get("tool", {}).get("pymcu", {})
 
-        chip = pymcu_config.get("target") or pymcu_config.get("chip") or BOARD_CHIPS.get(
-            str(pymcu_config.get("board", "")).replace("-", "_"), ""
+        board = str(pymcu_config.get("board", "")).replace("-", "_")
+        layers = pymcu_config.get("stdlib", [])
+        layers = [layers] if isinstance(layers, str) else [str(f) for f in layers]
+        # shortcut: reads the layers importable from the CLI's own environment,
+        # where `build` stages them from the project's; align if they diverge.
+        chip = pymcu_config.get("target") or pymcu_config.get("chip") or (
+            resolve_chip_for_board(board, extension_board_chips(layers)) or ""
         )
         if not chip:
             console.print(
@@ -98,8 +107,10 @@ def flash(
         programmer_name = (
             flash_config.get("programmer") or legacy_name or _default_programmer(chip)
         )
+        # The board's own flash settings, with the project's on top.
+        options = flash_settings(board, flash_config)
         cfg_port = flash_config.get("port")
-        cfg_baud = flash_config.get("baud")
+        cfg_baud = options.get("baud")
 
         # CLI --port takes priority over pyproject.toml
         resolved_port: str | None = port or cfg_port or None
@@ -141,7 +152,12 @@ def flash(
 
         # 5. Flash
         try:
-            programmer.flash(artifact, chip, port=resolved_port, baud=resolved_baud)
+            kwargs = {"port": resolved_port, "baud": resolved_baud}
+            # Programmer plugins written before boards carried flash settings
+            # take only port and baud; they keep working unchanged.
+            if "options" in inspect.signature(programmer.flash).parameters:
+                kwargs["options"] = options
+            programmer.flash(artifact, chip, **kwargs)
         except (RuntimeError, OSError) as e:
             console.print(f"[red]Flash failed:[/red] {e}")
             raise typer.Exit(code=1)
