@@ -42,6 +42,7 @@ from .boards import (
     default_programmer,
     default_toolchain,
     extension_board_chips,
+    local_board,
     resolve_chip_for_board,
     suggest_boards,
 )
@@ -85,20 +86,23 @@ def describe(doc: tomlkit.TOMLDocument, root: Path) -> dict:
     layers = [str(f) for f in cfg.get("stdlib", [])]
     board = str(cfg.get("board", "") or "")
     target = str(cfg.get("target", "") or cfg.get("chip", "") or "")
-    chip = resolve_chip_for_board(board, extension_board_chips(layers)) or "" if board else target
+    local = local_board(root, board)
+    chip = (local.get("chip") or resolve_chip_for_board(board, extension_board_chips(layers))
+            or "") if board else target
 
     frequency = cfg.get("frequency")
     flash_cfg = cfg.get("flash", {}) or {}
 
     return {
         "board": board,
-        "board_label": board_label(board) if board else "",
+        "board_label": board_label(board, local) if board else "",
         "target": target,
         "chip": chip,
         "chip_label": chip_label(chip) if chip else "",
         "layer": layers[0] if layers else "native",
         "layers": layers,
-        "frequency": int(frequency) if frequency else (board_frequency(board) if board else 0),
+        "frequency": int(frequency) if frequency else (
+            local.get("frequency") or board_frequency(board) if board else 0),
         "frequency_explicit": frequency is not None,
         "sources": str(cfg.get("sources", "src")),
         "entry": str(cfg.get("entry", "main.py")),
@@ -179,14 +183,16 @@ def apply_changes(path: Path, doc: tomlkit.TOMLDocument, *,
     if board is not None:
         layers = [str(f) for f in cfg.get("stdlib", [])]
         extra = extension_board_chips(layers)
-        chip = resolve_chip_for_board(board, extra)
+        local = local_board(path.parent, board)
+        chip = local.get("chip") or resolve_chip_for_board(board, extra)
         if chip is None:
             # The layer refusal two branches up lists what it will accept; this one named the
             # board and stopped, and `uno` for `arduino_uno` is the miss people write.
             near = suggest_boards(board, extra)
             hint = (f" Did you mean '{near[0]}'?" if len(near) == 1
                     else f" Close names: {', '.join(near)}." if near
-                    else " `pymcu boards` lists what this installation supports.")
+                    else " `pymcu boards` lists what this installation supports;"
+                         f" boards/{board}.toml in the project describes one it does not.")
             return ConfigChange(False, f"Unknown board '{board}'.{hint}")
         cfg["board"] = board
         # The build refuses a project that sets both, so setting one clears the
@@ -200,7 +206,7 @@ def apply_changes(path: Path, doc: tomlkit.TOMLDocument, *,
         # compiles, and every delay is wrong. Follow the board unless this same
         # call sets one explicitly.
         if frequency is None:
-            cfg["frequency"] = board_frequency(board)
+            cfg["frequency"] = local.get("frequency") or board_frequency(board)
             changed["frequency"] = int(cfg["frequency"])
 
     if frequency is not None:

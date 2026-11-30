@@ -21,7 +21,7 @@ from rich.console import Console
 from ..programmers import get_programmer, registered_programmers
 from ..core.boards import (
     default_programmer, extension_board_chips, firmware_artifacts, flash_settings,
-    resolve_chip_for_board,
+    local_board, resolve_chip_for_board,
 )
 
 console = Console()
@@ -82,7 +82,8 @@ def flash(
         layers = [layers] if isinstance(layers, str) else [str(f) for f in layers]
         # shortcut: reads the layers importable from the CLI's own environment,
         # where `build` stages them from the project's; align if they diverge.
-        chip = pymcu_config.get("target") or pymcu_config.get("chip") or (
+        local = local_board(pyproject_path.parent, board)
+        chip = pymcu_config.get("target") or pymcu_config.get("chip") or local.get("chip") or (
             resolve_chip_for_board(board, extension_board_chips(layers)) or ""
         )
         if not chip:
@@ -108,7 +109,7 @@ def flash(
             flash_config.get("programmer") or legacy_name or _default_programmer(chip)
         )
         # The board's own flash settings, with the project's on top.
-        options = flash_settings(board, flash_config)
+        options = flash_settings(board, flash_config, local)
         cfg_port = flash_config.get("port")
         cfg_baud = options.get("baud")
 
