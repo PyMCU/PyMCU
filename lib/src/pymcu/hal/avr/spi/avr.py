@@ -26,7 +26,7 @@
 
 from pymcu.chips.atmega328p import DDRB, PORTB, SPCR, SPSR, SPDR, SREG
 from pymcu.types import uint8, uint16, uint32, inline, const, compile_isr, Callable
-from pymcu.chips import __FREQ__
+from pymcu.chips import __CHIP__, __FREQ__
 from pymcu.exceptions import CompileError
 
 
@@ -216,4 +216,8 @@ def spi_peripheral_send(data: uint8):
 def spi_irq_setup(handler: Callable):
     SPCR[7] = 1                  # SPIE: enable SPI interrupt
     SREG[7] = 1                  # SEI: enable global interrupts
-    compile_isr(handler, 0x0022) # SPI STC vector byte address
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x0030)
+        case _:
+            compile_isr(handler, 0x0022) # SPI STC vector byte address

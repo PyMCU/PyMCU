@@ -235,7 +235,7 @@ def uart_rx_irq_setup(size: const[uint16] = 0):
             "drain the ring more often -- a byte that arrives with the ring full is dropped.")
     UCSR1B[7] = 1        # receive-complete interrupt enable
     SREG[7] = 1          # SEI: enable global interrupts
-    compile_isr(uart_rx_isr, 0x002C)
+    compile_isr(uart_rx_isr, 0x0032)
 
 # How many bytes are waiting in the ring. uart_rx_available() answers "any at all" in one
 # bit; a caller that wants to size a read needs the count, and a compatibility layer

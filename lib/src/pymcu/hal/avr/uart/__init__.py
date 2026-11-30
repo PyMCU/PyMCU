@@ -221,7 +221,12 @@ class UART:
                 from pymcu.chips.atmega32u4 import UCSR1B, SREG
                 UCSR1B[7] = 1
                 SREG[7] = 1
-                compile_isr(handler, 0x002C)
+                compile_isr(handler, 0x0032)
+            case "atmega2560":
+                from pymcu.chips.atmega2560 import UCSR0B, SREG
+                UCSR0B[7] = 1
+                SREG[7] = 1
+                compile_isr(handler, 0x0032)
             case _:
                 from pymcu.chips.atmega328p import UCSR0B, SREG
                 UCSR0B[7] = 1
