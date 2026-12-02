@@ -1,0 +1,4 @@
+# Adafruit Feather RP2040: RP2040.
+chip  = "rp2040"
+label = "Adafruit Feather RP2040"
+group = "Adafruit"

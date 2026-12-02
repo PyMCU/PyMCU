@@ -1,0 +1,4 @@
+# Raspberry Pi Pico 2 W: RP2350 with the CYW43439 radio.
+chip  = "rp2350"
+label = "Raspberry Pi Pico 2 W"
+group = "Raspberry Pi"
