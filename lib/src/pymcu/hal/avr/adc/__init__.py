@@ -25,6 +25,11 @@ if __CHIP__.name == "attiny2313" or __CHIP__.name == "attiny4313":
         "the ATmega parts do), or read the signal with an external converter over SPI or I2C.")
 elif __CHIP__.name == "attiny85" or __CHIP__.name == "attiny45" or __CHIP__.name == "attiny25":
     from pymcu.hal.avr.adc.attiny85 import adc_channel_admux, adc_init, adc_select, adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts, adc_measure_vcc_mv
+elif __CHIP__.name == "atmega32u4":
+    # Starting a conversion and reading it back are the ATmega328P's, register for register.
+    # Which input is converted is not: twelve channels behind a six-bit mux.
+    from pymcu.hal.avr.adc.atmega328p import adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts
+    from pymcu.hal.avr.adc.atmega32u4 import adc_channel_admux, adc_init, adc_select, adc_measure_vcc_mv
 else:
     from pymcu.hal.avr.adc.atmega328p import adc_channel_admux, adc_init, adc_select, adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts, adc_measure_vcc_mv
 
