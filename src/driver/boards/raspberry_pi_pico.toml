@@ -1,0 +1,4 @@
+# Raspberry Pi Pico: RP2040.
+chip  = "rp2040"
+label = "Raspberry Pi Pico"
+group = "Raspberry Pi"

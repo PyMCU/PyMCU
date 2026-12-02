@@ -1,0 +1,41 @@
+# Arduino Uno Rev3: ATmega328P at 16 MHz.
+# Pins are the CircuitPython layer's board file, in the same order.
+chip      = "atmega328p"
+frequency = 16000000
+label     = "Arduino Uno Rev3"
+group     = "Arduino"
+
+[flash]
+maximum_size = 32256
+
+[pins]
+D0          = "PD0"
+D1          = "PD1"
+D2          = "PD2"
+D3          = "PD3"
+D4          = "PD4"
+D5          = "PD5"
+D6          = "PD6"
+D7          = "PD7"
+D8          = "PB0"
+D9          = "PB1"
+D10         = "PB2"
+D11         = "PB3"
+D12         = "PB4"
+D13         = "PB5"
+A0          = "PC0"
+A1          = "PC1"
+A2          = "PC2"
+A3          = "PC3"
+A4          = "PC4"
+A5          = "PC5"
+LED         = "PB5"
+LED_BUILTIN = "PB5"
+TX          = "PD1"
+RX          = "PD0"
+SCL         = "PC5"
+SDA         = "PC4"
+SCK         = "PB5"
+MOSI        = "PB3"
+MISO        = "PB4"
+SS          = "PB2"

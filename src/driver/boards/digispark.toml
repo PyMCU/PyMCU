@@ -1,0 +1,25 @@
+# Digispark: ATtiny85 with V-USB on a 16.5 MHz crystal.
+# Pins are the CircuitPython layer's board file, in the same order.
+chip      = "attiny85"
+frequency = 16500000
+label     = "Digispark"
+group     = "Digispark"
+
+[pins]
+P0          = "PB0"
+P1          = "PB1"
+P2          = "PB2"
+P3          = "PB3"
+P4          = "PB4"
+P5          = "PB5"
+A0          = "PB5"
+A1          = "PB2"
+A2          = "PB4"
+A3          = "PB3"
+LED         = "PB1"
+LED_BUILTIN = "PB1"
+SCK         = "PB2"
+MOSI        = "PB0"
+MISO        = "PB1"
+SCL         = "PB2"
+SDA         = "PB0"

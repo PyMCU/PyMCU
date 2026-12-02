@@ -1,0 +1,4 @@
+# Raspberry Pi Pico W: RP2040 with the CYW43439 radio.
+chip  = "rp2040"
+label = "Raspberry Pi Pico W"
+group = "Raspberry Pi"

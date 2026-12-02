@@ -20,14 +20,6 @@ from pathlib import Path
 # Extension packages may supplement this at build time via board_chips.py.
 # Both `build` and `flash` commands import from here to avoid drift.
 BOARD_CHIPS: dict[str, str] = {
-    # Arduino AVR boards
-    "arduino_uno":   "atmega328p",
-    "arduino_nano":  "atmega328p",
-    "arduino_mega":  "atmega2560",
-    "arduino_micro": "atmega32u4",
-    # ATtiny named dev boards
-    "digispark":          "attiny85",
-    "adafruit_trinket":   "attiny85",
     # ATtiny bare chips -- 8-pin (PB0-PB5)
     "attiny85":  "attiny85",
     "attiny45":  "attiny45",
@@ -41,18 +33,17 @@ BOARD_CHIPS: dict[str, str] = {
     # ATtiny bare chips -- 20-pin (PD0-PD6 + PB0-PB7)
     "attiny2313":  "attiny2313",
     "attiny4313":  "attiny4313",
-    # RP2040 (ARM Cortex-M0+) boards
-    "raspberry_pi_pico": "rp2040",
+    # RP2040 (ARM Cortex-M0+) boards: the short names. The full names are files.
     "pico":              "rp2040",
-    "adafruit_feather_rp2040": "rp2040",
     # The W boards are the same MCU with a CYW43439 beside it, so they resolve to the
     # same chip. This table cannot tell them apart and does not have to any more: the
     # board name now survives into __CHIP__.board, and lib/src/pymcu/hal/wifi.py reads
-    # it to refuse a board that has no radio.
+    # it to refuse a board that has no radio. raspberry_pi_pico_w.toml and
+    # raspberry_pi_pico2_w.toml are the files; pico_w and pico2_w are the aliases here.
     #
-    # SO ADDING A BOARD WITH A RADIO HERE IS HALF THE CHANGE. The other half is the
-    # whitelist in lib/src/pymcu/hal/wifi.py, and a board added here and not there is
-    # refused WiFi with a message that reads like a bug in the HAL.
+    # SO ADDING A BOARD WITH A RADIO IS HALF THE CHANGE. The other half is the
+    # whitelist in lib/src/pymcu/hal/wifi.py, and a board added here or as a file, and
+    # not there, is refused WiFi with a message that reads like a bug in the HAL.
     #
     # You do not have to remember that. tests/driver/
     # test_the_wifi_whitelist_follows_the_board_table.py compares the two lists and
@@ -61,13 +52,10 @@ BOARD_CHIPS: dict[str, str] = {
     # Note there is nothing to canonicalise: resolve_chip_for_board is a dict lookup,
     # so whatever spelling the user wrote is the spelling the HAL compares against.
     # That is why the whitelist lists all four W spellings rather than one.
-    "raspberry_pi_pico_w": "rp2040",
     "pico_w":              "rp2040",
     "rp2040":            "rp2040",
-    # RP2350 (ARM Cortex-M33) boards
-    "raspberry_pi_pico2": "rp2350",
+    # RP2350 (ARM Cortex-M33) boards: the short names. The full names are files.
     "pico2":              "rp2350",
-    "raspberry_pi_pico2_w": "rp2350",
     "pico2_w":              "rp2350",
     "rp2350":             "rp2350",
 }
@@ -75,16 +63,10 @@ BOARD_CHIPS: dict[str, str] = {
 
 # Default CPU frequencies by board name.  Boards not listed here fall back to
 # default_frequency(chip) -- 8 MHz for the ATtinys running off their internal RC
-# oscillator, 125/150 MHz for the RP2040/RP2350.  The digispark/trinket ship a
-# 16.5 MHz crystal used by V-USB, so they get their own entry.
-BOARD_FREQUENCIES: dict[str, int] = {
-    "arduino_uno":      16_000_000,
-    "arduino_nano":     16_000_000,
-    "arduino_mega":     16_000_000,
-    "arduino_micro":    16_000_000,
-    "digispark":        16_500_000,
-    "adafruit_trinket": 16_500_000,
-}
+# oscillator, 125/150 MHz for the RP2040/RP2350.  A board whose file sets
+# `frequency` gets it from there: the digispark/trinket ship a 16.5 MHz crystal
+# used by V-USB.
+BOARD_FREQUENCIES: dict[str, int] = {}
 
 
 BOARD_GROUPS: dict[str, list[str]] = {
@@ -102,19 +84,8 @@ BOARD_GROUPS: dict[str, list[str]] = {
 # The name on the box, for anything a person reads. `arduino_uno` is a key --
 # it belongs in pyproject.toml and on the command line, not in a sentence.
 BOARD_LABELS: dict[str, str] = {
-    "arduino_uno":        "Arduino Uno Rev3",
-    "arduino_nano":       "Arduino Nano",
-    "arduino_mega":       "Arduino Mega 2560 Rev3",
-    "arduino_micro":      "Arduino Micro",
-    "digispark":          "Digispark",
-    "adafruit_trinket":   "Adafruit Trinket 5V",
-    "adafruit_feather_rp2040": "Adafruit Feather RP2040",
-    "raspberry_pi_pico":  "Raspberry Pi Pico",
-    "raspberry_pi_pico2": "Raspberry Pi Pico 2",
     "pico":               "Raspberry Pi Pico",
     "pico2":              "Raspberry Pi Pico 2",
-    "raspberry_pi_pico_w":  "Raspberry Pi Pico W",
-    "raspberry_pi_pico2_w": "Raspberry Pi Pico 2 W",
     "pico_w":               "Raspberry Pi Pico W",
     "pico2_w":              "Raspberry Pi Pico 2 W",
 }
@@ -132,14 +103,10 @@ BOARD_LABELS: dict[str, str] = {
 #                  board (ATmega32U4) to reboot into its bootloader.
 #   wait_for_port  the bootloader shows up as a new serial port: wait for it.
 #   extra_args     list of arguments appended to the programmer's command line.
-BOARD_FLASH: dict[str, dict] = {
-    "arduino_uno":      {"maximum_size": 32256},
-    "arduino_nano":     {"maximum_size": 30720},
-    "arduino_mega":     {"protocol": "wiring", "maximum_size": 253952},
-    # Caterina bootloader; an Arduino Leonardo takes these same five values.
-    "arduino_micro":    {"protocol": "avr109", "baud": 57600, "maximum_size": 28672,
-                         "touch_1200bps": True, "wait_for_port": True},
-}
+#
+# The boards the driver ships keep these in the [flash] table of their file in
+# src/driver/boards/, with the same keys.
+BOARD_FLASH: dict[str, dict] = {}
 
 FLASH_KEYS = ("protocol", "baud", "maximum_size", "touch_1200bps",
               "wait_for_port", "extra_args")
@@ -265,21 +232,31 @@ CHIP_LABELS: dict[str, str] = {
 
 # Boards the driver ships as files, in the format local_board() documents plus
 # an optional `group` for the `pymcu new` picker. A new board for a supported
-# chip is one file in this directory. The tables above predate the format and
-# are filled in from it, so every reader of them sees both kinds alike.
+# chip is one file in this directory. The tables above hold the aliases, the bare
+# chips and what is not a file; the files are read into them here, so every
+# reader of the tables sees both kinds alike.
 BOARD_FILES_DIR = Path(__file__).resolve().parent.parent / "boards"
 BOARD_PINS: dict[str, dict] = {}
+_from_files: dict[str, dict] = {"chip": {}, "frequency": {}, "label": {}, "flash": {}}
 
 for _path in sorted(BOARD_FILES_DIR.glob("*.toml")):
     _data = _read_board_file(_path)
-    BOARD_CHIPS[_path.stem] = _data["chip"]
+    _from_files["chip"][_path.stem] = _data["chip"]
     BOARD_PINS[_path.stem] = _data
-    for _table, _key in ((BOARD_FREQUENCIES, "frequency"), (BOARD_LABELS, "label"),
-                         (BOARD_FLASH, "flash")):
+    for _key in ("frequency", "label", "flash"):
         if _key in _data:
-            _table[_path.stem] = _data[_key]
+            _from_files[_key][_path.stem] = _data[_key]
     if "group" in _data:
-        BOARD_GROUPS.setdefault(_data["group"], []).append(_path.stem)
+        _listed = BOARD_GROUPS.setdefault(_data["group"], [])
+        if _path.stem not in _listed:
+            _listed.append(_path.stem)
+
+# The files come first in each table: the boards the driver ships are the ones
+# a reader meets first, and the aliases follow them.
+BOARD_CHIPS = {**_from_files["chip"], **BOARD_CHIPS}
+BOARD_FREQUENCIES = {**_from_files["frequency"], **BOARD_FREQUENCIES}
+BOARD_LABELS = {**_from_files["label"], **BOARD_LABELS}
+BOARD_FLASH = {**_from_files["flash"], **BOARD_FLASH}
 
 
 def board_label(board: str, local: dict | None = None) -> str:
