@@ -668,4 +668,27 @@ public class InferredSlotWidthTests
         var types = VariablesNamed(ir, "f.h").Select(v => v.Type).Distinct().ToList();
         types.Should().Equal(new[] { DataType.FLOAT });
     }
+
+    // `count, diff = step(diff)` with `-> Tuple[int, int]`: the callee writes the result slot at the
+    // width it declared, and the unpack used to read it back under the TARGET's width, which the
+    // unannotated local widened for its print. One slot filed under two widths, and the backend
+    // homes a name once.
+    [Fact]
+    public void A_tuple_result_slot_is_read_at_the_width_the_callee_wrote_it()
+    {
+        var ir = GenSeededRaw(
+            "from typing import Tuple\n" +
+            "from pymcu.chips.atmega328p import GPIOR0\n" +
+            "def step(d: int) -> Tuple[int, int]:\n" +
+            "    return d + 1, d - 1\n" +
+            "def main():\n" +
+            "    diff = 3\n" +
+            "    count, diff = step(diff)\n" +
+            "    GPIOR0.value = count\n" +
+            "    wide = diff * 100000\n" +
+            "    GPIOR0.value = wide\n" +
+            "main()\n");
+        Verifier.Verify(ir).Where(v => v.Check == "storage-width" && v.Detail.Contains("iret_"))
+            .Should().BeEmpty();
+    }
 }

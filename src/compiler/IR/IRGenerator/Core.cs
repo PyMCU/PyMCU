@@ -252,6 +252,69 @@ public partial class IRGenerator
             valueTrackingAliases.Clear();
         }
         NoteInstructionForIndexChecks(inst);
+        // RFC 0015: a Copy moves the pointer half of a buffer pair, so the
+        // length fact rides with it -- the pair is a VALUE, not a name
+        // property. A Copy from a name with no fact clears the target's (the
+        // rebind ended its buffer life); a Variable/Constant fact is shared
+        // outright while a Temporary one mints the target's own `__len` slot
+        // (the scratch it names can be dead by the time the fact is read).
+        if (inst is Copy { Dst: Variable or Temporary } cp)
+        {
+            string copyDst = cp.Dst is Variable cdv ? cdv.Name : ((Temporary)cp.Dst).Name;
+            Val? copyFact = BufferLenOfVal(cp.Src);
+            // A pointer slot registered as a buffer by declaration -- a buffer-Optional parameter
+            // (RFC 0009/0016) or a RegisterPointerBuffer name (a record handle's `__ptrbuf`) --
+            // that takes a pointer with no length fact (the loop-carried `rom$ptr` companion, the
+            // handle itself) is set to point somewhere; that does not end its life as a buffer.
+            bool declaredBufferPtr = copyFact == null && bytearrayParams.Contains(copyDst)
+                && (arraySizes.ContainsKey(copyDst)
+                    || (optionalMembersByName.TryGetValue(copyDst, out var optMembers)
+                        && optMembers.Any(m => m is "bytearray" or "bytes")));
+            if (!declaredBufferPtr)
+            {
+                if (copyFact is Temporary) NoteBufferLen(copyDst, copyFact);
+                else ShareBufferLen(copyDst, copyFact);
+            }
+
+            // An arena OFFSET scalar moves the same way: `r[0]`'s tuple slot, an
+            // iret_ result slot, `x = buf` -- every new holder of the value is a
+            // name `buf[i]`/`len(buf)` resolves through arena.read8, exactly the
+            // propagation Assign.cs already performs for a VariableExpr source.
+            // A copy from a non-arena source ends the dst's buffer life.
+            if (cp.Src is Variable arenaCopySrc && arenaBufferNames.Contains(arenaCopySrc.Name))
+            {
+                arenaBufferNames.Add(copyDst);
+                if (arenaBufferLenVar.TryGetValue(arenaCopySrc.Name, out var arenaCopyLen))
+                    arenaBufferLenVar[copyDst] = arenaCopyLen;
+            }
+            else if (arenaBufferNames.Remove(copyDst))
+                arenaBufferLenVar.Remove(copyDst);
+
+            // The same move carries the rest of the value's metadata: a heap
+            // list's element maps. `x = f()` keeps
+            // the call's result temp as an alias target even when the
+            // optimizer folds the copy into the call's own dst, so the maps
+            // must live on `x` itself -- reads resolve the name, not the
+            // temp the fold left unwritten.
+            if (cp.Src is Variable or Temporary)
+            {
+                string copySrc = cp.Src is Variable csvv ? csvv.Name : ((Temporary)cp.Src).Name;
+                // A destination that already carries its own element type keeps it:
+                // `array.array("H", [0] * n)` files the uint16 type on the name before the
+                // copy from the repeat's uint8 scratch list.
+                if (listVarElemTypes.TryGetValue(copySrc, out var copyElemDt)
+                    && !listVarElemTypes.ContainsKey(copyDst))
+                {
+                    listVarElemTypes[copyDst] = copyElemDt;
+                    if (listVarElemClass.TryGetValue(copySrc, out var copyElemCls))
+                        listVarElemClass[copyDst] = copyElemCls;
+                    if (listInnerElemTypes.TryGetValue(copySrc, out var copyInnerDt))
+                        listInnerElemTypes[copyDst] = copyInnerDt;
+                    if (listElemRuntimeBufPair.Contains(copySrc))
+                        listElemRuntimeBufPair.Add(copyDst);
+                }
+            }
+        }
         CheckSlotWrite(inst);
         currentInstructions.Add(inst);
         if (inst is ExnRecordMark { Restore: true } recordMark)
@@ -754,6 +817,7 @@ public partial class IRGenerator
         functionsToCompile.Clear();
         intrinsicNames.Clear();
         pendingIsrRegistrations.Clear();
+        pendingIsrExtraVectors.Clear();
         pendingIsrOrigins.Clear();
         pendingZcaIsrBindings.Clear();
         zcaHandlerAstNodes.Clear();
@@ -1841,6 +1905,7 @@ public partial class IRGenerator
             irProgram.Functions.Add(sf);
         pendingZcaSynthFunctions.Clear();
 
+        var wrappers = new List<Function>();
         foreach (var kvp in pendingIsrRegistrations)
         {
             string bareName = kvp.Key;
@@ -1855,6 +1920,8 @@ public partial class IRGenerator
                 {
                     fn.IsInterrupt = true;
                     fn.InterruptVector = vec;
+                    if (pendingIsrExtraVectors.TryGetValue(bareName, out var extra))
+                        wrappers.AddRange(SplitSharedIsr(fn, extra));
                     found = true;
                     break;
                 }
@@ -1882,7 +1949,9 @@ public partial class IRGenerator
             }
         }
 
+        irProgram.Functions.AddRange(wrappers);
         pendingIsrRegistrations.Clear();
+        pendingIsrExtraVectors.Clear();
         pendingIsrOrigins.Clear();
 
         irProgram.UsesRefPayloads = usesRefPayloads;

@@ -144,4 +144,40 @@ public class OptionalBufferParamTests
         // (BufferPresenceTagVal's second case) rather than a fresh Constant.
         Assert.IsType<Variable>(calls[1].Args[1]);
     }
+
+    [Fact]
+    public void LoopFedOptionalBuffer_KeepsTheParameterAPointerAcrossTheCompanionCopy()
+    {
+        // `rom, diff = bus.search(rom, diff)` in a loop: the call binds `l_rom` from the
+        // loop-carried `rom$ptr` companion, a pointer copy with no length fact. That copy
+        // used to end the parameter's life as a buffer pointer, so the rebind of
+        // `l_rom = bytearray(8)` wrote the array in place (the very storage `rom` the callee
+        // zeroes) instead of pointing the parameter at a buffer of its own.
+        var ir = Gen(
+            "from typing import Tuple\n" +
+            "class Bus:\n" +
+            "    def search(self, l_rom: Optional[bytearray], diff: int) -> Tuple[bytearray, int]:\n" +
+            "        if diff == 99:\n" +
+            "            return None, 0\n" +
+            "        if not l_rom:\n" +
+            "            l_rom = bytearray(8)\n" +
+            "        rom = bytearray(8)\n" +
+            "        for i in range(8):\n" +
+            "            rom[i] = l_rom[i] + 1\n" +
+            "        return rom, diff - 1\n" +
+            "    def scan(self) -> int:\n" +
+            "        rom = None\n" +
+            "        diff = 3\n" +
+            "        for _ in range(6):\n" +
+            "            rom, diff = self.search(rom, diff)\n" +
+            "            if rom:\n" +
+            "                GPIOR0.value = rom[0]\n" +
+            "            if diff == 0:\n" +
+            "                break\n" +
+            "        return 0\n" +
+            "b = Bus()\n" +
+            "b.scan()\n");
+        var all = ir.Functions.SelectMany(f => f.Body).ToList();
+        Assert.Contains(all, i => i is Copy { Src: ArrayBase ab } && ab.ArrayName.Contains("l_rom__rebind"));
+    }
 }

@@ -282,4 +282,26 @@ public class HexBinOctRuntimeTests
             StrfmtModule);
         Assert.Contains(Calls(ir), c => c.FunctionName.Contains("_fs_fmt"));
     }
+
+    [Fact]
+    public void ModuleHexBuffer_DoesNotCaptureAFunctionLocalOfTheSameName()
+    {
+        // `c = hex(v)` at module level builds a fixed digit buffer the scan never filed;
+        // it must keep its function-qualified key. Filed under the bare name, `c += 1` on
+        // a uint8 LOCAL `c` of another function (uart_text's decimal writer) resolved to
+        // that buffer and was refused as a grow-in-a-loop.
+        var ir = Gen(
+            "import pymcu.strfmt as _pymcu_strfmt\n" +
+            "def bump(v: uint8) -> uint8:\n" +
+            "    c: uint8 = 48\n" +
+            "    while v >= 100:\n" +
+            "        v -= 100\n" +
+            "        c += 1\n" +
+            "    return c\n" +
+            "s: uint8 = GPIOR0.value\n" +
+            "c = hex(s + 200)\n" +
+            "x: uint8 = bump(s)\n",
+            StrfmtModule);
+        Assert.Contains(ir.Functions, f => f.Name == "main");
+    }
 }

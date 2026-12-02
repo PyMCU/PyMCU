@@ -108,10 +108,15 @@ public static class Optimizer
             profile = null;
         }
         var preOutline = new HashSet<string>(optimized.Functions.Select(f => f.Name));
-        OutlineInlineExpansions(optimized, globalNames, profile);
+        var hadTags = OutlineInlineExpansions(optimized, globalNames, profile);
         foreach (var func in optimized.Functions)
             if (!preOutline.Contains(func.Name))
                 OptimizeFunction(func, globalNames, isrShared);
+            else if (hadTags.Contains(func))
+                // The markers sat between a producer and the copy that binds its result
+                // to an expansion's parameter, which kept the pair from folding the first
+                // time round; with them gone it folds.
+                OptimizeFunction(func, globalNames, isrShared, unroll: false);
 
         // Identical constant-argument calls share one marshalling subroutine.
         // Runs after outlining so calls inside freshly lifted regions count too;
@@ -184,6 +189,12 @@ public static class Optimizer
             globalVarNames.UnionWith(optimized.GlobalArrays.Keys);
 
             var referencedGlobals = new HashSet<string>();
+            // The subset of referencedGlobals that something READS (or that naked asm
+            // names), and the subset written by an instruction that is not a pure
+            // definition. A scalar global in neither is write-only: no reachable
+            // instruction can observe the value its stores leave, so it is dead too.
+            var readGlobals = new HashSet<string>();
+            var impureWrites = new HashSet<string>();
             foreach (var func in optimized.Functions.Where(f => reachable.Contains(f.Name)))
             {
                 foreach (var instr in func.Body)
@@ -192,7 +203,10 @@ public static class Optimizer
                     RegisterUses(instr, val =>
                     {
                         if (val is Variable v && globalVarNames.Contains(v.Name))
+                        {
                             referencedGlobals.Add(v.Name);
+                            readGlobals.Add(v.Name);
+                        }
                         // ArrayBase (address-of) keeps a global array alive even when it is
                         // only ever passed by address -- e.g. a ZCA SRAM slot whose fields are
                         // written/read through a self pointer inside a factory/method, never by
@@ -215,7 +229,15 @@ public static class Optimizer
                     // Also capture write destinations (Copy, AugAssign, etc.)
                     var dst = GetDst(instr);
                     if (dst is Variable vDst && globalVarNames.Contains(vDst.Name))
+                    {
                         referencedGlobals.Add(vDst.Name);
+                        if (!IsPureDefinition(instr)) impureWrites.Add(vDst.Name);
+                    }
+                    if (instr is Call { TagDst: Variable tagDst } && globalVarNames.Contains(tagDst.Name))
+                    {
+                        referencedGlobals.Add(tagDst.Name);
+                        impureWrites.Add(tagDst.Name);
+                    }
                     if (instr is AugAssign { Target: Variable aaDst } && globalVarNames.Contains(aaDst.Name))
                         referencedGlobals.Add(aaDst.Name);
 
@@ -243,12 +265,14 @@ public static class Optimizer
                             if (asmStr.Contains(gName.Replace('.', '_')))
                             {
                                 referencedGlobals.Add(gName);
+                                readGlobals.Add(gName);
                                 continue;
                             }
                             foreach (var ph in placeholders)
                                 if (gName == ph || gName.EndsWith("_" + ph, StringComparison.Ordinal))
                                 {
                                     referencedGlobals.Add(gName);
+                                    readGlobals.Add(gName);
                                     break;
                                 }
                         }
@@ -257,6 +281,23 @@ public static class Optimizer
             }
 
             var deadGlobals = globalVarNames.Except(referencedGlobals).ToHashSet();
+
+            // Write-only scalar globals: stored by pure definitions and read by nothing
+            // (pymcu.arena's arena_high_water when no one calls high_water(), an arena
+            // buffer's offset when the buffer is never indexed). A library build or an
+            // @export_c entry hands its globals to a caller the IR cannot see, and a
+            // GC_REF global is a collector root, so neither is ever dropped this way. pymcu_arena_*
+            // stays: RFC 0004 names arena_high_water as readable from the map or a debugger.
+            // The stores are purged below.
+            var writeOnly = new HashSet<string>();
+            if (!program.IsLibrary && !program.Functions.Any(f => f.IsExportC))
+                foreach (var g in optimized.Globals)
+                    if (referencedGlobals.Contains(g.Name) && !readGlobals.Contains(g.Name)
+                        && !impureWrites.Contains(g.Name) && g.Type != DataType.GC_REF
+                        && !g.Name.StartsWith("pymcu_arena_", StringComparison.Ordinal)
+                        && !optimized.GlobalArrays.ContainsKey(g.Name))
+                        writeOnly.Add(g.Name);
+            deadGlobals.UnionWith(writeOnly);
 
             if (deadGlobals.Count > 0)
             {
@@ -275,6 +316,7 @@ public static class Optimizer
                 // For non-reachable functions: the whole body is dead code.
                 foreach (var func in optimized.Functions)
                 {
+                    var before = func.Body.Count;
                     func.Body.RemoveAll(instr =>
                     {
                         // Remove any instruction whose sole destination is a dead global.
@@ -285,6 +327,8 @@ public static class Optimizer
                         if (instr is Copy { Dst: Variable cv } && deadGlobals.Contains(cv.Name)) return true;
                         return false;
                     });
+                    if (writeOnly.Count > 0 && func.Body.Count != before)
+                        OptimizeFunction(func, globalNames, isrShared, unroll: false);
                 }
             }
         }
@@ -655,7 +699,10 @@ private static Function CloneFunction(Function f)
         return shared;
     }
 
-    private static void OptimizeFunction(Function func, HashSet<string>? globalNames = null, HashSet<string>? volatileNames = null)
+    // `unroll: false` is for a function that already went through this once. Unrolling is a
+    // size decision made on the first look at a loop; taking it again after later passes
+    // reshaped the body unrolled loops the first run had judged too heavy.
+    private static void OptimizeFunction(Function func, HashSet<string>? globalNames = null, HashSet<string>? volatileNames = null, bool unroll = true)
     {
         for (var i = 0; i < 10; ++i)
         {
@@ -675,7 +722,7 @@ private static Function CloneFunction(Function f)
             func.Body = cfg.Blocks.SelectMany(b => b.Instructions).ToList();
         }
 
-        if (UnrollConstantLoops(func))
+        if (unroll && UnrollConstantLoops(func))
         {
             for (var i = 0; i < 10; ++i)
             {
@@ -1562,6 +1609,11 @@ private static Function CloneFunction(Function f)
                     {
                         if (val is Temporary tUse) currentLive.Add(tUse.Name);
                     });
+                    // bald/bast hold the pointer-holder name as a raw string; the
+                    // Temporary filter above never sees it, so a lind/ld into that
+                    // name looked dead and the load was dropped under a live bald.
+                    if (instr is BytearrayLoad blL) currentLive.Add(blL.PtrName);
+                    else if (instr is BytearrayStore bsL) currentLive.Add(bsL.PtrName);
                 }
 
                 liveIn[block] = currentLive;
@@ -1615,6 +1667,8 @@ private static Function CloneFunction(Function f)
                 {
                     if (val is Temporary tUse) currentLive.Add(tUse.Name);
                 });
+                if (instr is BytearrayLoad blE) currentLive.Add(blE.PtrName);
+                else if (instr is BytearrayStore bsE) currentLive.Add(bsE.PtrName);
             }
 
             newInstructions.Reverse();
@@ -2042,7 +2096,14 @@ private static Function CloneFunction(Function f)
         var useCount = new Dictionary<string, int>();
 
         foreach (var instr in func.Body)
+        {
             RegisterUses(instr, RegisterUse);
+            // bald/bast carry the pointer-holder name as a raw string -- RegisterUses
+            // wraps it as a Variable, which RegisterUse's Temporary filter drops, so a
+            // name read only that way counted once and the fold retargeted its def.
+            if (instr is BytearrayLoad blU) RegisterUsePtr(blU.PtrName);
+            else if (instr is BytearrayStore bsU) RegisterUsePtr(bsU.PtrName);
+        }
 
         var newBody = new List<Instruction>();
         for (var i = 0; i < func.Body.Count; ++i)
@@ -2105,6 +2166,12 @@ private static Function CloneFunction(Function f)
             if (v is not Temporary t) return;
             useCount.TryGetValue(t.Name, out var count);
             useCount[t.Name] = count + 1;
+        }
+
+        void RegisterUsePtr(string name)
+        {
+            useCount.TryGetValue(name, out var count);
+            useCount[name] = count + 1;
         }
     }
 
@@ -2478,6 +2545,17 @@ private static Function CloneFunction(Function f)
         }
     }
 
+    // A definition with no effect besides its destination: deleting it cannot change what
+    // the program does unless something reads that destination. An instruction touching a
+    // memory-mapped register stays, because the access itself is the effect.
+    private static bool IsPureDefinition(Instruction instr)
+    {
+        if (instr is not (Copy or Binary or Unary or Bitcast or BitCheck)) return false;
+        var touchesHardware = false;
+        RegisterUses(instr, v => touchesHardware |= v is MemoryAddress);
+        return !touchesHardware;
+    }
+
     private static Val? GetDst(Instruction instr) => instr switch
     {
         Binary b => b.Dst,
@@ -2778,11 +2856,23 @@ private static Function CloneFunction(Function f)
             FlashLoadPtr flp => flp with { Ptr = replace(flp.Ptr), Index = replace(flp.Index) },
             InlineAsm ia when ia.Operands != null => ia with { Operands = ia.Operands.Select(replace).ToList() },
             ArrayStore ast => ast with { Index = replace(ast.Index), Src = replace(ast.Src) },
-            BytearrayStore bst => bst with { Index = replace(bst.Index), Src = replace(bst.Src) },
-            BytearrayLoad bld => bld with { Index = replace(bld.Index) },
+            // PtrName is a slot READ spelled as a string, not a Val -- a rename or
+            // coalescing that only visited Val fields left the load/store reading
+            // the dead name while the surviving slot went by its new one.
+            BytearrayStore bst => bst with { Index = replace(bst.Index), Src = replace(bst.Src),
+                PtrName = ReplacePtrName(bst.PtrName, replace) },
+            BytearrayLoad bld => bld with { Index = replace(bld.Index),
+                PtrName = ReplacePtrName(bld.PtrName, replace) },
             _ => instr,
         };
     }
+
+    // A string-spelled slot name goes through the same replacement a Val would:
+    // wrapped as a Variable, replaced, unwrapped. A replacement that is not a
+    // Variable (a folded Constant) keeps the name -- a pointer slot cannot fold
+    // to a literal.
+    private static string ReplacePtrName(string name, Func<Val, Val> replace) =>
+        replace(new Variable(name, DataType.UINT16)) is Variable rv ? rv.Name : name;
 
     private const int MaxUnrollTripCount = 16;
 
@@ -3121,10 +3211,12 @@ private static Function CloneFunction(Function f)
         public Val? LiveOutSite;                         // this site's produced value, if any
     }
 
-    private static void OutlineInlineExpansions(ProgramIR program, HashSet<string> globalNames,
+    private static HashSet<Function> OutlineInlineExpansions(ProgramIR program, HashSet<string> globalNames,
         PgoProfile? profile)
     {
         int counter = 0;
+        // Functions that held an @inline marker going in: the ones this pass strips.
+        var hadTags = program.Functions.Where(f => f.Body.Any(IsInlineTag)).ToHashSet();
         // Sites inside functions that DFE is about to drop must not be counted:
         // a group that looks shared across eight dead call sites and one live one
         // would pay for a subroutine nobody but that single site calls. The live
@@ -3159,6 +3251,8 @@ private static Function CloneFunction(Function f)
         foreach (var (func, kept) in hotKept)
             func.Body.Insert(0, new DebugLine(0,
                 $"pgo: kept {kept} region(s) inline -- hot under the workload", ""));
+
+        return hadTags;
     }
 
     private static bool OutlineOneRound(

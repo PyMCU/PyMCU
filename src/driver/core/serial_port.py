@@ -66,6 +66,62 @@ def auto_detect_port() -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def touch_1200bps(path: str) -> None:
+    """Open [path] at 1200 baud and close it again.
+
+    A board whose USB is the microcontroller itself (ATmega32U4: Leonardo,
+    Micro) has no reset line for the host to pull. Its firmware watches for the
+    port being closed at 1200 baud with DTR low and reboots into the bootloader.
+    A port that cannot be opened is not an error here: the board may already be
+    sitting in its bootloader, and the upload that follows is what decides.
+    """
+    try:
+        if sys.platform == "win32":
+            # shortcut: `mode` is the only stdlib-free way to set a COM port's
+            # speed; not exercised on real Windows hardware yet.
+            import subprocess
+            subprocess.run(["mode", f"{path}:", "BAUD=1200", "DTR=OFF"],
+                           capture_output=True, check=False)
+            return
+        import fcntl
+        import struct
+        import termios
+        fd = open_port(path, 1200)
+        try:
+            fcntl.ioctl(fd, termios.TIOCMBIC, struct.pack("i", termios.TIOCM_DTR))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+
+
+def wait_for_new_port(before: list[str], original: str | None,
+                      timeout: float = 10.0) -> str | None:
+    """The port a rebooting board comes back on, or None when none appears.
+
+    The bootloader is a different USB device from the program it replaced, so
+    it usually enumerates under a new name. On some hosts it reuses the old
+    one; [original] going away and coming back counts as well.
+    """
+    import time
+
+    known = set(before)
+    gone = False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = candidate_ports()
+        fresh = [p for p in now if p not in known]
+        if fresh:
+            return fresh[0]
+        if original is not None:
+            if original not in now:
+                gone = True
+            elif gone:
+                return original
+        time.sleep(0.25)
+    return None
+
+
 class DeviceGone(Exception):
     """The port disappeared mid-stream -- the board was unplugged or reset
     its USB connection."""

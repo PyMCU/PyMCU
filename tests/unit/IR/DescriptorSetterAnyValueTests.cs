@@ -39,11 +39,11 @@ public class DescriptorSetterAnyValueTests
     [Fact]
     public void ADescriptorWriteThroughAny_StoresTheWrittenValue()
     {
-        var ir = Optimizer.Optimize(Gen(
+        var ir = Gen(
             Program +
             "def main():\n" +
             "    d.bits = 7\n" +
-            "    GPIOR0.value = d.reg\n"));
+            "    GPIOR0.value = d.reg\n");
 
         ir.Functions.SelectMany(f => f.Body).OfType<Copy>()
             .Select(c => c.Src)

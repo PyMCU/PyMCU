@@ -44,6 +44,26 @@ public class ArrayArrayAsListTests
         Assert.Contains(main.Body, i => i is StoreIndirect s && s.Elem == PyMCU.IR.DataType.UINT16);
     }
 
+    [Fact]
+    public void ArrayArrayHOfARepeatedListKeepsItsUint16ElementsOnIndexStore()
+    {
+        // `array.array("H", [0] * n)` copies the repeat's uint8 scratch list into the name;
+        // that copy must not overwrite the uint16 element type the name already carries, or
+        // `d[i] = 9500` stores a byte at a two-byte stride.
+        var ir = Gen(
+            "import array\n\n" +
+            "def main() -> int:\n" +
+            "    n: uint8 = 4\n" +
+            "    d = array.array(\"H\", [0] * n)\n" +
+            "    d[1] = 9500\n" +
+            "    return d[1]\n");
+        var main = ir.Functions.Single(f => f.Name == "main");
+        Assert.DoesNotContain(main.Body,
+            i => i is StoreIndirect { Src: Constant { Value: 9500 } } s && s.Elem != PyMCU.IR.DataType.UINT16);
+        Assert.Contains(main.Body,
+            i => i is StoreIndirect { Src: Constant { Value: 9500 } } s && s.Elem == PyMCU.IR.DataType.UINT16);
+    }
+
     [Theory]
     [InlineData("f")]
     [InlineData("d")]

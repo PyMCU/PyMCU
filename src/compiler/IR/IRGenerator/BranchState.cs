@@ -52,6 +52,12 @@ public partial class IRGenerator
         public Dictionary<string, (long Min, long Max)> TempRanges = new();
         public Dictionary<string, DataType> RuntimePtrVars = new();
         public Dictionary<string, int> BufferLogicalLen = new();
+        // RFC 0015: the buffer-pair length fact is a binding fact -- an arm's
+        // `x = buf` claims x's length only where every reachable arm agrees.
+        // listElemRuntimeBufPair is deliberately NOT here: the physical element
+        // width a past write chose is structural, monotone -- no arm can un-store
+        // it.
+        public Dictionary<string, Val> BufferPairLen = new();
         // bufferDeclBranchTokens is deliberately NOT here: it records the run-time
         // branch context a buffer's DECLARATION lowered under, so a later += can refuse
         // a growth whose executions do not match. A decl inside one arm must keep its
@@ -137,6 +143,7 @@ public partial class IRGenerator
         TempRanges = new Dictionary<string, (long, long)>(tempRanges),
         RuntimePtrVars = new Dictionary<string, DataType>(runtimePtrVars),
         BufferLogicalLen = new Dictionary<string, int>(bufferLogicalLen),
+        BufferPairLen = new Dictionary<string, Val>(bufferPairLen),
         StrConstantVariables = new Dictionary<string, string?>(strConstantVariables),
         MultiStrCandidates = multiStrCandidates.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value)),
         MultiStrVariables = multiStrVariables.ToDictionary(kv => kv.Key, kv => new List<string>(kv.Value)),
@@ -191,6 +198,7 @@ public partial class IRGenerator
         RestoreInto(tempRanges, s.TempRanges);
         RestoreInto(runtimePtrVars, s.RuntimePtrVars);
         RestoreInto(bufferLogicalLen, s.BufferLogicalLen);
+        RestoreInto(bufferPairLen, s.BufferPairLen);
         RestoreInto(strConstantVariables, s.StrConstantVariables);
         RestoreInto(multiStrCandidates, s.MultiStrCandidates);
         RestoreInto(multiStrVariables, s.MultiStrVariables);
@@ -285,6 +293,8 @@ public partial class IRGenerator
         tempRanges = JoinDicts(arms.Select(a => a.TempRanges).ToList());
         runtimePtrVars = JoinDicts(arms.Select(a => a.RuntimePtrVars).ToList());
         RestoreInto(bufferLogicalLen, JoinDicts(arms.Select(a => a.BufferLogicalLen).ToList()));
+        RestoreInto(bufferPairLen, JoinDicts(arms.Select(a => a.BufferPairLen).ToList(),
+            SamePairLen));
         variableAliases = JoinDicts(arms.Select(a => a.VariableAliases).ToList());
         // Class names carry a facade/concrete duality: a field stores the facade
         // (pymcu_hal_i2c_I2C) at construction, and method dispatch rewrites the same
@@ -441,6 +451,22 @@ public partial class IRGenerator
     /// <see cref="ResolveConcreteClass"/>, which is a pure function of the binding.
     private bool SameResolvedClass(string? x, string? y)
         => ResolveConcreteClass(x ?? "") == ResolveConcreteClass(y ?? "");
+
+    /// <summary>
+    /// RFC 0015: two buffer-pair length facts are the same fact when they name the
+    /// same length -- a Constant by its value, a Variable/Temporary slot by its
+    /// name. A Constant and a slot never agree, even when the slot happens to
+    /// hold the same number: the collapsed pair answers without a load, the
+    /// stored one answers with it, and only a join that keeps that distinction
+    /// stays honest about which answer a name gets.
+    /// </summary>
+    private static bool SamePairLen(Val? x, Val? y) => (x, y) switch
+    {
+        (Constant cx, Constant cy) => cx.Value == cy.Value,
+        (Variable vx, Variable vy) => vx.Name == vy.Name,
+        (Temporary tx, Temporary ty) => tx.Name == ty.Name,
+        _ => false,
+    };
 
     /// <summary>The same join on a membership set: in every arm or in none.</summary>
     private static HashSet<string> JoinSets(List<HashSet<string>> arms)

@@ -57,8 +57,11 @@ public class CallableFieldTests
             "        self.f = lambda: n + 1\n" +
             "    def go(self) -> int:\n" +
             "        return self.f()\n\n" +
+            "def read_x() -> int:\n" +
+            "    return x\n\n" +
             "d = D(41)\n" +
-            "x = d.go()\n");
+            "x = d.go()\n" +
+            "y = read_x()\n");
 
         // The lambda's free name `n` captured the ctor argument -- 41 is a
         // compile-time constant there, so `n + 1` folds and x is 42.

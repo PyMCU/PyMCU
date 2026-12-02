@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from src.driver.commands.new import _chip_imports
-from src.driver.core.boards import BOARD_CHIPS
+from src.driver.core.boards import BOARD_CHIPS, BOARD_PINS
 
 boards_pkg = pytest.importorskip(
     "pymcu_circuitpython.boards",
@@ -44,7 +44,11 @@ def _constants(board: str) -> dict[str, str]:
     four boards that actually work and checks only the ATtinys.
     """
     path = BOARDS_DIR / f"{board}.py"
-    assert path.exists(), f"no board file for {board}"
+    if not path.exists():
+        # A board the driver ships as a file carries its own pins, and the build
+        # generates the module from them when the layer has no file for it.
+        assert BOARD_PINS.get(board, {}).get("pins"), f"no board file for {board}"
+        return dict(BOARD_PINS[board]["pins"])
     out: dict[str, str] = {}
     for node in ast.parse(path.read_text()).body:
         if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Constant):

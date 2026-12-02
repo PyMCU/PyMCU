@@ -173,6 +173,72 @@ port       = "/dev/cu.usbmodem14101"   # optional; --port overrides it
 baud       = 115200                    # optional
 ```
 
+A board that is not an Uno says how it is flashed with the same section. The
+known boards already carry their values (`arduino_mega` uses `wiring`,
+`arduino_micro` the Caterina settings below), and a project overrides any of
+them or describes a board the driver does not list:
+
+```toml
+# Arduino Leonardo and compatibles (ATmega32U4, Caterina bootloader)
+[tool.pymcu]
+target    = "atmega32u4"
+frequency = 16000000
+
+[tool.pymcu.flash]
+protocol      = "avr109"   # avrdude -c; default "arduino"
+baud          = 57600
+maximum_size  = 28672      # flash left after the bootloader; the build enforces it
+touch_1200bps = true       # open the port at 1200 baud to enter the bootloader
+wait_for_port = true       # the bootloader comes back on a new serial port
+# extra_args  = ["-V"]     # appended to the programmer's command line
+```
+
+A PyMCU program has no USB stack, so once one is on a Leonardo there is no
+port left to touch: run `pymcu flash`, press the board's reset button, and the
+upload starts when the bootloader's port appears. A USB programmer
+(`protocol = "usbasp"` or `"usbtiny"`) needs no port at all.
+
+### A board of your own
+
+A board whose chip is supported needs no change to the driver or to a stdlib
+layer. Describe it once in `boards/<name>.toml` at the project root and name it
+in `[tool.pymcu]`:
+
+```toml
+# boards/leostick.toml
+chip      = "atmega32u4"          # required
+frequency = 16000000              # optional; the chip's default otherwise
+label     = "Freetronics LeoStick"
+
+[flash]                           # optional; the keys of [tool.pymcu.flash] above
+protocol      = "avr109"
+baud          = 57600
+maximum_size  = 28672
+touch_1200bps = true
+wait_for_port = true
+
+[pins]                            # optional; what `import board` offers
+D13 = "PC7"
+LED = "PC7"
+```
+
+```toml
+# pyproject.toml
+[tool.pymcu]
+board = "leostick"
+```
+
+`[tool.pymcu.flash]` in the project still wins over the board file, key by key,
+and a board file wins over a board of the same name the driver already knows.
+A board worth sharing goes into the driver in the same format: one file in
+`src/driver/boards/`, with an optional `group` for the `pymcu new` picker
+(`arduino_leonardo.toml` is the model).
+Under the CircuitPython layer a `[pins]` table that names `SCL` and `SDA` also
+gives the program `board.I2C()`; `SCK`, `MOSI` and `MISO` give `board.SPI()`,
+and `TX` and `RX` give `board.UART()`. A key the format does not know is an
+error, so a misspelt `[flash]` entry cannot pass for an unset one. Run inside
+the project, `pymcu boards` lists its board files under "This project".
+
 **PIC (PICkit 2, PICkit 3 or PKOB):**
 
 ```toml

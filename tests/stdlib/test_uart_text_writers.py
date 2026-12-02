@@ -105,7 +105,8 @@ def load(source: Path):
     wanted = [n for n in tree.body
               if isinstance(n, ast.FunctionDef)
               and (n.name in WRITERS
-                   or n.name in ("_f32_pow5", "_f32_decimal_exp", "_f32_order", "_f32_repr"))]
+                   or n.name in ("_f32_pow5", "_f32_decimal_exp", "_f32_order",
+                                  "_f32_emit_digits", "_f32_repr"))]
     if not wanted:
         return {}
 

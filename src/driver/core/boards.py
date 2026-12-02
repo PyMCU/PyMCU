@@ -13,6 +13,8 @@
 # -----------------------------------------------------------------------------
 
 import difflib
+import tomllib
+from pathlib import Path
 
 # Canonical mapping from well-known board names to chip identifiers.
 # Extension packages may supplement this at build time via board_chips.py.
@@ -117,6 +119,130 @@ BOARD_LABELS: dict[str, str] = {
     "pico2_w":              "Raspberry Pi Pico 2 W",
 }
 
+# What `pymcu flash` has to know about a board that its chip does not say: which
+# bootloader answers, at what speed, how to wake it, and how much flash is left
+# once the bootloader has taken its share. The values are the `upload.*` entries
+# of Arduino's boards.txt. A project overrides any of them, or describes a board
+# that is not listed here, with the same keys under [tool.pymcu.flash].
+#
+#   protocol       avrdude programmer id (-c). Default "arduino".
+#   baud           upload speed (-b). Default 115200.
+#   maximum_size   bytes of flash the application may use. Default: the whole chip.
+#   touch_1200bps  open the port at 1200 baud first, which asks a USB-native
+#                  board (ATmega32U4) to reboot into its bootloader.
+#   wait_for_port  the bootloader shows up as a new serial port: wait for it.
+#   extra_args     list of arguments appended to the programmer's command line.
+BOARD_FLASH: dict[str, dict] = {
+    "arduino_uno":      {"maximum_size": 32256},
+    "arduino_nano":     {"maximum_size": 30720},
+    "arduino_mega":     {"protocol": "wiring", "maximum_size": 253952},
+    # Caterina bootloader; an Arduino Leonardo takes these same five values.
+    "arduino_micro":    {"protocol": "avr109", "baud": 57600, "maximum_size": 28672,
+                         "touch_1200bps": True, "wait_for_port": True},
+}
+
+FLASH_KEYS = ("protocol", "baud", "maximum_size", "touch_1200bps",
+              "wait_for_port", "extra_args")
+BOARD_FILE_KEYS = {"chip", "frequency", "label", "group", "flash", "pins"}
+
+
+def flash_settings(board: str | None, project_flash: dict | None = None,
+                   local: dict | None = None) -> dict:
+    """The board's flash settings with the project's [tool.pymcu.flash] on top.
+
+    [local] is the project's own definition of the board (see local_board); its
+    [flash] table sits between the two.
+    """
+    key = str(board or "").replace("-", "_")
+    merged = dict(BOARD_FLASH.get(key, {}))
+    for layer in ((local or {}).get("flash"), project_flash):
+        for name in FLASH_KEYS:
+            if layer and name in layer:
+                merged[name] = layer[name]
+    return merged
+
+
+def local_board(root: Path, board: str | None) -> dict:
+    """The project's own definition of [board], or {} when it has none.
+
+    A board whose chip is supported needs no change to the driver or to a
+    stdlib layer: the project describes it in boards/<board>.toml.
+
+        chip      = "atmega32u4"     # required
+        frequency = 16000000         # optional; the chip's default otherwise
+        label     = "Leostick"       # optional; the name on the box
+
+        [flash]                      # optional; the keys of BOARD_FLASH
+        protocol = "avr109"
+
+        [pins]                       # optional; becomes the `board` module
+        LED = "PC7"
+
+    A file here wins over a board of the same name the driver or a layer knows.
+    """
+    if not board:
+        return {}
+    path = Path(root) / "boards" / f"{str(board).replace('-', '_')}.toml"
+    if not path.is_file():
+        return {}
+    return _read_board_file(path)
+
+
+def _read_board_file(path: Path) -> dict:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path}: {exc}") from None
+    if not isinstance(data.get("chip"), str) or not data["chip"]:
+        raise ValueError(f'{path}: a board file must name its chip, e.g. chip = "atmega328p"')
+    # A misspelt key would otherwise be read as "not set" and the board would
+    # flash with the defaults of an Uno.
+    flash = data.get("flash", {})
+    unknown = sorted(set(data) - BOARD_FILE_KEYS) + sorted(
+        f"flash.{name}" for name in set(flash) - set(FLASH_KEYS))
+    if unknown:
+        raise ValueError(
+            f"{path}: unknown key {', '.join(unknown)}. A board file takes "
+            f"{', '.join(sorted(BOARD_FILE_KEYS))}; [flash] takes {', '.join(FLASH_KEYS)}"
+        )
+    pins = data.get("pins", {})
+    bad = [n for n, v in pins.items() if not n.isidentifier() or not isinstance(v, str)]
+    if bad:
+        raise ValueError(
+            f"{path}: [pins] maps a Python name to a pin name such as \"PB5\"; "
+            f"not valid: {', '.join(bad)}"
+        )
+    return data
+
+
+# CircuitPython programs reach the default buses through board.I2C(), board.SPI()
+# and board.UART(). The layer's own board files define them by hand; a board
+# described by a [pins] table gets each one whose pins it names.
+_BUS_HELPERS = (
+    ("I2C", ("SCL", "SDA"), "(SCL, SDA)"),
+    ("SPI", ("SCK", "MOSI", "MISO"), "(SCK, MOSI, MISO)"),
+    ("UART", ("TX", "RX"), "(TX, RX, baudrate=9600, receiver_buffer_size=1)"),
+)
+
+
+def board_module_source(local: dict, flavors: list[str] | tuple = ()) -> str | None:
+    """The `board` module a board's [pins] table stands for, or None.
+
+    Under the CircuitPython layer ([flavors]) it also carries board.I2C(),
+    board.SPI() and board.UART().
+    """
+    pins = local.get("pins")
+    if not pins:
+        return None
+    source = "".join(f'{name} = "{pin}"\n' for name, pin in pins.items())
+    if "circuitpython" in flavors:
+        for bus, needs, args in _BUS_HELPERS:
+            if all(name in pins for name in needs):
+                source += (f"from busio import {bus} as _board_{bus.lower()}\n"
+                           f"def {bus}():\n    return _board_{bus.lower()}{args}\n")
+    return source
+
+
 # Silkscreen capitalisation. Nobody writes "atmega328p" on a datasheet, and a
 # rule that lowercases everything after "AT" would still get ATmega32U4 wrong.
 CHIP_LABELS: dict[str, str] = {
@@ -137,9 +263,28 @@ CHIP_LABELS: dict[str, str] = {
 }
 
 
-def board_label(board: str) -> str:
+# Boards the driver ships as files, in the format local_board() documents plus
+# an optional `group` for the `pymcu new` picker. A new board for a supported
+# chip is one file in this directory. The tables above predate the format and
+# are filled in from it, so every reader of them sees both kinds alike.
+BOARD_FILES_DIR = Path(__file__).resolve().parent.parent / "boards"
+BOARD_PINS: dict[str, dict] = {}
+
+for _path in sorted(BOARD_FILES_DIR.glob("*.toml")):
+    _data = _read_board_file(_path)
+    BOARD_CHIPS[_path.stem] = _data["chip"]
+    BOARD_PINS[_path.stem] = _data
+    for _table, _key in ((BOARD_FREQUENCIES, "frequency"), (BOARD_LABELS, "label"),
+                         (BOARD_FLASH, "flash")):
+        if _key in _data:
+            _table[_path.stem] = _data[_key]
+    if "group" in _data:
+        BOARD_GROUPS.setdefault(_data["group"], []).append(_path.stem)
+
+
+def board_label(board: str, local: dict | None = None) -> str:
     """The product name for *board*, or the key itself if we have none."""
-    return BOARD_LABELS.get(board, board)
+    return (local or {}).get("label") or BOARD_LABELS.get(board, board)
 
 
 def chip_label(chip: str) -> str:

@@ -204,10 +204,36 @@ def _f32_decimal_exp(num: float, dec_exp: int16) -> float:
     # scaling primitive both the digit search below and its round-trip check
     # call use -- format and verify share one source of rounding, same as
     # MicroPython's own formatter and parser do (both call mp_decimal_exp).
+    #
+    # DELIBERATE DIVERGENCE from real MicroPython for a subnormal num: real
+    # MicroPython's own mp_decimal_exp (py/parsenum.c, the
+    # MICROPY_FLOAT_FORMAT_IMPL_APPROX branch, `res.p.exp += dec_exp;`) adds
+    # dec_exp into the exponent field exactly like this does, without first
+    # checking whether that field is already zero. A subnormal's field holds
+    # 0.mantissa, not the 1.mantissa a normal float's field means, so adding
+    # to it treats a value far below 2**-126 as if it were close to it --
+    # confirmed on a real MICROPY_FLOAT_IMPL_FLOAT unix build, where bits
+    # 0x1 and 0x2 (two different subnormals) both print the same wrong
+    # "4.29496618e-44". MicroPython being wrong here is not a reason for
+    # this to match it: a value printed wrong does not get to stay, so this
+    # normalizes a subnormal num first instead of inheriting that bug.
     if dec_exp == 0 or num == 0.0:
         return num
     b: uint32 = bitcast(uint32, num)
-    exp: int16 = int16((b >> 23) & 255) + dec_exp
+    sub: int16 = 0
+    if (b >> 23) & 255 == 0:
+        # Promote to the equivalent normal float by a real multiply by
+        # 2**23. That multiply is exact -- a power of two only shifts the
+        # exponent, it cannot change which bits are set -- so every
+        # subnormal lands in the normal range afterward: the smallest,
+        # 2**-149, becomes exactly 2**-126, the smallest normal, and the
+        # largest subnormal lands just under 2**-103. Fold the 23 back out
+        # of the SAME integer add used for dec_exp below instead of costing
+        # a second real divide.
+        nf: float = num * 8388608.0
+        b = bitcast(uint32, nf)
+        sub = 23
+    exp: int16 = int16((b >> 23) & 255) + dec_exp - sub
     b2: uint32 = (b & 2155872255) | (uint32(exp) & 255) << 23
     res: float = bitcast(float, b2)
     if dec_exp < 0 and dec_exp >= -10:
@@ -245,6 +271,24 @@ def _f32_order(f: float) -> int16:
             e = e - 1
         u_base = _f32_decimal_exp(1.0, e + pe)
     return e
+
+
+def _f32_emit_digits(out: bytearray, pos: uint8, xd: bytearray, nd: int8, start: int8, count: int8) -> uint8:
+    # Emits `count` digits of xd (which holds the significant digits LEAST
+    # significant first, as _f32_repr builds it) in MOST-significant-first
+    # order, skipping the first `start` of them: digit xd[nd-1-start] is
+    # written first, then xd[nd-1-start-1], and so on for `count` digits.
+    # Every output-format branch in _f32_repr below needs exactly this walk
+    # (the whole digit string, or everything after the first digit, or
+    # everything after the decimal point) and used to hand-unroll its own
+    # copy of the same loop; one shared non-inline routine instead of up to
+    # six near-identical ones.
+    i: int8 = 0
+    while i < count:
+        out[pos] = xd[nd - 1 - start - i] + 48
+        pos = pos + 1
+        i = i + 1
+    return pos
 
 
 def _f32_repr(value: float, out: bytearray) -> uint8:
@@ -350,11 +394,7 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
         if nd > 1:
             out[pos] = 46
             pos = pos + 1
-            i3: int8 = 1
-            while i3 < nd:
-                out[pos] = xd[nd - 1 - i3] + 48
-                pos = pos + 1
-                i3 = i3 + 1
+            pos = _f32_emit_digits(out, pos, xd, nd, 1, nd - 1)
         out[pos] = 101
         pos = pos + 1
         ex: int8 = decpt - 1
@@ -380,19 +420,11 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
             out[pos] = 48
             pos = pos + 1
             i4 = i4 + 1
-        i4 = 0
-        while i4 < nd:
-            out[pos] = xd[nd - 1 - i4] + 48
-            pos = pos + 1
-            i4 = i4 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, nd)
     elif nd <= decpt:
         # ddd000.0 -- the digits, zero-padded out to the point, then '.0'.
-        i5: int8 = 0
-        while i5 < nd:
-            out[pos] = xd[nd - 1 - i5] + 48
-            pos = pos + 1
-            i5 = i5 + 1
-        i5 = nd
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, nd)
+        i5: int8 = nd
         while i5 < decpt:
             out[pos] = 48
             pos = pos + 1
@@ -403,17 +435,10 @@ def _f32_repr(value: float, out: bytearray) -> uint8:
         pos = pos + 1
     else:
         # dd.ddd -- the point lands inside the digits.
-        i6: int8 = 0
-        while i6 < decpt:
-            out[pos] = xd[nd - 1 - i6] + 48
-            pos = pos + 1
-            i6 = i6 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, 0, decpt)
         out[pos] = 46
         pos = pos + 1
-        while i6 < nd:
-            out[pos] = xd[nd - 1 - i6] + 48
-            pos = pos + 1
-            i6 = i6 + 1
+        pos = _f32_emit_digits(out, pos, xd, nd, decpt, nd - decpt)
     return pos
 
 

@@ -10,12 +10,14 @@
 # -----------------------------------------------------------------------------
 
 import json as _json
+from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from ..core.boards import BOARD_CHIPS, BOARD_GROUPS, default_programmer, default_toolchain, board_label, chip_label
+from ..core.boards import (BOARD_CHIPS, BOARD_GROUPS, _read_board_file, board_label, chip_label,
+                           default_programmer, default_toolchain, local_board)
 
 console = Console()
 
@@ -34,6 +36,16 @@ def _catalog() -> dict:
         }
         for name, chip in BOARD_CHIPS.items()
     ]
+    # Boards the project in the current directory describes in boards/*.toml.
+    for path in sorted(Path("boards").glob("*.toml")) if Path("pyproject.toml").is_file() else ():
+        try:
+            chip = _read_board_file(path)["chip"]
+        except ValueError:
+            continue  # `pymcu build` is where a broken board file gets reported
+        boards = [b for b in boards if b["name"] != path.stem] + [{
+            "name": path.stem, "chip": chip, "group": "This project",
+            "toolchain": default_toolchain(chip), "programmer": default_programmer(chip),
+        }]
     return {
         "boards": boards,
         "groups": BOARD_GROUPS,
@@ -61,7 +73,9 @@ def boards(
     table.add_column("Programmer", style="dim")
     for b in catalog["boards"]:
         # The key is what goes in pyproject.toml; the name is what is on the box.
-        table.add_row(b["name"], board_label(b["name"]), chip_label(b["chip"]),
+        table.add_row(b["name"], board_label(b["name"], local_board(Path(), b["name"])
+                                              if b["group"] == "This project" else None),
+                      chip_label(b["chip"]),
                       b["group"] or "-", b["toolchain"], b["programmer"])
     console.print(table)
 

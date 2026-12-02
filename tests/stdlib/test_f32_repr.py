@@ -30,6 +30,20 @@ digit, never in digit count or magnitude. The tests below assert exact
 agreement only on values verified against the real binary or on real AVR
 hardware (the emulator, both front ends); the fuzz test asserts the disagreement
 RATE stays within the measured band, not zero disagreement.
+
+DELIBERATE DIVERGENCE from real MicroPython for subnormal inputs (exponent
+field 0, |value| < 2**-126): real MicroPython's own mp_decimal_exp
+(py/parsenum.c, the MICROPY_FLOAT_FORMAT_IMPL_APPROX branch, the
+`res.p.exp += dec_exp;` line) adds dec_exp straight into the exponent field
+without checking whether that field is already zero -- a subnormal's field
+holds 0.mantissa, not the 1.mantissa a normal float's field means, so the add
+treats a value far below 2**-126 as if it were close to it. Confirmed on a
+real MICROPY_FLOAT_IMPL_FLOAT unix build: bits 0x1 and 0x2 (two different
+subnormal values, 1.401298e-45 and 2.802597e-45) both print the identical
+wrong "4.29496618e-44". This HAL normalizes a subnormal num before the
+exponent-field add instead (see _f32_decimal_exp's own comment) and prints
+the true decimal value -- a value printed wrong does not get to stay just
+because the reference also gets it wrong.
 """
 
 import ast
@@ -110,7 +124,7 @@ class Narrow(ast.NodeTransformer):
         return node
 
 
-FUNCS = ("_f32_pow5", "_f32_decimal_exp", "_f32_order", "_f32_repr")
+FUNCS = ("_f32_pow5", "_f32_decimal_exp", "_f32_order", "_f32_emit_digits", "_f32_repr")
 
 
 def _load():
@@ -159,10 +173,21 @@ def pow5(n):
 
 
 def decimal_exp(num, dec_exp):
+    # Mirrors the HAL's _f32_decimal_exp, subnormal normalization included
+    # (see that function's docstring): a subnormal's exponent field is 0,
+    # which holds 0.mantissa rather than 1.mantissa, so adding dec_exp to it
+    # directly -- what real MicroPython's own mp_decimal_exp does -- treats
+    # the value as far larger than it is. Promoting by *2**23 first (exact,
+    # a power of two only moves the exponent) is what the HAL does instead.
     if dec_exp == 0 or num == 0.0:
         return num
     b = struct.unpack("<I", struct.pack("<f", num))[0]
-    exp = ((b >> 23) & 0xFF) + dec_exp
+    sub = 0
+    if (b >> 23) & 0xFF == 0:
+        nf = f32(num * 8388608.0)
+        b = struct.unpack("<I", struct.pack("<f", nf))[0]
+        sub = 23
+    exp = ((b >> 23) & 0xFF) + dec_exp - sub
     b2 = (b & 0x807FFFFF) | ((exp & 0xFF) << 23)
     res = struct.unpack("<f", struct.pack("<I", b2))[0]
     if dec_exp < 0 and dec_exp >= -10:
@@ -267,6 +292,27 @@ def test_non_finite_and_signed_zero(f32_repr):
     assert f32_repr(float("-inf")) == "-inf"
     assert f32_repr(float("nan")) == "nan"
     assert f32_repr(-0.0) == "-0.0"
+
+
+def test_subnormals_print_the_true_decimal_value(f32_repr):
+    # Verified against the true (double-precision) decimal value of each
+    # float32 bit pattern, NOT against real MicroPython: see the module
+    # docstring's DELIBERATE DIVERGENCE note -- real MicroPython prints the
+    # same wrong "4.29496618e-44" for both 0x1 and 0x2. Both of these strings
+    # round-trip (float(s) packed back to float32) to the exact bits tested.
+    cases = [
+        (0x00000001, "1.4013e-45"),   # smallest subnormal, 2**-149
+        (0x00000002, "2.8026e-45"),
+        (0x007fffff, "1.1754942e-38"),  # largest subnormal
+        (0x00800000, "1.1754944e-38"),  # smallest normal -- unaffected by
+                                         # the fix, kept here for contrast
+    ]
+    for bits, expected in cases:
+        v = struct.unpack("<f", struct.pack("<I", bits))[0]
+        got = f32_repr(v)
+        assert got == expected, f"bits=0x{bits:08x}: got {got!r}, expected {expected!r}"
+        assert struct.unpack("<I", struct.pack("<f", float(got)))[0] == bits, \
+            f"{got!r} does not round-trip back to bits=0x{bits:08x}"
 
 
 def test_edge_bit_patterns(f32_repr):

@@ -159,9 +159,11 @@ public class OptimizerTests
             "def get() -> uint16:\n" +
             "    return 1000\n" +
             "f0 = get()\n" +
+            "def other() -> uint16:\n" +
+            "    return f0\n" +
             "def main():\n" +
-            "    return f0");
-        var body = optimized.Functions[0].Body;
+            "    return other()");
+        var body = optimized.Functions.First(f => f.Name == "main").Body;
         Assert.Contains(body, i =>
             i is Copy { Src: Constant { Value: 1000 }, Dst: Variable { Type: DataType.UINT16 } });
     }
@@ -195,7 +197,8 @@ public class OptimizerTests
             "    global out\n" +
             "    out = arr[i] + arr[i]\n" +
             "def main():\n" +
-            "    access(3)\n");
+            "    access(3)\n" +
+            "    return out\n");
         var access = prog.Functions.First(f => f.Name.EndsWith("access"));
         // The two arr[i] reads must collapse to one ArrayLoad.
         Assert.Equal(1, access.Body.OfType<ArrayLoad>().Count(a => a.ArrayName == "arr"));

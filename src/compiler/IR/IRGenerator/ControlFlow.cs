@@ -2120,7 +2120,29 @@ public partial class IRGenerator
                     strConstantVariables.Remove(prefix);
                     localConstantValues.Remove(prefix);
                     killedConstants.Add(prefix);
+                    DropHeldFieldAliases(prefix + "_" + field);
                 }
+        }
+    }
+
+    /// <summary>
+    /// A field reached through a held instance (`gen__recv_seen`, the machine's view of its
+    /// receiver's `seen`) is stored under the name the held instance ALIASES (`r_seen`). The
+    /// facts about the write have to leave both spellings, or the aliased one keeps folding.
+    /// </summary>
+    private void DropHeldFieldAliases(string key)
+    {
+        for (int i = key.IndexOf('_', 1); i > 0; i = key.IndexOf('_', i + 1))
+        {
+            string head = key[..i];
+            if (!variableAliases.ContainsKey(head)) continue;
+            string real = FollowAliases(head) + key[i..];
+            constantVariables.Remove(real);
+            strConstantVariables.Remove(real);
+            localConstantValues.Remove(real);
+            noneValuedNames.Remove(real);
+            narrowedOptionals.Remove(real);
+            killedConstants.Add(real);
         }
     }
 
@@ -2600,6 +2622,12 @@ public partial class IRGenerator
             if (!classFieldLayout.ContainsKey(type)) continue;
             foreach (string inner in NestedMethodsCalledOn(def, field))
                 CollectFieldsWrittenBy(type + "_" + inner, prefix + field + "_", paths, visiting);
+
+            // `self.<field>.<inner> = v`: a write straight into the held instance, no method
+            // between. A generator method is lowered this way -- its machine keeps the method's
+            // `self` as `_recv`, so `self.seen = ...` becomes `self._recv.seen = ...`.
+            foreach (var (leaf, _) in DirectNestedWritesOn(def, cls, field, type))
+                paths.Add(prefix + field + "_" + leaf);
         }
     }
 

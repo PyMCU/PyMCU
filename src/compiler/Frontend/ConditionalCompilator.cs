@@ -94,6 +94,11 @@ public class ConditionalCompilator(DeviceConfig config)
         {
             if (inner is ImportStmt imp)
                 RecordImport(imp, prog);
+            // A `def` in the branch a module-level compile-time `if` / `match` chose is a
+            // module function, exactly as if it had been written at top level; left as a
+            // statement it was a nested def nobody could import.
+            else if (inner is FunctionDef fn && !_inFunctionBody && !_inRuntimeBranch)
+                prog.Functions.Add(fn);
             else if (!ProcessStatement(inner, prog, newStmts))
                 newStmts.Add(inner);
         }

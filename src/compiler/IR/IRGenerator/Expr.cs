@@ -562,6 +562,9 @@ public partial class IRGenerator
             // RFC 0015 / RFC 0001: the class-tag counterpart, right alongside.
             if (dunderCtx.ResultListElemClass is { } resListCls)
                 listVarElemClass[listRes.Name] = resListCls;
+            // RFC 0015: and the element pair stride, same record.
+            if (dunderCtx.ResultListElemPair)
+                listElemRuntimeBufPair.Add(listRes.Name);
         }
 
         if (result != null) return result;
@@ -948,6 +951,16 @@ public partial class IRGenerator
         if (TagOfVal(boundVal) != null && ValNameOf(boundVal) is { } boundName
             && !noneValuedNames.Contains(boundName))
         {
+            // A parameter bound to a tagged caller name keeps TWO spellings: the
+            // param's own key is where `if p:`/`p = ...` record the narrowing
+            // (OptionalKeyOf's keys are the tag carriers), while boundName is the
+            // caller's storage the alias resolves to. Try both.
+            string? altKey = OptionalKeyOf(expr.Name);
+            if (altKey != null && altKey != boundName
+                && narrowedOptionals.TryGetValue(altKey, out var altIdx)
+                && optionalMembersByName.TryGetValue(altKey, out var altMembers)
+                && altIdx >= 0 && altIdx < altMembers.Count)
+                return MemberRead(boundVal, altIdx, altMembers);
             if (narrowedOptionals.TryGetValue(boundName, out var boundIdx)
                 && optionalMembersByName.TryGetValue(boundName, out var boundMembers)
                 && boundIdx >= 0 && boundIdx < boundMembers.Count)
@@ -955,9 +968,11 @@ public partial class IRGenerator
                 // member's width, not the union's widest slot (RFC 0009 section 6).
                 return MemberRead(boundVal, boundIdx, boundMembers);
             if (optionalReadAllowed == 0)
+            {
                 throw UserError(
                     $"'{expr.Name}' may be None here; narrow it first "
                     + $"(`if {expr.Name} is not None:`).", expr);
+            }
         }
 
         return boundVal;
@@ -1401,6 +1416,12 @@ public partial class IRGenerator
         if (e is CallExpr getattrCall
             && TryResolveModuleGetattr(getattrCall) is { } getattrRes)
             return IsNoneValued(getattrRes);
+
+        // `obj.prop` where `prop` is a @property whose getter returns None on every path: the read
+        // is None the way a call to a None-returning function is, so `if obj.prop:` is decided
+        // here instead of testing the byte the getter's result slot happens to hold.
+        if (e is MemberAccessExpr propRead && PropertyGetterReturnsNone(propRead))
+            return true;
 
         // `obj.field is None`: a field assigned None is tracked under its flattened name
         // (<base>_<field>) by EmitMemberAssign. Resolve the same name without emitting code.
@@ -3821,9 +3842,12 @@ public partial class IRGenerator
                     ? callListTmp with { Type = DataType.GC_REF }
                     : new Variable(retVarName, DataType.GC_REF);
                 Val idxVal = VisitExpression(expr.Index);
-                Temporary elemAddr = EmitElemAddr(listPtr, idxVal, retListElemDt.SizeOf());
+                Temporary elemAddr = EmitElemAddr(listPtr, idxVal, ListElemStride(retVarName, retListElemDt));
                 Temporary listResult = MakeTemp(retListElemDt);
                 Emit(new LoadIndirect(elemAddr, listResult, retListElemDt));
+                // RFC 0015: the element's pair -- `scan()[0]` reads the buffer the
+                // append stored, length included.
+                NoteListElemPairLen(retVarName, listResult.Name, elemAddr);
                 if (retListElemDt == DataType.GC_REF
                     && listInnerElemTypes.TryGetValue(retVarName, out var retSubElemDt))
                     listVarElemTypes[listResult.Name] = retSubElemDt;
@@ -3833,6 +3857,64 @@ public partial class IRGenerator
                 if (listVarElemClass.TryGetValue(retVarName, out var retListCls))
                     TagListElement(listResult.Name, retListCls);
                 return listResult;
+            }
+
+            // RFC 0015: a call/getter whose value IS a buffer pair answers the
+            // subscript through the pair's pointer -- `a.rom[0]` where the
+            // single-field getter handed back the element's stored pointer.
+            // Before the __getitem__ probe: a carrier class never wrote one,
+            // and the class tag alone used to send this read to a bit test.
+            if (callResult is Variable or Temporary
+                && BufferLenOfVal(callResult) != null
+                && BufferPtrOfVal(callResult) is { } callPairPtr
+                && !(callPairPtr is ArrayBase cabF && flashArrays.Contains(cabF.ArrayName)))
+            {
+                Val idxVal = VisitExpression(expr.Index);
+                if (callPairPtr is ArrayBase cab)
+                {
+                    int cabSz = arraySizes.TryGetValue(cab.ArrayName, out var cabSzV) ? cabSzV : 0;
+                    DataType cabDt = arrayElemTypes.TryGetValue(cab.ArrayName, out var cabElem)
+                        ? cabElem : DataType.UINT8;
+                    if (idxVal is not Constant ci3)
+                    {
+                        if (!arraysWithVariableIndex.Contains(cab.ArrayName)
+                            && !moduleSramArrays.Contains(cab.ArrayName))
+                            throw UnrolledArrayIndexError(cab.ArrayName, expr.Target);
+                        Temporary cabTmp2 = MakeTemp(cabDt);
+                        Emit(new ArrayLoad(cab.ArrayName, idxVal, cabTmp2, cabDt, cabSz));
+                        return cabTmp2;
+                    }
+                    if (ci3.Value < 0 || ci3.Value >= cabSz)
+                        throw new IndexError($"array index {ci3.Value} out of range for size {cabSz}",
+                            expr.Line > 0 ? expr.Line : lastLine, expr.Column);
+                    if (!arraysWithVariableIndex.Contains(cab.ArrayName)
+                        && !moduleSramArrays.Contains(cab.ArrayName))
+                    {
+                        string cabSlot = cab.ArrayName + "__" + ci3.Value;
+                        return new Variable(cabSlot,
+                            variableTypes.TryGetValue(cabSlot, out var cabEdt) ? cabEdt : cabDt);
+                    }
+                    Temporary cabTmp = MakeTemp(cabDt);
+                    Emit(new ArrayLoad(cab.ArrayName, idxVal, cabTmp, cabDt, cabSz));
+                    return cabTmp;
+                }
+                string callPtrName = callPairPtr is Variable cpv ? cpv.Name : ((Temporary)callPairPtr).Name;
+                // The pair's pointer half of an ARENA buffer is the offset scalar, not
+                // an address -- `r[0][i]` where `r` is a tuple carrying bytearray(n)
+                // dereferences _arena through read8, the same lowering the bare-name
+                // hook at the top of VisitIndex emits.
+                if (callPairPtr is Variable arenaPairVar && arenaBufferNames.Contains(arenaPairVar.Name))
+                {
+                    string arenaMod = ResolveArenaModuleAlias(expr);
+                    return VisitExpression(new CallExpr(
+                        new MemberAccessExpr(new VariableExpr(arenaMod), "read8"),
+                        new List<Expression> { new BinaryExpr(
+                            new VariableExpr(arenaPairVar.Name), AstBinOp.Add,
+                            ArenaIndex(new VariableExpr(arenaPairVar.Name), expr.Index)) }));
+                }
+                Temporary pairTmp = MakeTemp(DataType.UINT8);
+                Emit(new BytearrayLoad(callPtrName, idxVal, pairTmp));
+                return pairTmp;
             }
 
             // An instance result is subscripted through its __getitem__, the same
@@ -3928,7 +4010,9 @@ public partial class IRGenerator
             && listVarElemTypes[innerListQ] == DataType.GC_REF
             && listInnerElemTypes.TryGetValue(innerListQ, out var innerElemDt))
         {
-            Val outerPtr = new Variable(innerListQ, DataType.GC_REF);
+            Val outerPtr = new Variable(
+                PreferListStorageSpelling(innerVe.Name, "", innerListQ, LocalScopeBinds(innerVe.Name)),
+                DataType.GC_REF);
             Val innerIdxVal = VisitExpression(innerSub.Index);
             Temporary innerAddr = EmitElemAddr(outerPtr, innerIdxVal, DataType.GC_REF.SizeOf());
             Temporary innerRef = MakeTemp(DataType.GC_REF);
@@ -4335,11 +4419,24 @@ public partial class IRGenerator
                 // source of the sequence (the terminal of the alias chain): `signal` being
                 // handed to send() counts as a write under the broad count, and only a
                 // `signal[i] = v` can contradict a flash table that has no SRAM slot.
-                if (seqIdxVal is not Constant && nameStoreCounts.GetValueOrDefault(ve.Name) == 0)
+                //
+                // Which name is asked depends on how the sequence got here. A name bound
+                // directly is asked about itself. A PARAMETER aliasing it is a different
+                // name from the sequence: `buf[i] = ...` in some other function (or the user's
+                // own `buf = bytearray(9)`) is a store into another object, so asking the
+                // parameter's spelling vetoed `bus.write(_MATCH_ROM)` in any program that also
+                // had a `buf` written somewhere. The sequence's own name decides, plus the
+                // stores the open expansions make through their parameters.
+                string seqWritten = TerminalAliasOf(ve.Name);
+                int seqDot = seqWritten.LastIndexOf('.');
+                if (seqDot >= 0) seqWritten = seqWritten[(seqDot + 1)..];
+                bool seqAliased = seqWritten != ve.Name;
+                if (seqIdxVal is not Constant
+                    && (seqAliased
+                        ? nameStoreCounts.GetValueOrDefault(seqWritten) == 0
+                          && !ActiveExpansionsStoreThroughParams()
+                        : nameStoreCounts.GetValueOrDefault(ve.Name) == 0))
                 {
-                    string seqWritten = TerminalAliasOf(ve.Name);
-                    int seqDot = seqWritten.LastIndexOf('.');
-                    if (seqDot >= 0) seqWritten = seqWritten[(seqDot + 1)..];
                     if (ConstValuesOf(nameSeq) is { } seqValues
                         && TryMaterialiseConstTableFromValues("seq:" + seqWritten, seqWritten,
                                                               seqValues, storeOnly: true)
@@ -4461,11 +4558,65 @@ public partial class IRGenerator
             }
 
                         // Bytearray parameter: the value stored is a pointer; use indirect indexed load.
-            if (bytearrayParams.Contains(qualified))
+            // RFC 0015: a name bound at module level (`v = xs[0]`, `v = f()`)
+            // files its pair under the BARE spelling while `qualified` spelled
+            // `main.v` for boundNames -- `main.v` names no slot, so probe the
+            // bare name too, but only while `qualified` binds no real storage:
+            // a local `main.buf` shadowing a module `buf` keeps the local's
+            // own meaning (#512).
+            string? baName = bytearrayParams.Contains(qualified) ? qualified
+                : !variableTypes.ContainsKey(qualified)
+                    && !variableAliases.ContainsKey(qualified)
+                    && !constantVariables.ContainsKey(qualified)
+                    && !listLiteralParams.ContainsKey(qualified)
+                    && bytearrayParams.Contains(ve.Name)
+                ? ve.Name : null;
+            if (baName != null)
             {
                 Val idxVal = VisitExpression(expr.Index);
                 Temporary tmp = MakeTemp(DataType.UINT8);
-                Emit(new BytearrayLoad(qualified, idxVal, tmp));
+                Emit(new BytearrayLoad(baName, idxVal, tmp));
+                return tmp;
+            }
+
+            // RFC 0015: a name carrying a buffer pair holds (or resolves to) the
+            // pointer half even when bytearrayParams never saw it -- a collapsed
+            // single-field read minted `a_rom` where `a`'s own slot is the
+            // pointer. Lists answer for themselves below and never carry a pair
+            // fact, so the order between this and the list path cannot collide.
+            // A named tuple (`t = f()` -> t__k slots) keeps its element-slot
+            // read too: it answers arraySizes for arity only, and BufferPtrOfName
+            // would happily fold it to ArrayBase(t) -- a buffer over its own
+            // storage -- where `t[k]` must pick element slot k. An ArrayBase
+            // answer falls through for the same reason: it names a fixed array,
+            // and the array path below owns its materialisation, scalarisation
+            // and refusals -- intercepting it here read a scalarised array's
+            // slots as contiguous storage.
+            if (!listVarElemTypes.ContainsKey(qualified)
+                && !namedTupleElements.ContainsKey(qualified)
+                && (BufferPtrOfName(qualified)
+                    ?? (!variableTypes.ContainsKey(qualified)
+                        && !variableAliases.ContainsKey(qualified)
+                        && qualified != ve.Name ? BufferPtrOfName(ve.Name) : null))
+                    is { } pairElemPtr
+                && pairElemPtr is not ArrayBase)
+            {
+                Val idxVal = VisitExpression(expr.Index);
+                // An arena name answers the same subscript through read8: its
+                // value is the buffer's offset, not an address to dereference.
+                if (pairElemPtr is Variable pairArenaVar
+                    && arenaBufferNames.Contains(pairArenaVar.Name))
+                {
+                    string arenaMod = ResolveArenaModuleAlias(expr);
+                    return VisitExpression(new CallExpr(
+                        new MemberAccessExpr(new VariableExpr(arenaMod), "read8"),
+                        new List<Expression> { new BinaryExpr(
+                            new VariableExpr(pairArenaVar.Name), AstBinOp.Add,
+                            ArenaIndex(new VariableExpr(pairArenaVar.Name), expr.Index)) }));
+                }
+                Temporary tmp = MakeTemp(DataType.UINT8);
+                Emit(new BytearrayLoad(pairElemPtr is Variable pv ? pv.Name
+                    : ((Temporary)pairElemPtr).Name, idxVal, tmp));
                 return tmp;
             }
 
@@ -4479,6 +4630,7 @@ public partial class IRGenerator
                              : listVarElemTypes.ContainsKey(qualified) ? qualified
                              : !localShadowsModule && listVarElemTypes.ContainsKey(ve.Name) ? ve.Name
                              : "";
+                listQ = PreferListStorageSpelling(ve.Name, qualified, listQ, localShadowsModule);
                 if (!string.IsNullOrEmpty(listQ))
                 {
                     DataType elemDt = listVarElemTypes[listQ];
@@ -4493,9 +4645,13 @@ public partial class IRGenerator
                             "like `x: list[uint8] = []`", expr);
                     Val listPtr = new Variable(listQ, DataType.GC_REF);
                     Val idxVal = VisitExpression(expr.Index);
-                    Temporary elemAddr = EmitElemAddr(listPtr, idxVal, elemDt.SizeOf());
+                    Temporary elemAddr = EmitElemAddr(listPtr, idxVal, ListElemStride(listQ, elemDt));
                     Temporary result = MakeTemp(elemDt);
                     Emit(new LoadIndirect(elemAddr, result, elemDt));
+                    // RFC 0015: the loaded element's pair -- a compile-time length
+                    // fact when the pair collapsed, or the len word stored beside
+                    // the pointer when the elements are physical pairs.
+                    NoteListElemPairLen(listQ, result.Name, elemAddr);
                     // `inner = bins[b]` on a list[list[T]]: the temp IS an inner list,
                     // so the name that receives it resolves len()/[i]/append the same
                     // way the declared spelling would.
@@ -4723,11 +4879,13 @@ public partial class IRGenerator
         if (expr.Target is VariableExpr subVe
             && InstanceClassOfName(subVe.Name) is { } subCls
             && classFieldLayout.ContainsKey(subCls))
+        {
             throw UserError(
                 $"'{subCls}' does not define __getitem__, so '{subVe.Name}[...]' has no meaning. " +
                 "Give the class a __getitem__ method (and a __len__ with a constant return if you " +
                 "also want to iterate it), or subscript a fixed array instead. A subscript on a " +
                 "non-class value reads a register bit, which is not what an instance holds.", subVe);
+        }
 
         // Same defect as the guard above, with a set binding instead of an instance, and it
         // reached the same place: `s = {70, 7}` then `s[1]` emitted `bchk main.s, 1` against a
@@ -4767,6 +4925,34 @@ public partial class IRGenerator
                 Temporary idxTmp = MakeTemp(idxElem);
                 Emit(new ArrayLoad(idxArr, indexVal2, idxTmp, idxElem, idxArrSize));
                 return idxTmp;
+            }
+        }
+
+        // RFC 0015: a non-Variable receiver whose evaluated name carries a
+        // buffer pair holds the pointer half -- `a.rom[i]` where the sole-field
+        // getter answered the element's loaded slot. Resolved through the pair
+        // walk so a bound-only name lands on the name that really holds it.
+        {
+            string? pairIdxName = target is Variable piv ? piv.Name
+                : target is Temporary pit ? pit.Name : null;
+            if (pairIdxName != null
+                && BufferPtrOfName(pairIdxName) is { } pairPtr
+                && pairPtr is not ArrayBase)
+            {
+                if (pairPtr is Variable pairArenaVar
+                    && arenaBufferNames.Contains(pairArenaVar.Name))
+                {
+                    string arenaMod = ResolveArenaModuleAlias(expr);
+                    return VisitExpression(new CallExpr(
+                        new MemberAccessExpr(new VariableExpr(arenaMod), "read8"),
+                        new List<Expression> { new BinaryExpr(
+                            new VariableExpr(pairArenaVar.Name), AstBinOp.Add,
+                            ArenaIndex(new VariableExpr(pairArenaVar.Name), expr.Index)) }));
+                }
+                string balPtr = pairPtr is Variable ppv ? ppv.Name : ((Temporary)pairPtr).Name;
+                Temporary pbTmp = MakeTemp(DataType.UINT8);
+                Emit(new BytearrayLoad(balPtr, indexVal2, pbTmp));
+                return pbTmp;
             }
         }
 
@@ -5387,7 +5573,24 @@ public partial class IRGenerator
                     + "declare the levels separately", at);
         }
 
-        int elemSize = elemDt.SizeOf();
+        // RFC 0015: buffer-carrying elements store their pair physically --
+        // pointer at +0, uint16 length at +2. The question is asked of each
+        // element's own value the same way EmitListAppend asks it, so a literal
+        // and an appended list of the same buffers land one stride.
+        bool litPairStride = false;
+        var litElemLens = new List<Val?>(elements.Count);
+        foreach (var e in elements)
+        {
+            Val? f = BufferLenOfExpr(e);
+            litElemLens.Add(f);
+            if (ElemCarriesBufferPair(e)) litPairStride = true;
+        }
+        // The stored element is the pair's pointer half; a literal inferred
+        // `uint8` from the bytearray's element type would store one byte
+        // where a pointer must land.
+        if (litPairStride) elemDt = DataType.UINT16;
+
+        int elemSize = litPairStride ? 4 : elemDt.SizeOf();
         Temporary tmpPtr = MakeTemp(DataType.GC_REF);
         Emit(new GcAlloc(new Constant(2 + elements.Count * elemSize), tmpPtr,
                          elemDt == DataType.GC_REF));
@@ -5414,6 +5617,7 @@ public partial class IRGenerator
         listVarElemTypes[litKey] = elemDt;
         if (innerDt != DataType.UNKNOWN)
             listInnerElemTypes[litKey] = innerDt;
+        if (litPairStride) listElemRuntimeBufPair.Add(litKey);
         Emit(new Copy(tmpPtr, litVar));
 
         EmitListStore(litVar, 0, new Constant(elements.Count));
@@ -5437,7 +5641,23 @@ public partial class IRGenerator
                 TupleExpr innerTuple => MaterializeSequenceLiteral(innerTuple.Elements, innerDt, elements[k]),
                 _ => VisitExpression(elements[k]),
             };
+            // The pointer half lands the way EmitListAppend's does -- the
+            // buffer's base address, not the evaluated name's own storage.
+            if (litPairStride && BufferPtrOfVal(ev) is { } litPairPtr)
+                ev = MarshalPairPtr(litPairPtr);
             EmitListStore(litVar, 2 + k * elemSize, ev, elemDt);
+            if (litPairStride)
+            {
+                Val? evLen = litElemLens[k] ?? BufferLenOfVal(ev);
+                if (evLen == null)
+                    throw UserError(
+                        "a buffer element of this list literal has no length to " +
+                        "store beside its pointer", elements[k]);
+                Temporary litLenAddr = MakeTemp(DataType.UINT16);
+                Emit(new Binary(BinaryOp.Add, litVar with { Type = DataType.UINT16 },
+                    new Constant(2 + k * elemSize + 2), litLenAddr));
+                Emit(new StoreIndirect(evLen, litLenAddr, DataType.UINT16));
+            }
         }
 
         return litVar;
@@ -6498,6 +6718,22 @@ public partial class IRGenerator
            && ResolveMROPropertyClass(cls, expr.Member) is { } propCls
            && propertyGetters.Contains(propCls + "." + expr.Member);
 
+    // A property read whose getter returns None on every path (ReturnsOnlyNone, recorded by the scan).
+    private bool PropertyGetterReturnsNone(MemberAccessExpr expr)
+    {
+        if (propertyGetters.Count == 0) return false;
+        string? cls = expr.Object switch
+        {
+            VariableExpr recv => InstanceClassOfName(recv.Name),
+            MemberAccessExpr fieldRecv => FieldInstanceClass(fieldRecv),
+            _ => null,
+        };
+        return cls != null
+            && ResolveMROPropertyClass(cls, expr.Member) is { } propCls
+            && propertyGetters.Contains(propCls + "." + expr.Member)
+            && noneReturningFunctions.Contains(propCls + "_" + expr.Member);
+    }
+
     // The AST of `<instance>.<member>`, resolved through the MRO. Null when the name is not
     // an instance or its class has no such method.
     private FunctionDef? TryResolveInstanceMethodAst(string objName, string member)
@@ -7407,7 +7643,10 @@ public partial class IRGenerator
                 string selfKey = currentInlinePrefix + selfVe2.Name;
                 while (variableAliases.TryGetValue(selfKey, out var a2)
                        && !(a2 != null && Temporary.IsScratchName(a2))) selfKey = a2!;
-                if (instanceClasses.TryGetValue(selfKey, out var selfCls2) && selfCls2 != null
+                // ClassOfStorageName (not the bare map): a buffer element bound
+                // out of a list aliases the load's scratch temp, and the class
+                // tag lives on that temp -- `a._rom` must still collapse.
+                if (ClassOfStorageName(selfKey) is { } selfCls2
                     && classFieldLayout.TryGetValue(selfCls2, out var lay2) && lay2.Count == 1
                     && lay2[0].Field == expr.Member)
                 {
@@ -7455,7 +7694,7 @@ public partial class IRGenerator
         // fall through to a non-existent flattened `<base>_<prop>` data field and read 0.
         // The MRO walk reaches a getter inherited from a base class.
         if (baseName != null && propertyGetters.Count > 0
-            && instanceClasses.TryGetValue(baseName, out var getterCls) && getterCls != null
+            && ClassOfStorageName(baseName) is { } getterCls
             && ResolveMROPropertyClass(getterCls, expr.Member) is { } getterPropCls
             && propertyGetters.Contains(getterPropCls + "." + expr.Member))
         {

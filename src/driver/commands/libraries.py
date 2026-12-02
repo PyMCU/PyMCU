@@ -52,7 +52,7 @@ from rich.console import Console
 from rich.table import Table
 
 from ..core import libraries as core_libraries
-from ..core.boards import extension_board_chips, resolve_chip_for_board
+from ..core.boards import extension_board_chips, local_board, resolve_chip_for_board
 from ..core.libraries import (
     LANGUAGE_LEVEL,
     Library,
@@ -387,7 +387,8 @@ class Project:
         board = cfg.get("board")
         target = cfg.get("target") or cfg.get("chip")
         if board:
-            self.chip = resolve_chip_for_board(str(board), extension_board_chips(self.flavors)) or ""
+            self.chip = local_board(self.root, str(board)).get("chip") or resolve_chip_for_board(
+                str(board), extension_board_chips(self.flavors)) or ""
         else:
             self.chip = str(target) if target else ""
         self.board = str(board) if board else ""
