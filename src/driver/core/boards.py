@@ -215,12 +215,32 @@ def _read_board_file(path: Path) -> dict:
     return data
 
 
-def board_module_source(local: dict) -> str | None:
-    """The `board` module a project board's [pins] table stands for, or None."""
+# CircuitPython programs reach the default buses through board.I2C(), board.SPI()
+# and board.UART(). The layer's own board files define them by hand; a board
+# described by a [pins] table gets each one whose pins it names.
+_BUS_HELPERS = (
+    ("I2C", ("SCL", "SDA"), "(SCL, SDA)"),
+    ("SPI", ("SCK", "MOSI", "MISO"), "(SCK, MOSI, MISO)"),
+    ("UART", ("TX", "RX"), "(TX, RX, baudrate=9600, receiver_buffer_size=1)"),
+)
+
+
+def board_module_source(local: dict, flavors: list[str] | tuple = ()) -> str | None:
+    """The `board` module a board's [pins] table stands for, or None.
+
+    Under the CircuitPython layer ([flavors]) it also carries board.I2C(),
+    board.SPI() and board.UART().
+    """
     pins = local.get("pins")
     if not pins:
         return None
-    return "".join(f'{name} = "{pin}"\n' for name, pin in pins.items())
+    source = "".join(f'{name} = "{pin}"\n' for name, pin in pins.items())
+    if "circuitpython" in flavors:
+        for bus, needs, args in _BUS_HELPERS:
+            if all(name in pins for name in needs):
+                source += (f"from busio import {bus} as _board_{bus.lower()}\n"
+                           f"def {bus}():\n    return _board_{bus.lower()}{args}\n")
+    return source
 
 
 # Silkscreen capitalisation. Nobody writes "atmega328p" on a datasheet, and a

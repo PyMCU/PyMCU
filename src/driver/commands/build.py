@@ -1528,7 +1528,7 @@ def build(
             # We copy the board file content directly into board.py so that
             # `import board` works without star-import (not supported by pymcuc).
             src_board_file = None
-            project_pins = board_module_source(project_board)
+            project_pins = board_module_source(project_board, stdlib_flavors)
             for flavor, boards_dir in ({} if project_pins else extension_board_dirs).items():
                 candidate = boards_dir / f"{board_key}.py"
                 if candidate.exists():
@@ -1550,7 +1550,7 @@ def build(
                 # A board the driver ships as a file names its own pins. They
                 # come before the stdlib's native board module, which does not
                 # define the names a compat layer's programs use (board.LED).
-                shipped_pins = board_module_source(BOARD_PINS.get(board_key, {}))
+                shipped_pins = board_module_source(BOARD_PINS.get(board_key, {}), stdlib_flavors)
                 try:
                     source = (
                         Path(stdlib_package) / "boards" / f"{board_key}.py"

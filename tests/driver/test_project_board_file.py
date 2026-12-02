@@ -95,6 +95,16 @@ class TestWhatItDecides:
         assert board_module_source(local) == 'D13 = "PC7"\nLED = "PC7"\n'
         assert board_module_source({"chip": "attiny85"}) is None
 
+    def test_under_circuitpython_it_carries_the_buses_whose_pins_it_names(self):
+        local = {"pins": {"SCL": "PD0", "SDA": "PD1", "TX": "PD3"}}
+        source = board_module_source(local, ["circuitpython"])
+        scope = {}
+        exec(source.replace("from busio import I2C as _board_i2c",
+                            "_board_i2c = lambda *pins: pins"), scope)
+        assert scope["I2C"]() == ("PD0", "PD1")
+        assert "SPI" not in scope and "UART" not in scope
+        assert "busio" not in board_module_source(local)
+
     def test_describe_resolves_chip_label_and_frequency_from_it(self, project):
         doc = tomlkit.parse((project / "pyproject.toml").read_text())
         info = describe(doc, project)
