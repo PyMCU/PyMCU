@@ -9,6 +9,8 @@ and these tests pin that each consumer reads it: the chip and frequency, the
 flash settings, and the pin names `import board` resolves.
 """
 
+import json
+
 import pytest
 import tomlkit
 from typer.testing import CliRunner
@@ -104,6 +106,13 @@ class TestWhatItDecides:
         assert scope["I2C"]() == ("PD0", "PD1")
         assert "SPI" not in scope and "UART" not in scope
         assert "busio" not in board_module_source(local)
+
+    def test_pymcu_boards_lists_it(self, project, monkeypatch):
+        monkeypatch.chdir(project)
+        result = CliRunner().invoke(app, ["boards", "--json"])
+        listed = {b["name"]: b for b in json.loads(result.stdout)["boards"]}
+        assert listed["leostick"]["chip"] == "atmega32u4"
+        assert listed["leostick"]["group"] == "This project"
 
     def test_describe_resolves_chip_label_and_frequency_from_it(self, project):
         doc = tomlkit.parse((project / "pyproject.toml").read_text())
