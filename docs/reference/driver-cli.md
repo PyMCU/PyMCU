@@ -233,8 +233,11 @@ and a board file wins over a board of the same name the driver already knows.
 A board worth sharing goes into the driver in the same format: one file in
 `src/driver/boards/`, with an optional `group` for the `pymcu new` picker
 (`arduino_leonardo.toml` is the model).
-The `[pins]` table holds names and port pins only; `board.I2C()` and the other
-helpers a CircuitPython board module offers are not generated from it.
+Under the CircuitPython layer a `[pins]` table that names `SCL` and `SDA` also
+gives the program `board.I2C()`; `SCK`, `MOSI` and `MISO` give `board.SPI()`,
+and `TX` and `RX` give `board.UART()`. A key the format does not know is an
+error, so a misspelt `[flash]` entry cannot pass for an unset one. Run inside
+the project, `pymcu boards` lists its board files under "This project".
 
 **PIC (PICkit 2, PICkit 3 or PKOB):**
 
