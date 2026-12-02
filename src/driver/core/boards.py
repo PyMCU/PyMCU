@@ -143,6 +143,7 @@ BOARD_FLASH: dict[str, dict] = {
 
 FLASH_KEYS = ("protocol", "baud", "maximum_size", "touch_1200bps",
               "wait_for_port", "extra_args")
+BOARD_FILE_KEYS = {"chip", "frequency", "label", "group", "flash", "pins"}
 
 
 def flash_settings(board: str | None, project_flash: dict | None = None,
@@ -194,6 +195,16 @@ def _read_board_file(path: Path) -> dict:
         raise ValueError(f"{path}: {exc}") from None
     if not isinstance(data.get("chip"), str) or not data["chip"]:
         raise ValueError(f'{path}: a board file must name its chip, e.g. chip = "atmega328p"')
+    # A misspelt key would otherwise be read as "not set" and the board would
+    # flash with the defaults of an Uno.
+    flash = data.get("flash", {})
+    unknown = sorted(set(data) - BOARD_FILE_KEYS) + sorted(
+        f"flash.{name}" for name in set(flash) - set(FLASH_KEYS))
+    if unknown:
+        raise ValueError(
+            f"{path}: unknown key {', '.join(unknown)}. A board file takes "
+            f"{', '.join(sorted(BOARD_FILE_KEYS))}; [flash] takes {', '.join(FLASH_KEYS)}"
+        )
     pins = data.get("pins", {})
     bad = [n for n, v in pins.items() if not n.isidentifier() or not isinstance(v, str)]
     if bad:

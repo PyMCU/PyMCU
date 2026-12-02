@@ -64,6 +64,12 @@ class TestReadingTheFile:
         with pytest.raises(ValueError, match=r"not valid: 13, LED"):
             local_board(project, "leostick")
 
+    def test_a_misspelt_key_is_refused_instead_of_read_as_unset(self, project):
+        (project / "boards" / "leostick.toml").write_text(
+            'chip = "atmega32u4"\nfrecuency = 1\n[flash]\nprotocl = "avr109"\n')
+        with pytest.raises(ValueError, match=r"unknown key frecuency, flash\.protocl"):
+            local_board(project, "leostick")
+
     def test_broken_toml_names_the_file(self, project):
         (project / "boards" / "leostick.toml").write_text("chip = \n")
         with pytest.raises(ValueError, match="leostick.toml"):
