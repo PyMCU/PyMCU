@@ -3722,9 +3722,12 @@ public partial class IRGenerator
     /// </summary>
     private Val? ImportedModuleValue(string name)
     {
-        if (OwnModulePrefix().Length == 0) return null;
+        // `pymcu.chips` declares placeholders for the facts the flags decide: ChipFactBinding
+        // answers those, never the stub's own value.
+        if (OwnModulePrefix().Length == 0 || IsAmbientFactName(name)) return null;
         if (!perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
-            || !own.ContainsKey(name) || ImportedGlobalKey(name) is not { } key) return null;
+            || !own.TryGetValue(name, out var fromModule) || fromModule == "pymcu.chips"
+            || ImportedGlobalKey(name) is not { } key) return null;
         if (floatModuleConstants.TryGetValue(key, out double f)) return new FloatConstant(f);
         if (globals.TryGetValue(key, out var sym))
             return sym.IsMemoryAddress ? new MemoryAddress(sym.Value, sym.Type) : new Constant(sym.Value);
