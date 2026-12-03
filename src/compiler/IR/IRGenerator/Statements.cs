@@ -343,6 +343,94 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// The first use of <paramref name="name"/> in <paramref name="body"/>, in source order, when
+    /// that use is a READ (a binding that comes first answers null, and so does a name never used).
+    /// A statement's own expressions are looked at before the binding it makes (`x = x + 1`
+    /// reads first), an augmented assignment reads its target, and nested blocks follow in the
+    /// order they are written. Expressions are searched through TypeInference.WalkExpressionTree,
+    /// which does not enter tuples, lambdas or f-strings: a read hidden there is not seen.
+    /// shortcut: no flow analysis, upgrade only if a refusal is wanted for a read this misses.
+    /// </summary>
+    private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name)
+    {
+        bool done = false;
+        VariableExpr? found = null;
+
+        void Expr(Expression? e)
+        {
+            if (done || e == null) return;
+            foreach (var x in TypeInference.WalkExpressionTree(e))
+                if (x is VariableExpr v && v.Name == name) { found = v; done = true; return; }
+        }
+        void Bind(string? n) { if (!done && n == name) done = true; }
+        void Stmts(IEnumerable<Statement>? list)
+        {
+            if (list == null) return;
+            foreach (var st in list) { if (done) return; Stmt(st); }
+        }
+        void Stmt(Statement? st)
+        {
+            if (done || st == null) return;
+            switch (st)
+            {
+                case Block b: Stmts(b.Statements); break;
+                case ExprStmt es: Expr(es.Expr); break;
+                case ReturnStmt r: Expr(r.Value); break;
+                case AssertStmt a: Expr(a.Condition); break;
+                case AssignStmt a:
+                    Expr(a.Value);
+                    if (a.Target is VariableExpr tv) Bind(tv.Name); else Expr(a.Target);
+                    break;
+                case AugAssignStmt ag:
+                    Expr(ag.Target);
+                    Expr(ag.Value);
+                    break;
+                case AnnAssign aa: Expr(aa.Value); Bind(aa.Target); break;
+                case VarDecl vd: Expr(vd.Init); Bind(vd.Name); break;
+                case TupleUnpackStmt tu:
+                    Expr(tu.Value);
+                    foreach (var t in tu.Targets) Bind(t);
+                    break;
+                case IfStmt i:
+                    Expr(i.Condition);
+                    Stmt(i.ThenBranch);
+                    foreach (var (c, eb) in i.ElifBranches) { Expr(c); Stmt(eb); }
+                    Stmt(i.ElseBranch);
+                    break;
+                case WhileStmt w: Expr(w.Condition); Stmt(w.Body); break;
+                case ForStmt f:
+                    Expr(f.RangeStart); Expr(f.RangeStop); Expr(f.RangeStep); Expr(f.Iterable);
+                    Bind(f.VarName); Bind(f.Var2Name);
+                    Stmt(f.Body);
+                    break;
+                case WithStmt wi: Expr(wi.ContextExpr); Bind(wi.AsName); Stmt(wi.Body); break;
+                case TryStmt t:
+                    Stmts(t.Body);
+                    for (int h = 0; h < t.Handlers.Count; h++)
+                    {
+                        Bind(t.BoundName(h));
+                        Stmts(t.Handlers[h].Handler);
+                    }
+                    Stmts(t.ElseBody);
+                    Stmts(t.Finally);
+                    break;
+                case MatchStmt m:
+                    Expr(m.Target);
+                    foreach (var br in m.Branches)
+                    {
+                        Bind(br.CaptureName);
+                        Expr(br.Guard);
+                        Stmt(br.Body);
+                    }
+                    break;
+            }
+        }
+
+        Stmt(body);
+        return found;
+    }
+
+    /// <summary>
     /// Every name that is bound to MORE THAN ONE distinct string literal in <paramref name="body"/>,
     /// with the literals in the order they are written.
     ///

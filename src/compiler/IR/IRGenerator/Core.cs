@@ -1457,6 +1457,23 @@ public partial class IRGenerator
                 CollectGlobalDeclarations(mainFuncDef.Body, userGlobalDecls);
                 userMainLocals = userBound
                     .Where(n => !userGlobalDecls.Contains(n) && mutableGlobals.ContainsKey(n)).ToHashSet();
+                // Python raises UnboundLocalError where such a name is read before the body
+                // assigns it. Before this rule the read silently reached the module global,
+                // so an ISR flag cleared in main (`if flag: flag = 0` with no `global`) worked
+                // by accident; now it would read an empty local and never see the ISR. Refused
+                // where the read is written. Only the first use in source order is looked at.
+                var unbound = userMainLocals
+                    .Select(n => FirstUseOfNameIfRead(mainFuncDef.Body, n))
+                    .Where(v => v != null).OrderBy(v => v!.Line).FirstOrDefault();
+                if (unbound != null)
+                {
+                    currentStmtLine = unbound.Line;
+                    throw UserError(
+                        $"'{unbound.Name}' is assigned later in main(), so in Python it is a local "
+                        + "of main and is read here before it has a value. If the module-level "
+                        + $"variable is the one meant, declare `global {unbound.Name}` at the top "
+                        + "of main.", unbound);
+                }
                 mainBody = mainFuncDef.Body;
                 foreach (var s in moduleInit) splicedMainStmts.Add(s);
                 foreach (var s in moduleTail) splicedMainStmts.Add(s);
