@@ -149,4 +149,85 @@ public class NameRefusalsTests
         Gen(cpython, "import a\nr = a.b().m()\n",
             ("a", "x: int = 10\nclass b:\n    def m(self) -> int:\n        global x\n        x = x + 1\n        return x\n"));
     }
+
+    // ----- an array bound to another array -------------------------------------------------
+
+    private const string M = "buf = bytearray(4)\ndef get(i: int) -> int:\n    return buf[i]\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void WritingIntoAnImportedArrayByIndex_WritesTheImportedStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "import m\nfrom m import buf\nbuf[0] = 1\nx = m.get(0)\ny = m.buf[0]\nz = buf[0]\n", ("m", M));
+        Assert.Equal(new[] { "m_buf" }, Arrays(ir, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionLocalArrayOfTheImportedSpelling_IsALocalArray(bool cpython)
+    {
+        var ir = Gen(cpython, "import m\nfrom m import buf\ndef f() -> int:\n    buf = bytearray(2)\n    buf[0] = 7\n    return buf[0]\n" +
+            "buf[0] = 3\nx = f()\ny = m.get(0)\n", ("m", M));
+        Assert.Equal(new[] { "f.buf" }, Arrays(ir, "f"));
+        Assert.Contains("m_buf", Arrays(ir, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ArraysUnderAnotherName_KeepTheirOwnStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "import m\nfrom m import buf as mb\nbuf = bytearray(2)\nbuf[0] = 4\nmb[0] = 8\nx = buf[0]\ny = mb[0]\n", ("m", M));
+        Assert.Equal(new[] { "buf", "m_buf" }, Arrays(ir, "main").OrderBy(n => n).ToArray());
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAnnotatedRebindingOfAnImportedArray_IsRefused(bool cpython)
+    {
+        var ex = Refused(cpython, "from m import buf\nx = buf[0]\nbuf: bytearray = bytearray(2)\ny = buf[0]\n", ("m", M));
+        Assert.Contains("imported from 'm'", ex.Message);
+        Assert.Contains("PyMCU limitation", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnImportedArrayNameBoundToAnotherArrayOrInsideAnIf_IsRefused(bool cpython)
+    {
+        Assert.Contains("imported from 'm'", Refused(cpython,
+            "from m import buf\nother = bytearray(3)\nbuf = other\n", ("m", M)).Message);
+        Assert.Contains("imported from 'm'", Refused(cpython,
+            "from m import buf\nx = buf[0]\nif x == 0:\n    buf = bytearray(2)\n", ("m", M)).Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void GlobalDeclaredAndBoundToANewArrayInAFunction_IsRefused(bool cpython)
+    {
+        var own = Refused(cpython,
+            "buf = bytearray(4)\ndef f():\n    global buf\n    buf = bytearray(2)\n    buf[0] = 7\nbuf[0] = 3\nf()\nx = buf[0]\n");
+        Assert.Contains("`global buf`", own.Message);
+        Assert.Contains("f()", own.Message);
+        var imported = Refused(cpython,
+            "from m import buf\ndef f():\n    global buf\n    buf = bytearray(2)\nf()\nx = buf[0]\n", ("m", M));
+        Assert.Contains("`global buf`", imported.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void GlobalDeclaredAndWrittenIntoByIndex_IsAccepted(bool cpython)
+    {
+        var ir = Gen(cpython, "buf = bytearray(4)\ndef f():\n    global buf\n    buf[0] = 7\nf()\nx = buf[0]\n");
+        Assert.Contains("buf", Arrays(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AssigningAnArrayToAnImportedModulesName_IsRefusedAndIndexingItIsNot(bool cpython)
+    {
+        var ex = Refused(cpython, "import m\nm.buf = bytearray(4)\nx = m.get(0)\n", ("m", M));
+        Assert.Contains("'m.buf'", ex.Message);
+        Assert.Contains("PyMCU limitation", ex.Message);
+        var ir = Gen(cpython, "import m\nm.buf[0] = 6\nx = m.buf[0]\ny = m.get(0)\n", ("m", M));
+        Assert.Equal(new[] { "m_buf" }, Arrays(ir, "main"));
+        var inFn = Refused(cpython, "import m\ndef f():\n    m.buf = bytearray(4)\nf()\n", ("m", M));
+        Assert.Contains("'m.buf'", inFn.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ImportingTheSameModuleTwice_IsNotAnError(bool cpython)
+    {
+        Gen(cpython, "import m\nimport m\nx = m.get(0)\n", ("m", M));
+    }
 }

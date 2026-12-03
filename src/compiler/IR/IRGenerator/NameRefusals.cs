@@ -354,4 +354,100 @@ public partial class IRGenerator
         if (classComplete && moduleComplete) return null;
         return "names the compiler could not rule out";
     }
+
+    // ----- an array that is bound to another array ----------------------------------------
+
+    private static bool IsBytearrayCall(Expression? e) =>
+        e is CallExpr { Callee: VariableExpr { Name: "bytearray" } };
+
+    /// The module-level names of <paramref name="ast"/> bound to a `bytearray(...)`.
+    private static HashSet<string> ModuleArrayNames(ProgramNode ast)
+    {
+        var names = new HashSet<string>();
+        foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
+            switch (st)
+            {
+                case AssignStmt { Target: VariableExpr t } a when IsBytearrayCall(a.Value): names.Add(t.Name); break;
+                case AnnAssign aa when IsBytearrayCall(aa.Value): names.Add(aa.Target); break;
+                case VarDecl vd when IsBytearrayCall(vd.Init): names.Add(vd.Name); break;
+            }
+        return names;
+    }
+
+    /// <summary>
+    /// An array has one storage for the whole program, chosen when the module that binds it is
+    /// scanned. Three spellings give an array name a new meaning and are refused where they are
+    /// written, because the name would then read the old storage (or a local one) everywhere:
+    ///   `from ma import _buf` and then `_buf = ...` in the importing module (Python: ma's array
+    ///     for the reads before it, the module's own after it);
+    ///   `global _buf` in a function that then binds `_buf` (Python: rebinds the module's name);
+    ///   `ma._buf = ...` from another module (Python: rebinds ma's name, which ma's own
+    ///     functions then read).
+    /// Writing into the array (`_buf[i] = v`), a function-local array of the same spelling and
+    /// `from ma import _buf as other` followed by an array of the old spelling are all fine.
+    /// </summary>
+    private void RefuseRebindingAnImportedArray(ProgramNode mainAst,
+                                                IReadOnlyDictionary<string, ProgramNode> importedModules)
+    {
+        var arraysOf = importedModules.ToDictionary(kv => kv.Key, kv => ModuleArrayNames(kv.Value));
+        foreach (var (module, prog) in importedModules.Select(kv => (kv.Key, kv.Value)).Prepend((null!, mainAst)))
+        {
+            string where = module == null ? "" : $" in module '{module}'";
+            // Names this module holds an array under: its own and the ones it imports by name.
+            var own = ModuleArrayNames(prog);
+            var imported = new Dictionary<string, string>();
+            foreach (var imp in prog.Imports)
+            {
+                if (imp.InFunctionScope || !arraysOf.TryGetValue(imp.ModuleName, out var theirs)) continue;
+                foreach (var sym in imp.Symbols)
+                    if (theirs.Contains(sym))
+                        imported[imp.Aliases.TryGetValue(sym, out var al) ? al : sym] = imp.ModuleName;
+            }
+
+            foreach (var st in TypeInference.WalkStatements(prog.GlobalStatements))
+                foreach (var (local, from) in imported)
+                    if (BindsName(st, local))
+                        throw InModule(module, UserError($"'{local}' is imported from '{from}', where it is an array, and bound "
+                            + $"again here{where}. In Python the reads above this line see {from}'s array and "
+                            + "the ones below see the new value; PyMCU files one array per name for the whole "
+                            + "module, so it cannot tell them apart (a PyMCU limitation). Bind the new value "
+                            + $"under another name, or write into the array by index (`{local}[0] = v`)", st));
+
+            var arrayNames = own.Union(imported.Keys).ToHashSet();
+            foreach (var fn in prog.Functions.Concat(TypeInference.ClassMethods(prog)))
+            {
+                var declared = new HashSet<string>();
+                CollectGlobalDeclarations(fn.Body, declared);
+                foreach (var st in TypeInference.WalkStatements(fn.Body))
+                    foreach (var name in declared.Where(arrayNames.Contains))
+                        if (BindsName(st, name))
+                            throw InModule(module, UserError($"'{name}' is an array of {(module == null ? "this module" : $"module '{module}'")} and `global {name}` "
+                                + $"makes {fn.Name}() bind it again. PyMCU arrays have fixed storage chosen when "
+                                + "the program is compiled, so the new array would not be the one the rest of "
+                                + "the module reads (a PyMCU limitation). Write into the array by index "
+                                + $"(`{name}[i] = v`), or keep the new array under another name", st));
+            }
+
+            // `ma._buf = ...`, from anywhere in this module.
+            var aliases = new Dictionary<string, string>();
+            foreach (var i in prog.Imports.Where(i => i.Symbols.Count == 0 && arraysOf.ContainsKey(i.ModuleName)))
+                aliases.TryAdd(i.ModuleAlias.Length > 0 ? i.ModuleAlias : i.ModuleName, i.ModuleName);
+            if (aliases.Count == 0) continue;
+            var all = TypeInference.WalkStatements(prog.GlobalStatements)
+                .Concat(prog.Functions.Concat(TypeInference.ClassMethods(prog))
+                    .SelectMany(f => TypeInference.WalkStatements(f.Body)));
+            foreach (var st in all)
+            {
+                var target = st switch { AssignStmt a => a.Target, AugAssignStmt ag => ag.Target, _ => null };
+                if (target is MemberAccessExpr { Object: VariableExpr { } o } m
+                    && aliases.TryGetValue(o.Name, out var targetModule)
+                    && arraysOf[targetModule].Contains(m.Member))
+                    throw InModule(module, UserError($"'{o.Name}.{m.Member}' is an array of module '{targetModule}', and "
+                        + $"assigning to it rebinds the name '{m.Member}' there. PyMCU arrays have fixed "
+                        + "storage chosen when the program is compiled, so the functions of that module would "
+                        + "keep reading the old one (a PyMCU limitation). Write into the array by index "
+                        + $"(`{o.Name}.{m.Member}[i] = v`)", st));
+            }
+        }
+    }
 }
