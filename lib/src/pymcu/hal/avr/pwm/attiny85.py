@@ -380,3 +380,10 @@ def pwm_bucket_frequency(pin: const, freq: uint16) -> uint16:
         return uint16(__FREQ__ // (256 * 256))
     else:
         return uint16(__FREQ__ // (1024 * 256))
+
+
+# The facade asks every chip module to vet the pin; this one's own matches refuse the pins it
+# does not have, so there is nothing more to check.
+@inline
+def pwm_check_pin(pin: const):
+    pass
