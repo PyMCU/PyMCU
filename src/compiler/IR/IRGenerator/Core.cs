@@ -823,6 +823,9 @@ public partial class IRGenerator
         foreach (var m in importedModules)
             TransformModule(m.Key, m.Value, PyMCU.Frontend.NamedtupleTransform.TransformProgram);
 
+        // The scans that read the tree the transforms leave.
+        this.facts = this.facts.ScanTransformed(mainAst, importedModules.Values);
+
         prepared = true;
     }
 
@@ -870,11 +873,6 @@ public partial class IRGenerator
             foreach (var n in modAst0.TypingOnlyNames) typingOnlyNames.Add(n);
         typingOnlyValues.Clear();
 
-        typeAliases.Clear();
-        foreach (var (alias, text) in mainAst.TypeAliases) typeAliases[alias] = text;
-        foreach (var modAst1 in importedModules.Values)
-            foreach (var (alias, text) in modAst1.TypeAliases) typeAliases[alias] = text;
-
         globals.Clear();
         mutableGlobals.Clear();
         staticFieldTypes.Clear();
@@ -894,7 +892,6 @@ public partial class IRGenerator
         canonicalTemps.Clear();
         pendingFlashData.Clear();
         classAttrInits.Clear();
-        writtenClassAttributes.Clear();
         enumClassNames.Clear();
 
         foreach (var t in new[] { "uint8", "uint16", "uint32", "int8", "int16", "int32", "int" })
@@ -1094,13 +1091,8 @@ public partial class IRGenerator
         // is scanned. ScanGlobals decides there and then whether an ALL-CAPS class attribute
         // folds, and it runs on the imported modules first, so a write in the entry file was
         // not yet visible when the class that owns the attribute was scanned (#272).
-        foreach (var st in mainAst.GlobalStatements) CollectWrittenClassAttributes(st);
-        foreach (var fn in mainAst.Functions) CollectWrittenClassAttributes(fn.Body);
-        foreach (var modAstForWrites in importedModules.Values)
-        {
-            foreach (var st in modAstForWrites.GlobalStatements) CollectWrittenClassAttributes(st);
-            foreach (var fn in modAstForWrites.Functions) CollectWrittenClassAttributes(fn.Body);
-        }
+        // Taken in ProgramFacts.ScanTransformed, off the same tree: nothing between there and
+        // here rewrites a statement, only the types the inference fills in.
 
         // Track which AST objects have already been scanned so that the same
         // physical module file loaded under two different qualified names

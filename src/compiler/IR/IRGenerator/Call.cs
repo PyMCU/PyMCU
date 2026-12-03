@@ -13973,7 +13973,7 @@ public partial class IRGenerator
         // `val: ColorUnion` is `val: Union[...]` under the alias the discarded `from typing
         // import` try recorded -- resolve before the shape test the same way
         // CheckAnnotationNames does.
-        for (int hops = 0; typeAliases.TryGetValue(ptype, out var aliasedP) && hops < 8; hops++)
+        for (int hops = 0; facts.TypeAliases.TryGetValue(ptype, out var aliasedP) && hops < 8; hops++)
             ptype = aliasedP;
         if (!ptype.StartsWith("Union[") || !ptype.EndsWith("]") || rawArg == null) return;
 
@@ -13989,7 +13989,7 @@ public partial class IRGenerator
         for (int hops = 0; work.Count > 0 && hops < 64; hops++)
         {
             string m = work.Dequeue();
-            if (typeAliases.TryGetValue(m, out var aliasedM)
+            if (facts.TypeAliases.TryGetValue(m, out var aliasedM)
                 && aliasedM.StartsWith("Union[") && aliasedM.EndsWith("]"))
             {
                 foreach (var inner in PyMCU.Common.AnnotationText.SplitTopLevel(aliasedM[6..^1]))
@@ -13997,7 +13997,7 @@ public partial class IRGenerator
             }
             else
             {
-                expanded.Add(typeAliases.TryGetValue(m, out var leaf) ? leaf : m);
+                expanded.Add(facts.TypeAliases.TryGetValue(m, out var leaf) ? leaf : m);
             }
         }
         members = expanded.Count > 0 ? expanded : members;

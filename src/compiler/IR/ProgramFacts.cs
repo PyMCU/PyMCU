@@ -79,6 +79,26 @@ public sealed record ProgramFacts
     /// name past its allowance and keeps the veto.
     public IReadOnlySet<string> ForLoopVarNames { get; init; } = new HashSet<string>();
 
+    /// `Cls.ATTR` used as an assignment target ANYWHERE in the program, as "Cls.ATTR".
+    /// An ALL-CAPS class attribute folds at its reads and has no storage, so the write had
+    /// nowhere to land and was dropped without a word: `Dev.LIMIT = 9` then reading it gave 7
+    /// (#272). Module level already knows this rule -- its own isAllUpper is gated on
+    /// `reassigned` -- and a name this program writes is not a constant whatever it is called.
+    ///
+    /// Collected program-wide BEFORE the first ScanGlobals, because the entry file is scanned
+    /// last: `from cfg import Dev` in main.py writing `Dev.LIMIT` has not been read yet when
+    /// cfg's own class body is scanned.
+    ///
+    /// Keyed by the written spelling and NOT by module, because the write and the class
+    /// routinely live in different files -- which is also why two same-named classes in two
+    /// modules share an entry. That over-reach only ever costs a fold.
+    public IReadOnlySet<string> WrittenClassAttributes { get; init; } = new HashSet<string>();
+
+    /// Type aliases recorded where an optional-import try folded away the assignment that
+    /// bound them (`ColorUnion = Union[int, Tuple[int, int, int]]` next to a failed
+    /// `from typing import Union`). The value is the rendered annotation text.
+    public IReadOnlyDictionary<string, string> TypeAliases { get; init; } = new Dictionary<string, string>();
+
     /// The scans that read the tree as the parser and the frontend left it, before the
     /// AST-to-AST transforms run.
     public static ProgramFacts ScanSyntax(ProgramNode main, IEnumerable<ProgramNode> imported)
@@ -97,5 +117,28 @@ public sealed record ProgramFacts
             ForLoopVarNames = forVars,
             IsrReachableFunctions = IRGenerator.ComputeIsrReachableFunctions(main, modules),
         };
+    }
+
+    /// The scans that read the tree the transforms leave, finishing what <see cref="ScanSyntax"/>
+    /// started.
+    public ProgramFacts ScanTransformed(ProgramNode main, IEnumerable<ProgramNode> imported)
+    {
+        var modules = imported.ToList();
+
+        var written = new HashSet<string>();
+        foreach (var st in main.GlobalStatements) IRGenerator.CollectWrittenClassAttributes(st, written);
+        foreach (var fn in main.Functions) IRGenerator.CollectWrittenClassAttributes(fn.Body, written);
+        foreach (var m in modules)
+        {
+            foreach (var st in m.GlobalStatements) IRGenerator.CollectWrittenClassAttributes(st, written);
+            foreach (var fn in m.Functions) IRGenerator.CollectWrittenClassAttributes(fn.Body, written);
+        }
+
+        var aliases = new Dictionary<string, string>();
+        foreach (var (alias, text) in main.TypeAliases) aliases[alias] = text;
+        foreach (var m in modules)
+            foreach (var (alias, text) in m.TypeAliases) aliases[alias] = text;
+
+        return this with { WrittenClassAttributes = written, TypeAliases = aliases };
     }
 }

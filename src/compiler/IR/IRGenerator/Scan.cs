@@ -357,7 +357,7 @@ public partial class IRGenerator
     /// direction as CollectAssignedMemberNames: a missed write leaves a constant that swallows
     /// it, so this must never UNDER-collect.
     /// </summary>
-    private void CollectWrittenClassAttributes(Statement? s)
+    internal static void CollectWrittenClassAttributes(Statement? s, HashSet<string> writtenClassAttributes)
     {
         foreach (var st in TypeInference.WalkStatements(s))
         {
@@ -366,17 +366,17 @@ public partial class IRGenerator
                 // The shared walk does not descend into defs/classes; these are
                 // walked explicitly, the same scopes the old recursion entered.
                 case ClassDef cd:
-                    CollectWrittenClassAttributes(cd.Body);
+                    CollectWrittenClassAttributes(cd.Body, writtenClassAttributes);
                     break;
                 case FunctionDef fd:
-                    CollectWrittenClassAttributes(fd.Body);
+                    CollectWrittenClassAttributes(fd.Body, writtenClassAttributes);
                     break;
                 case ForStmt f:
                     // `for Dev.LIMIT in ...` writes the attribute on every iteration.
                     if (f.VarName.Contains('.')) writtenClassAttributes.Add(f.VarName);
                     break;
-                case AssignStmt a: RecordClassAttrWriteTarget(a.Target); break;
-                case AugAssignStmt ag: RecordClassAttrWriteTarget(ag.Target); break;
+                case AssignStmt a: RecordClassAttrWriteTarget(a.Target, writtenClassAttributes); break;
+                case AugAssignStmt ag: RecordClassAttrWriteTarget(ag.Target, writtenClassAttributes); break;
                 case AnnAssign an:
                     // AnnAssign.Target is a (possibly dotted) name string, e.g. "Dev.LIMIT".
                     if (an.Target.Contains('.')) writtenClassAttributes.Add(an.Target);
@@ -473,7 +473,7 @@ public partial class IRGenerator
         return string.Join(".", parts);
     }
 
-    private void RecordClassAttrWriteTarget(Expression target)
+    private static void RecordClassAttrWriteTarget(Expression target, HashSet<string> writtenClassAttributes)
     {
         switch (target)
         {
@@ -488,7 +488,7 @@ public partial class IRGenerator
             case IndexExpr { Target: MemberAccessExpr { Object: VariableExpr ov2 } ma2 }:
                 writtenClassAttributes.Add(ov2.Name + "." + ma2.Member);
                 break;
-            case TupleExpr tup: foreach (var e in tup.Elements) RecordClassAttrWriteTarget(e); break;
+            case TupleExpr tup: foreach (var e in tup.Elements) RecordClassAttrWriteTarget(e, writtenClassAttributes); break;
         }
     }
 
@@ -743,7 +743,7 @@ public partial class IRGenerator
                 // on `reassigned` since #220. An enum member keeps folding: its
                 // value is the member's identity, not a variable's contents.
                 var isAllUpper = innerName.All(c => !char.IsLower(c))
-                    && !writtenClassAttributes.Contains(className + "." + innerName);
+                    && !facts.WrittenClassAttributes.Contains(className + "." + innerName);
 
                 if (isAllUpper || isEnum)
                 {

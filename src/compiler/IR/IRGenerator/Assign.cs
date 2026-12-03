@@ -8345,7 +8345,7 @@ public partial class IRGenerator
         // `ColorUnion = Union[int, Tuple[int, int, int]]` -- resolves to the annotation it
         // spelled, and the checks below then run on that text: `def fill(self, color:
         // ColorUnion)` answers the same way `color: Union[...]` written out would.
-        for (int hops = 0; typeAliases.TryGetValue(annotation, out var aliased); hops++)
+        for (int hops = 0; facts.TypeAliases.TryGetValue(annotation, out var aliased); hops++)
         {
             if (hops == 8) break;   // `A = B; B = A` -- stop looping and judge `annotation`.
             annotation = aliased;
