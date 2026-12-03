@@ -325,7 +325,8 @@ public partial class IRGenerator
                 if (currentFunction.EndsWith("__module_init", StringComparison.Ordinal))
                 {
                     string modStrKey = currentModulePrefix + strTgt.Name;
-                    if (modStrKey != strKey && mutableGlobals.ContainsKey(modStrKey)
+                    if (modStrKey != strKey
+                        && (mutableGlobals.ContainsKey(modStrKey) || ModuleGlobalKey(strTgt.Name) == modStrKey)
                         && !multiStrVariables.ContainsKey(modStrKey))
                     {
                         strConstantVariables[modStrKey] = boundText;

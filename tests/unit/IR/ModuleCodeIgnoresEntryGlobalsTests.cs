@@ -134,7 +134,7 @@ public class ModuleCodeIgnoresEntryGlobalsTests
     public void AModuleStringConstantKeepsItsTextInTheModulesFunction(bool cpython)
     {
         var ir = Gen(cpython, "from ma import ln\nx: uint8 = ln()\n",
-            ("ma", "NAME = \"ma\"\ndef ln() -> uint8:\n    return len(NAME)\n"));
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\ndef ln() -> uint8:\n    return len(NAME)\n"));
         Assert.Equal(2, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_ln"))).Value);
     }
 
@@ -142,7 +142,19 @@ public class ModuleCodeIgnoresEntryGlobalsTests
     public void AModuleStringConstantComparesByTextInTheModulesFunction(bool cpython)
     {
         var ir = Gen(cpython, "from ma import eq\nx: uint8 = eq()\n",
-            ("ma", "NAME = \"ma\"\ndef eq() -> uint8:\n    if NAME == \"ma\":\n        return 1\n    return 0\n"));
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\ndef eq() -> uint8:\n    if NAME == \"ma\":\n        return 1\n    return 0\n"));
         Assert.Equal(1, Assert.IsType<Constant>(Returned(ir, "ma_eq").First()).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleStringConstantFoldsInAMethodAndAConcatenation(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import K\nk = K()\nx: uint8 = k.n()\ny: uint8 = k.c()\n",
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\nclass K:\n"
+                 + "    def __init__(self):\n        self.a: uint8 = 1\n"
+                 + "    def n(self) -> uint8:\n        return len(NAME)\n"
+                 + "    def c(self) -> uint8:\n        return len(NAME + \"!\")\n"));
+        Assert.Equal(2, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_n"))).Value);
+        Assert.Equal(3, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_c"))).Value);
     }
 }
