@@ -599,6 +599,10 @@ public partial class IRGenerator
         static bool UnderDst(string k, string dp)
         {
             if (!k.StartsWith(dp, StringComparison.Ordinal)) return false;
+            // `dst_` names the flattened fields of an instance `dst`, which carry no further
+            // dot. A dot after it is a deeper frame: `inline1.f_helper.seq` is a sibling of
+            // `inline1.f`, never a field of it.
+            if (dp[^1] == '_' && k.AsSpan(dp.Length).Contains('.')) return false;
             // `__ctseqN` is minted from a counter no later expansion
             // re-uses, so its elements can never be stale state: they
             // are either escaped storage (a field aliases them) or
