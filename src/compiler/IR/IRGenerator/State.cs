@@ -466,9 +466,20 @@ public partial class IRGenerator
 
     /// Whether <paramref name="name"/>, written here, names a `const[...]` declaration:
     /// one of this scope, or one of the module the code belongs to.
-    private bool IsDeclaredConst(string name) =>
-        declaredConstants.Contains(DeclaredConstKey(name))
-        || declaredConstants.Contains(currentModulePrefix + name);
+    private bool IsDeclaredConst(string name)
+    {
+        if (declaredConstants.Contains(DeclaredConstKey(name))) return true;
+        if (!declaredConstants.Contains(currentModulePrefix + name)) return false;
+        // A function that assigns the name and does not declare it `global` has a local of
+        // that name: the module's constant is another binding, which Python leaves alone.
+        // `main` is the module's top level here, and a `def main()` that assigns a constant
+        // keeps the refusal it has always had.
+        if (currentFunction == "main" && string.IsNullOrEmpty(currentInlinePrefix)) return true;
+        string frameKey = !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
+            : currentFunction + "." + name;
+        return nameResolution?.Resolve(currentModulePrefix ?? "", currentFunction, currentInlinePrefix, name)
+            != frameKey;
+    }
 
     /// Class methods with no `self` parameter, compiled as ordinary functions under the class
     /// prefix (#201). Kept so the duplicate-definition check can see them: they land in none of

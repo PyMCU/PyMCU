@@ -115,6 +115,37 @@ public class NameRefusalsTests
         }
     }
 
+    // ----- a name the module declares const -------------------------------------------------
+
+    private const string Lim = "from pymcu.types import uint8, const\nLIM: const[uint8] = 10\n";
+
+    // Python: the assignment in an ordinary function binds a local, and the module's constant is
+    // another name. Only `global LIM`, or the module's own top level, would be writing it.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatAssignsAModuleConstsName_WritesALocalAndTheConstIsUntouched(bool cpython)
+    {
+        var ir = Gen(cpython, Lim + "def f(p: uint8) -> uint8:\n    LIM = p\n    return LIM + 1\n" +
+            "def main():\n    r = f(3) + LIM\n");
+        var written = ir.Functions.Where(f => f.Name == "f").SelectMany(f => f.Body)
+            .SelectMany(i => i is Copy { Dst: Variable v } ? new[] { v.Name } : System.Array.Empty<string>()).ToList();
+        Assert.Contains("f.LIM", written);
+        Assert.DoesNotContain("LIM", written);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatDeclaresAModuleConstGlobalAndAssignsIt_IsStillRefused(bool cpython)
+    {
+        var ex = Refused(cpython, Lim + "def f(p: uint8):\n    global LIM\n    LIM = p\ndef main():\n    f(3)\n");
+        Assert.Contains("cannot assign to constant 'LIM'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TheTopLevelAssigningAConst_IsStillRefused(bool cpython)
+    {
+        var ex = Refused(cpython, Lim + "LIM = 3\ndef main():\n    pass\n");
+        Assert.Contains("cannot assign to constant 'LIM'", ex.Message);
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void MainThatReadsThenBindsTheNameWithAWalrus_IsRefused(bool cpython)
     {
