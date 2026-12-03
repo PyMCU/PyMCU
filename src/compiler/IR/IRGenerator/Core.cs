@@ -2998,6 +2998,8 @@ public partial class IRGenerator
         { declined = "inline-slot-under-other-key"; return null; }
 
         if (floatConstantVariables.TryGetValue(key, out double f)) return new FloatConstant(f);
+        // A module-level const[float] is held in its own table, under the pass's key too.
+        if (floatModuleConstants.TryGetValue(key, out double moduleFloat)) return new FloatConstant(moduleFloat);
         if (globals.TryGetValue(key, out var sym))
             return sym.IsMemoryAddress ? new MemoryAddress(sym.Value, sym.Type) : new Constant(sym.Value);
         if (mutableGlobals.TryGetValue(key, out var gt)) return new Variable(key, gt);
