@@ -110,3 +110,132 @@ public class ModuleBindingStoreTests
         Assert.Equal(new[] { "call get" }, Trace(ir, "k"));
     }
 }
+
+/// <summary>
+/// A method of a class in an imported module reads, and writes through `global`, the MODULE's
+/// binding of a free name, never the entry file's of the same name.
+/// </summary>
+public class ModuleOwnedNameTests
+{
+    public static IEnumerable<object[]> FrontEnds() => new[] { new object[] { false }, new object[] { true } };
+
+    private static ProgramNode Parse(string src, string file, bool cpython) =>
+        cpython ? PythonAstReader.ParseSource(src, file)
+                : new Parser(new Lexer(src).Tokenize()).ParseProgram();
+
+    // Every class gets the constructor a real program gives it, so its methods are compiled.
+    private static ProgramIR Gen(bool cpython, string ma, string main) =>
+        new IRGenerator().Generate(Parse(main, "main.py", cpython),
+            new Dictionary<string, ProgramNode>
+            {
+                ["ma"] = Parse(ma.Replace("class Dev:\n", "class Dev:\n    def __init__(self):\n        self.n: uint8 = 0\n"),
+                               "ma.py", cpython),
+            },
+            new DeviceConfig { Arch = "avr", Chip = "atmega328p" },
+            projectModules: new HashSet<string> { "ma" });
+
+    private const string Entry = "import ma\nlast: uint8 = 7\nK = 50\nLIM: const[uint8] = 9\nTAB = [9, 8, 7]\n" +
+                                 "def helper() -> uint8:\n    return 99\n";
+    private const string Module = "last: uint8 = 0\nK = 5\nLIM: const[uint8] = 6\nTAB = [1, 2, 3]\n" +
+                                  "def helper() -> uint8:\n    return 40\n";
+
+    private static IEnumerable<Instruction> Body(ProgramIR ir, string fn) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body);
+
+    private static string Copies(ProgramIR ir) => string.Join("; ",
+        ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).OfType<Copy>()
+            .Select(c => c + ""));
+
+    private static Val ReturnedBy(ProgramIR ir, string fn) =>
+        Body(ir, fn).OfType<Return>().LastOrDefault()?.Value
+        ?? throw new Xunit.Sdk.XunitException("no return in " + fn + "; functions: "
+            + string.Join(",", ir.Functions.Select(f => f.Name)));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodReadsItsModulesGlobalNotTheEntryFilesOfTheSameName(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    def peek(self) -> uint8:\n        return last\n",
+                     Entry + "def main():\n    d = ma.Dev()\n    r = d.peek()\n");
+        Assert.Equal("ma_last", Assert.IsType<Variable>(ReturnedBy(ir, "ma_Dev_peek")).Name);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStaticMethodReadsItsModulesGlobal(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    @staticmethod\n    def sm() -> uint8:\n        return last\n",
+                     Entry + "def main():\n    r = ma.Dev.sm()\n");
+        Assert.Equal("ma_last", Assert.IsType<Variable>(ReturnedBy(ir, "ma_Dev_sm")).Name);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlinedMethodReadsItsModulesGlobal(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    @inline\n    def peek(self) -> uint8:\n        return last\n",
+                     Entry + "def main():\n    d = ma.Dev()\n    r = d.peek()\n");
+        Assert.True(Body(ir, "main").OfType<Copy>().Any(c => c.Src is Variable { Name: "ma_last" }), Copies(ir));
+        Assert.DoesNotContain(Body(ir, "main").OfType<Copy>(), c => c.Src is Variable { Name: "last" });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodThatDeclaresGlobalWritesItsModulesGlobal(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    def setl(self, v: uint8):\n        global last\n        last = v\n",
+                     Entry + "def main():\n    d = ma.Dev()\n    d.setl(3)\n");
+        var written = ir.Functions.SelectMany(f => f.Body).OfType<Copy>().Select(c => c.Dst).OfType<Variable>()
+            .Select(v => v.Name).ToHashSet();
+        Assert.Contains("ma_last", written);
+        Assert.DoesNotContain(ir.Functions.SelectMany(f => f.Body).OfType<Copy>(),
+            c => c.Dst is Variable { Name: "last" } && c.Src is not Constant { Value: 7 });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlinedPropertySetterWritesItsModulesGlobal(bool cpython)
+    {
+        var ir = Gen(cpython,
+            Module + "class Dev:\n    @property\n    def prop(self) -> uint8:\n        return last\n" +
+            "    @prop.setter\n    def prop(self, v: uint8):\n        global last\n        last = v\n",
+            Entry + "def main():\n    d = ma.Dev()\n    d.prop = 4\n    r = d.prop\n");
+        var written = ir.Functions.SelectMany(f => f.Body).OfType<Copy>().Select(c => c.Dst).OfType<Variable>()
+            .Select(v => v.Name).ToHashSet();
+        Assert.Contains("ma_last", written);
+        Assert.Contains(Body(ir, "main").OfType<Copy>(), c => c.Src is Variable { Name: "ma_last" });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodReadsItsModulesConstantsNotTheEntryFilesOfTheSameName(bool cpython)
+    {
+        var ir = Gen(cpython,
+            Module + "class Dev:\n    def k(self) -> uint8:\n        return K\n    def lim(self) -> uint8:\n        return LIM\n",
+            Entry + "def main():\n    d = ma.Dev()\n    r = d.k() + d.lim()\n");
+        Assert.Equal(5, Assert.IsType<Constant>(ReturnedBy(ir, "ma_Dev_k")).Value);
+        Assert.Equal(6, Assert.IsType<Constant>(ReturnedBy(ir, "ma_Dev_lim")).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlinedMethodIndexesItsModulesTableNotTheEntryFilesOfTheSameName(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    @inline\n    def t(self) -> uint8:\n        return TAB[1]\n",
+                     Entry + "def main():\n    d = ma.Dev()\n    r = d.t()\n");
+        Assert.True(Body(ir, "main").OfType<Copy>().Any(c => c.Src is Constant { Value: 2 }), Copies(ir));
+        Assert.DoesNotContain(Body(ir, "main").OfType<Copy>(), c => c.Src is Constant { Value: 8 } && c.Dst is Temporary);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodCallsItsModulesFunctionNotTheEntryFilesOfTheSameName(bool cpython)
+    {
+        var ir = Gen(cpython, Module + "class Dev:\n    def hc(self) -> uint8:\n        return helper()\n",
+                     Entry + "def main():\n    d = ma.Dev()\n    r = d.hc()\n");
+        Assert.Contains(Body(ir, "ma_Dev_hc").OfType<Call>(), c => c.FunctionName == "ma_helper");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodOfAClassInTheEntryFileReadsTheEntryGlobal(bool cpython)
+    {
+        var ir = Gen(cpython, Module,
+            Entry + "class Loc:\n    def peek(self) -> uint8:\n        return last\ndef main():\n    l = Loc()\n    r = l.peek()\n");
+        var reads = ir.Functions.SelectMany(f => f.Body).OfType<Copy>().Select(c => c.Src)
+            .OfType<Variable>().Select(v => v.Name).ToHashSet();
+        Assert.Contains("last", reads);
+        Assert.DoesNotContain("ma_last", reads);
+    }
+}

@@ -456,8 +456,15 @@ public sealed class NameResolution
             }
         }
 
-        // 3. A global of the module being lowered, then of the entry file.
-        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
+        // 3. A global of the module being lowered, then of the entry file. A method's prefix
+        //    carries its class (`ma_Dev_`): its free names are the MODULE's (`ma_`), and the
+        //    entry file's global of the same name is another binding. The class-qualified
+        //    spelling is how a class BODY sees its own attributes, never a method.
+        bool inBody = inlinePrefix.Length > 0
+            || (function.Length > 0 && scopes.TryGetValue(function, out var fnScope) && !fnScope.IsModuleLevel);
+        string owner = OwnerPrefix(modulePrefix);
+        if (!inBody && moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
+        if (moduleGlobals.ContainsKey(owner + bare)) return owner + bare;
         if (moduleGlobals.ContainsKey(bare)) return bare;
 
         return null;

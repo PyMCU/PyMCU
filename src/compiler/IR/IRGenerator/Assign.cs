@@ -11975,7 +11975,7 @@ public partial class IRGenerator
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
             !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
             name,
         };
         // A module-level literal array of an imported module is filed under its

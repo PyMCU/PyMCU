@@ -458,7 +458,7 @@ public partial class IRGenerator
         else if (!string.IsNullOrEmpty(currentFunction))
             yield return currentFunction + "." + name;
 
-        string moduleKey = currentModulePrefix + name;
+        string moduleKey = ModuleQualified(name);
         if ((string.IsNullOrEmpty(currentInlinePrefix)
              && (string.IsNullOrEmpty(currentFunction) || currentFunction == "main"
                  || currentFunction.EndsWith("___module_init", StringComparison.Ordinal)))
@@ -2980,7 +2980,7 @@ public partial class IRGenerator
         if (IsUserMainLocal(name)) { declined = "user-main-local"; return null; }
         // A constant filed under the bare or the module-qualified spelling beats the frame's
         // own slot in the ladder, and the pass's key names neither.
-        if (key != name && !mutableGlobals.ContainsKey(key)
+        if (key != name && !mutableGlobals.ContainsKey(key) && !(constantVariables.ContainsKey(key) && key != currentFunction + "." + name)
             && (constantVariables.ContainsKey(name)
                 || constantVariables.ContainsKey((currentModulePrefix ?? "") + name)))
         {
@@ -3094,9 +3094,10 @@ public partial class IRGenerator
         if (floatModuleConstants.Count > 0
             && !(moduleLevel ? InlineScopeShadows(name) : LocalScopeBinds(name)))
         {
-            if (!string.IsNullOrEmpty(currentModulePrefix)
-                && floatModuleConstants.TryGetValue(currentModulePrefix + name, out double ownFloat))
-                return new FloatConstant(ownFloat);
+            foreach (var floatKey in ModuleKeysOf(name))
+                if (!string.IsNullOrEmpty(currentModulePrefix)
+                    && floatModuleConstants.TryGetValue(floatKey, out double ownFloat))
+                    return new FloatConstant(ownFloat);
             if (TryImportedAlias(name, out var floatAliasMod) && floatAliasMod != null
                 && floatModuleConstants.TryGetValue(
                     floatAliasMod.Replace('.', '_') + "_" + AliasOriginal(name), out double aliasFloat))
@@ -3109,13 +3110,15 @@ public partial class IRGenerator
             && (currentFunctionGlobals.Contains(name)
                 || !(moduleLevel ? InlineScopeShadows(name) : LocalScopeBinds(name))))
         {
-            string own = currentModulePrefix + name;
-            if (globals.TryGetValue(own, out var ownSym))
-                return ownSym.IsMemoryAddress
-                    ? new MemoryAddress(ownSym.Value, ownSym.Type)
-                    : new Constant(ownSym.Value);
-            if (mutableGlobals.TryGetValue(own, out var ownType))
-                return new Variable(own, ownType);
+            foreach (var own in ModuleKeysOf(name))
+            {
+                if (globals.TryGetValue(own, out var ownSym))
+                    return ownSym.IsMemoryAddress
+                        ? new MemoryAddress(ownSym.Value, ownSym.Type)
+                        : new Constant(ownSym.Value);
+                if (mutableGlobals.TryGetValue(own, out var ownType))
+                    return new Variable(own, ownType);
+            }
         }
 
         // A chip fact the module bound through its own `from pymcu.chips import` is read from
@@ -3179,15 +3182,12 @@ public partial class IRGenerator
                 }
             }
 
-            string moduleGlobal = currentModulePrefix + name;
-            if (mutableGlobals.TryGetValue(moduleGlobal, out var modType))
+            foreach (var moduleGlobal in ModuleKeysOf(name))
             {
-                return new Variable(moduleGlobal, modType);
-            }
-
-            if (constantVariables.TryGetValue(moduleGlobal, out int modVal))
-            {
-                return new Constant(modVal);
+                if (mutableGlobals.TryGetValue(moduleGlobal, out var modType))
+                    return new Variable(moduleGlobal, modType);
+                if (constantVariables.TryGetValue(moduleGlobal, out int modVal))
+                    return new Constant(modVal);
             }
 
             if (mutableGlobals.TryGetValue(name, out var bareType))
@@ -3237,9 +3237,9 @@ public partial class IRGenerator
             }
         }
 
-        string mg = currentModulePrefix + name;
-        if (constantVariables.TryGetValue(mg, out int mgVal))
-            return new Constant(mgVal);
+        foreach (var mg in ModuleKeysOf(name))
+            if (constantVariables.TryGetValue(mg, out int mgVal))
+                return new Constant(mgVal);
         if (constantVariables.TryGetValue(name, out int nameVal))
             return new Constant(nameVal);
 
@@ -3247,12 +3247,13 @@ public partial class IRGenerator
         // (e.g. `_num_tasks` inside rtos.py functions, where the IR key is `rtos__num_tasks`).
         if (!string.IsNullOrEmpty(currentModulePrefix))
         {
-            string modKey2 = currentModulePrefix + name;
             string localFnKey = string.IsNullOrEmpty(currentFunction) ? "" : currentFunction + "." + name;
             bool hasLocalDecl = !string.IsNullOrEmpty(localFnKey) &&
                                 (variableTypes.ContainsKey(localFnKey) || constantVariables.ContainsKey(localFnKey));
-            if (!hasLocalDecl && mutableGlobals.TryGetValue(modKey2, out var modType2))
-                return new Variable(modKey2, modType2);
+            if (!hasLocalDecl)
+                foreach (var modKey2 in ModuleKeysOf(name))
+                    if (mutableGlobals.TryGetValue(modKey2, out var modType2))
+                        return new Variable(modKey2, modType2);
         }
 
         // RFC 0014 family 6: `__CHIP__`, `__FREQ__`/`F_CPU`, `__TIMEBASE__` are chip facts,
@@ -3679,6 +3680,38 @@ public partial class IRGenerator
     private string OwnModulePrefix() => ModulePrefixOfKey(currentModulePrefix ?? "");
 
     /// <summary>
+    /// The spellings a module-level name a frame reads is filed under, most specific first. A
+    /// method's prefix carries its class (`ma_Dev_`), but its free names are the MODULE's
+    /// (`ma_`): the class-qualified spelling is only how a class body sees its own attributes,
+    /// and the entry file's bare spelling of the same name is another binding altogether.
+    /// </summary>
+    private IEnumerable<string> ModuleKeysOf(string name)
+    {
+        string cur = currentModulePrefix ?? "";
+        string own = ModulePrefixOfKey(cur);
+        if (!InFrameBody) yield return cur + name;
+        if (InFrameBody || own != cur) yield return own + name;
+    }
+
+    /// True while a function or an expansion is being lowered, as opposed to a module's top
+    /// level or a class body.
+    private bool InFrameBody => !string.IsNullOrEmpty(currentInlinePrefix)
+        || (currentFunction != "main" && !currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
+
+    /// The enclosing function's own spelling of <paramref name="name"/>, or null when the code
+    /// being lowered is an expansion of a callee that belongs to another module: the CALLER's
+    /// frame (`main.TAB`) is not visible to it, and the module's own binding is the one to find.
+    private string? CallerFrameKey(string name)
+        => string.IsNullOrEmpty(currentFunction) ? null
+            : !string.IsNullOrEmpty(currentInlinePrefix) && OwnModulePrefix().Length > 0 ? null
+            : currentFunction + "." + name;
+
+    /// The module-level spelling of <paramref name="name"/> for the code being lowered: in a
+    /// function body the module's own, never the class a method adds to the prefix.
+    private string ModuleQualified(string name)
+        => (InFrameBody ? OwnModulePrefix() : currentModulePrefix ?? "") + name;
+
+    /// <summary>
     /// The module prefix a frame spelling (<c>ma_put</c>, <c>ma_Dev_</c>) starts with: the
     /// longest registered module's, or empty for the entry file.
     /// </summary>
@@ -3740,7 +3773,7 @@ public partial class IRGenerator
 
         var keys = new List<string> { qualified, name };
         if (!string.IsNullOrEmpty(currentFunction)) keys.Add(currentFunction + "." + name);
-        if (!string.IsNullOrEmpty(currentModulePrefix)) keys.Add(currentModulePrefix + name);
+        if (!string.IsNullOrEmpty(currentModulePrefix)) keys.Add(ModuleQualified(name));
         if (!string.IsNullOrEmpty(currentInlinePrefix)) keys.Add(currentInlinePrefix + name);
         foreach (var frame in inlineStack)
             if (!string.IsNullOrEmpty(frame.Prefix)) keys.Add(frame.Prefix + name);
@@ -3812,7 +3845,7 @@ public partial class IRGenerator
         // A name no frame binds is the module global, and that is the slot the assembly has
         // to load and store back: at module level `main.x` is a different variable from the
         // global `x`, and `asm("inc %0", x)` incremented it while `print(x)` read the global.
-        string moduleKey = currentModulePrefix + name;
+        string moduleKey = ModuleQualified(name);
         if (ShadowingFrameKey(name) == null && mutableGlobals.TryGetValue(moduleKey, out var globalDt))
         {
             localConstantValues.Remove(moduleKey);
@@ -4208,11 +4241,11 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentInlinePrefix)) return currentInlinePrefix + name;
         if (!string.IsNullOrEmpty(currentFunction))
         {
-            if (currentFunctionGlobals.Contains(name) && mutableGlobals.ContainsKey(currentModulePrefix + name))
-                return currentModulePrefix + name;
+            if (currentFunctionGlobals.Contains(name) && mutableGlobals.ContainsKey(ModuleQualified(name)))
+                return ModuleQualified(name);
             if (multiStrCandidates.ContainsKey(currentFunction + "." + name))
                 return currentFunction + "." + name;
-            if (mutableGlobals.ContainsKey(currentModulePrefix + name)) return currentModulePrefix + name;
+            if (mutableGlobals.ContainsKey(ModuleQualified(name))) return ModuleQualified(name);
             return currentFunction + "." + name;
         }
         return currentModulePrefix + name;

@@ -1667,8 +1667,8 @@ public partial class IRGenerator
         string?[] candidates =
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
-            !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
+            CallerFrameKey(name),
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
             name,
         };
         foreach (var candidate in candidates)
@@ -1685,8 +1685,8 @@ public partial class IRGenerator
         var candidates = frameKey != null ? new List<string?> { frameKey } : new List<string?>
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
-            !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
+            CallerFrameKey(name),
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
             name,
         };
 
@@ -1695,9 +1695,10 @@ public partial class IRGenerator
         // (`mod___module_init.MODES`) -- a spelling none of the scope prefixes above
         // produces. Only the module(s) the current context belongs to are probed: another
         // module's global of the same name is not visible here.
+        // Ahead of the bare spelling, which is the ENTRY file's binding of the name.
         if (frameKey == null)
             foreach (var mp in OwningModulePrefixes())
-                candidates.Add(mp + "__module_init." + name);
+                candidates.Insert(candidates.Count - 1, mp + "__module_init." + name);
 
         foreach (var candidate in candidates)
         {
@@ -1713,11 +1714,11 @@ public partial class IRGenerator
                 // name, so `self.f = p` keeps the sequence it was handed.
                 if (!key.Contains('.'))
                 {
-                    if (constSequenceBindings.TryGetValue("main." + key, out var mainElems))
-                        return mainElems;
                     foreach (var mp in OwningModulePrefixes())
                         if (constSequenceBindings.TryGetValue(mp + "__module_init." + key, out var modElems))
                             return modElems;
+                    if (constSequenceBindings.TryGetValue("main." + key, out var mainElems))
+                        return mainElems;
                 }
                 if (!variableAliases.TryGetValue(key, out key)) break;
             }
