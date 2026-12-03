@@ -738,6 +738,7 @@ public partial class IRGenerator
 
         currentFunctionGlobals.Clear();
         currentInstructions.Clear();
+        indexCheckCache.Clear(); // a bounds check proven in the previous function says nothing here
         loopStack.Clear();
         lastLine = -1;
 
