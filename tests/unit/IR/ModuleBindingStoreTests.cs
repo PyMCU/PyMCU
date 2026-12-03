@@ -103,6 +103,24 @@ public class ModuleBindingStoreTests
         Assert.Equal(new[] { "call get" }, Trace(ir, "k"));
     }
 
+    // `:=` at the top level binds a module global a function can read, wherever the
+    // expression sits, and the value has to be stored.
+    [Theory]
+    [InlineData(false, "if (w := n + 1) > 1:\n    pass\n")]
+    [InlineData(true, "if (w := n + 1) > 1:\n    pass\n")]
+    [InlineData(false, "while (w := n) > 5:\n    n -= 1\n")]
+    [InlineData(true, "while (w := n) > 5:\n    n -= 1\n")]
+    [InlineData(false, "x: uint8 = (w := n + 1) + 1\n")]
+    [InlineData(true, "x: uint8 = (w := n + 1) + 1\n")]
+    [InlineData(false, "x: uint8 = max((w := n + 1), 2)\n")]
+    [InlineData(true, "x: uint8 = max((w := n + 1), 2)\n")]
+    public void AWalrusAtTheTopLevelAFunctionReads_IsAGlobalAndIsStored(bool cpython, string stmt)
+    {
+        var ir = Gen(cpython, "n: uint8 = 3\n" + stmt + "def get() -> uint8:\n    return w\nr: uint8 = get()\n");
+        Assert.Contains(ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body),
+            i => i.ToString()!.Contains("Dst = Variable { Name = w,"));
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void ALoopVariableNoFunctionReads_IsNotStored(bool cpython)
     {

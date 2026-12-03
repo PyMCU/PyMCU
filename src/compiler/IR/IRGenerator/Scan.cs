@@ -1327,6 +1327,9 @@ public partial class IRGenerator
         var topLevel = ast.GlobalStatements.ToHashSet();
         foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
         {
+            // `if (w := f()) > 1:` binds w wherever the statement sits, the top level included.
+            foreach (var w in NameResolution.WalrusTargets(st))
+                if (freeReads.Contains(w)) result.Add((w, ""));
             if (topLevel.Contains(st) && st is not (ForStmt or WithStmt or TryStmt or MatchStmt)) continue;
             var bound = new List<(string Name, string Type)>();
             switch (st)
