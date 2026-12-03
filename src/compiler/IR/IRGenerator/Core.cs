@@ -1119,6 +1119,7 @@ public partial class IRGenerator
         // cause: `MCP3008(spi, cs)`, whose class is defined in a different file from `MCP3xxx`,
         // the base it declares no `__init__` of its own and inherits from).
         var moduleScanOrder = TopologicallySortModules(importedModules);
+        RefuseClassSpelledAsModule(mainAst, importedModules);
 
         foreach (var modKey in moduleScanOrder)
         {
@@ -3473,6 +3474,34 @@ public partial class IRGenerator
             return new Variable(globalKey, type);
 
         return new Variable(finalLocalName, type);
+    }
+
+    /// <summary>
+    /// A class's frame prefix is its module's prefix plus its name (`a_b_`: class b of module
+    /// a), the spelling of a module `a_b` too, and every key is built from that string, so
+    /// the two would read and write one another's globals and arrays. Refused where the
+    /// class is defined; the module-level names are not told apart by a longer prefix.
+    /// </summary>
+    private void RefuseClassSpelledAsModule(ProgramNode mainAst,
+                                            IReadOnlyDictionary<string, ProgramNode> importedModules)
+    {
+        var modulePrefixes = importedModules.Keys.Select(m => m.Replace('.', '_') + "_").ToHashSet();
+        void Walk(string prefix, IEnumerable<Statement> stmts)
+        {
+            foreach (var st in stmts)
+            {
+                if (st is not ClassDef cd) continue;
+                string classPrefix = prefix + cd.Name + "_";
+                if (modulePrefixes.Contains(classPrefix))
+                    throw UserError($"class '{cd.Name}' is spelled like the module "
+                        + $"'{classPrefix[..^1]}' (both name their members '{classPrefix}...'), "
+                        + "so their globals would share storage; rename the class or the module", cd);
+                if (cd.Body is Block b) Walk(classPrefix, b.Statements);
+            }
+        }
+        Walk("", mainAst.GlobalStatements);
+        foreach (var (name, ast) in importedModules)
+            Walk(name.Replace('.', '_') + "_", ast.GlobalStatements);
     }
 
     /// <summary>
