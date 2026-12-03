@@ -4920,6 +4920,13 @@ public partial class IRGenerator
         }
 
         var body = new Block();
+        // A class-body buffer (`_a = bytearray(4)` under `class K:`) is registered by lowering its
+        // initializer, so an installed class that owns one runs just that: without it `self._a[i]`
+        // has no array behind it.
+        if (classAttrInits.TryGetValue(modAst, out var classInit))
+            foreach (var st in classInit)
+                if (st is AssignStmt { Value: CallExpr { Callee: VariableExpr { Name: "bytearray" } } })
+                    body.Statements.Add(st);
         foreach (var st in modAst.GlobalStatements)
         {
             var (name, type, init) = BindingOf(st);
