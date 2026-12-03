@@ -124,6 +124,7 @@ public sealed class NameResolution
     private readonly HashSet<string> reported = new();
     private readonly Dictionary<string, int> counters = new();
 
+    public void Tally(string what) => Count(what);
     private void Count(string what) => counters[what] = counters.GetValueOrDefault(what) + 1;
 
     // ---- building -------------------------------------------------------------------------

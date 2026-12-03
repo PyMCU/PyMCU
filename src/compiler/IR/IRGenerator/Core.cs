@@ -2896,6 +2896,29 @@ public partial class IRGenerator
 
     private Val? ResolveBindingCore(string name, PyMCU.Frontend.ASTNode? at, bool probe)
     {
+        // Step one: the binding the name-resolution pass chose. Step two: what that binding
+        // holds. A store's probe of the read path, and a name the pass or the value tables do
+        // not settle, go to the ladder.
+        if (nameResolution != null && !storeTargetProbe
+            && nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+                                      currentInlinePrefix, name) is { } key)
+        {
+            var held = BindingValue(key, name, out string? why);
+            if (held != null)
+            {
+                nameResolution.Tally("decided.ResolveBinding");
+                if (NameResolution.Enabled)
+                {
+                    var ladder = ResolveBindingLadder(name, at, probe);
+                    if (ladder is Variable lv) ObserveResolution("ResolveBinding", name, lv.Name);
+                    if (!held.Equals(ladder))
+                        Logger.Tool("resolve-observe",
+                            $"[rb-value] {currentSourceFile}:{currentStmtLine}: '{name}' key={key} ladder={ladder} held={held}");
+                }
+                return held;
+            }
+            nameResolution.Tally("ladder.ResolveBinding." + why);
+        }
         // The observer watches the READ path too: whichever Variable the ladder answers with
         // is the key this read will load from.
         if (nameResolution != null && NameResolution.Enabled && !storeTargetProbe)
@@ -2905,6 +2928,83 @@ public partial class IRGenerator
             return observed;
         }
         return ResolveBindingLadder(name, at, probe);
+    }
+
+    /// <summary>
+    /// Step two of resolving a name: what the binding the name-resolution pass chose
+    /// (<paramref name="key"/>) currently holds, read from the value tables under that one key.
+    /// Null, with the reason, when the ladder holds a table under another spelling of the name
+    /// that it consults first or instead; those are left to the ladder.
+    /// </summary>
+    private Val? BindingValue(string key, string name, out string? declined)
+    {
+        declined = null;
+        bool inline = !string.IsNullOrEmpty(currentInlinePrefix);
+        if (arraySizes.ContainsKey(key)) { declined = "array-or-buffer"; return null; }
+        if (IsAmbientFactName(name)) { declined = "chip-fact"; return null; }
+        if (loopFunctionAliases.ContainsKey(name)) { declined = "loop-function-alias"; return null; }
+        if (globals.ContainsKey(name) && key != name) { declined = "symbol-under-bare-spelling"; return null; }
+        if (mutableGlobals.ContainsKey(key) && (InlineScopeShadows(name) || ShadowingFrameKey(name) != null)) { declined = "inline-scope-shadows"; return null; }
+        if (IsUserMainLocal(name)) { declined = "user-main-local"; return null; }
+        // A constant filed under the bare or the module-qualified spelling beats the frame's
+        // own slot in the ladder, and the pass's key names neither.
+        if (key != name && !mutableGlobals.ContainsKey(key)
+            && (constantVariables.ContainsKey(name)
+                || constantVariables.ContainsKey((currentModulePrefix ?? "") + name)))
+        { declined = "constant-under-other-spelling"; return null; }
+        if (inline && key != currentInlinePrefix + name
+            && (constantVariables.ContainsKey(currentInlinePrefix + name)
+                || variableTypes.ContainsKey(currentInlinePrefix + name)))
+        { declined = "inline-slot-under-other-key"; return null; }
+
+        if (floatConstantVariables.TryGetValue(key, out double f)) return new FloatConstant(f);
+        if (globals.TryGetValue(key, out var sym))
+            return sym.IsMemoryAddress ? new MemoryAddress(sym.Value, sym.Type) : new Constant(sym.Value);
+        if (mutableGlobals.TryGetValue(key, out var gt)) return new Variable(key, gt);
+        if (constantVariables.TryGetValue(key, out int c)) return new Constant(c, ResolveStrConstant(key));
+        if (inline && constantAddressVariables.TryGetValue(key, out int a))
+            return new MemoryAddress(a, variableTypes.TryGetValue(key, out var adt) ? adt : DataType.UINT8);
+        if (ResolveStrConstant(key) is { } text)
+        {
+            if (!stringLiteralIds.TryGetValue(text, out int id))
+            {
+                id = nextStringId++;
+                stringLiteralIds[text] = id;
+                stringIdToStr[id] = text;
+            }
+            return new Constant(id, text);
+        }
+        if (variableAliases.ContainsKey(key))
+        {
+            // A read forwarded through a value-tracking alias lands on the copy's source, the
+            // way the ladder walks the chain for a frame-qualified key.
+            string frameKey = inline ? currentInlinePrefix + name : currentFunction + "." + name;
+            if (key != frameKey) { declined = "value-tracking-alias"; return null; }
+            string resolved = key;
+            for (int depth = 0; key.Count(ch => ch == '.') >= 2 && depth < 20; depth++)
+            {
+                if (!variableAliases.TryGetValue(resolved, out string? next)) break;
+                if (Temporary.IsScratchName(next))
+                {
+                    if (constantVariables.TryGetValue(next, out int tv)) return new Constant(tv);
+                    if (constantAddressVariables.TryGetValue(next, out int ta))
+                        return new MemoryAddress(ta, variableTypes.TryGetValue(next, out var tdt) ? tdt : DataType.UINT16);
+                    break;
+                }
+                resolved = next;
+            }
+            if (resolved != key)
+            {
+                if (constantVariables.TryGetValue(resolved, out int lv)) return new Constant(lv);
+                if (constantAddressVariables.TryGetValue(resolved, out int la))
+                    return new MemoryAddress(la, variableTypes.TryGetValue(resolved, out var ldt) ? ldt : DataType.UINT16);
+                return new Variable(resolved, variableTypes.TryGetValue(resolved, out var rt) ? rt
+                    : mutableGlobals.TryGetValue(resolved, out var rg) ? rg : DataType.UINT8);
+            }
+        }
+        if (variableTypes.TryGetValue(key, out var vt)) return new Variable(key, vt);
+        declined = "key-unfiled";
+        return null;
     }
 
     private Val? ResolveBindingLadder(string name, PyMCU.Frontend.ASTNode? at, bool probe)
