@@ -44,4 +44,11 @@ public class StrReturnedByInlineTests
         Assert.Contains(5, Stored(ir, "main", "main.n"));
     }
 
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ADeclaredStrBoundToACallResult_KeepsItsText(bool cpython)
+    {
+        var ir = Gen(Helpers + "def main():\n    t: str = f_helper()\n    n: uint8 = len(t)\n", cpython);
+        Assert.Contains(5, Stored(ir, "main", "main.n"));
+    }
+
 }

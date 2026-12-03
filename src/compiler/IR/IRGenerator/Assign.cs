@@ -7740,6 +7740,14 @@ public partial class IRGenerator
             if (!(target is Constant tc && val is Constant vc && tc.Value == vc.Value))
                 Emit(new Copy(val, target));
 
+            // `t: str = f()`: the text the initializer holds (a call's result temp, another
+            // str name) is the declared binding's own, as `t: str = "hi"` files it above. The
+            // slot only has the interned id, which print(t) streams as a number.
+            if (stmt.VarType == "str" && strSlot == null && stmt.Init is not StringLiteral
+                && !multiStrVariables.ContainsKey(q2)
+                && CompileTimeTextOf(val) is { } declText)
+                strConstantVariables[q2] = declText;
+
             // Positive proof for NameIsScalarAtThisSite (Call.cs), same shape as the
             // unannotated and bare-type-annotated forms (VisitAssign) above: a typed
             // local declaration (`one: uint8 = buf[0]`) is a VarDecl, not an AnnAssign
