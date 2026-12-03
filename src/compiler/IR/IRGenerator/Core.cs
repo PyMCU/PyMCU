@@ -2927,11 +2927,19 @@ public partial class IRGenerator
                 nameResolution.Tally("decided.ResolveBinding");
                 if (NameResolution.Enabled)
                 {
-                    var ladder = ResolveBindingLadder(name, at, probe);
+                    // A ladder that refuses the name is a disagreement too: the pass answered it.
+                    Val? ladder; string? ladderThrew = null;
+                    try { ladder = ResolveBindingLadder(name, at, probe); }
+                    catch (Exception e) when (e is not OutOfMemoryException) { ladder = null; ladderThrew = e.GetType().Name; }
                     if (ladder is Variable lv) ObserveResolution("ResolveBinding", name, lv.Name);
-                    if (!held.Equals(ladder))
-                        Logger.Tool("resolve-observe",
-                            $"[rb-value] {currentSourceFile}:{currentStmtLine}: '{name}' key={key} ladder={ladder} held={held}");
+                    if (ladderThrew != null || !held.Equals(ladder))
+                    {
+                        string line = $"[rb-value] {currentSourceFile}:{currentStmtLine}: '{name}' key={key} ladder={ladderThrew ?? ladder?.ToString()} held={held}"
+                            + $" scope=fn:{currentFunction} mod:{currentModulePrefix} inline:{currentInlinePrefix}";
+                        Logger.Tool("resolve-observe", line);
+                        if (Environment.GetEnvironmentVariable("PYMCU_RESOLVE_OBSERVE_FILE") is { Length: > 0 } sink)
+                            File.AppendAllText(sink, line + "\n");
+                    }
                 }
                 return held;
             }
