@@ -4555,7 +4555,7 @@ public partial class IRGenerator
                             expr.Line > 0 ? expr.Line : lastLine, expr.Column);
                     return new Constant(modValues[modIdxConst]);
                 }
-                if (TryMaterialiseConstTableFromValues("module:" + ve.Name, ve.Name, modValues)
+                if (TryMaterialiseConstTableFromValues("module:" + ModuleConstListKey(ve.Name), ve.Name, modValues)
                         is { } modTable)
                     return EmitFlashArrayRead(modTable, CheckRuntimeIndex(modIdx, modValues.Count, SequenceIndexText(ve.Name), expr.Index), modValues.Count);
             }

@@ -504,7 +504,10 @@ public partial class IRGenerator
         setLiteralBindings.Remove(key);
         namedTupleElements.Remove(key);
         arrayLiteralElements.Remove(key);
-        moduleConstLists.Remove(key);
+        // A list an imported module binds is filed once, by the prescan, under that module's
+        // key; the module's own binding statement reaches here with the same key, and must not
+        // drop what the prescan filed for the functions that read it.
+        if (!importedConstListKeys.Contains(key)) moduleConstLists.Remove(key);
         literalSeqElemKinds.Remove(key);
         literalSequenceArrays.Remove(key);
         inferredLiteralLists.Remove(key);
@@ -780,7 +783,7 @@ public partial class IRGenerator
         this.modulePaths = modulePaths ?? new Dictionary<string, string>();
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
-        ScanModuleConstLists(mainAst, importedModules.Values);
+        ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
         // of its message only when one does, so a program without the form compiles to the

@@ -70,18 +70,37 @@ public partial class IRGenerator
     // about a program with no register in it. Collecting the values in the prescan answers it
     // whatever order the functions are lowered in.
     private readonly Dictionary<string, List<int>> moduleConstLists = new();
+    private readonly HashSet<string> importedConstListKeys = new();
+
+    // The list a bare name written in the frame being lowered names: the frame's module's own
+    // (filed under its prefix, as its scalars and arrays are), a name imported from another
+    // module, then the entry file's. Two modules binding `_t` are two lists.
+    private string? ModuleConstListKey(string name)
+    {
+        string own = OwnModulePrefix();
+        if (moduleConstLists.ContainsKey(own + name)) return own + name;
+        if (TryImportedAlias(name, out var imported) && imported != null)
+        {
+            string viaImport = imported.Replace('.', '_') + "_" + AliasOriginal(name);
+            if (moduleConstLists.ContainsKey(viaImport)) return viaImport;
+        }
+        return moduleConstLists.ContainsKey(name) ? name : null;
+    }
 
     private List<int>? ModuleConstListValues(string name)
-        => moduleConstLists.TryGetValue(name, out var values) ? values : null;
+        => ModuleConstListKey(name) is { } key ? moduleConstLists[key] : null;
 
-    private void ScanModuleConstLists(ProgramNode mainAst, IEnumerable<ProgramNode> importedModules)
+    private void ScanModuleConstLists(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> importedModules)
     {
         materialisedConstTables.Clear();
         ctArrayConstElements.Clear();
         moduleConstLists.Clear();
+        importedConstListKeys.Clear();
         _constTableCounter = 0;
 
-        foreach (var prog in importedModules.Prepend(mainAst))
+        foreach (var (prefix, prog) in importedModules
+                     .Select(kv => (kv.Key.Replace('.', '_') + "_", kv.Value))
+                     .Prepend(("", mainAst)))
         {
             foreach (var stmt in prog.GlobalStatements)
             {
@@ -93,7 +112,10 @@ public partial class IRGenerator
                     _ => null,
                 };
                 if (elements is { Count: > 0 } && ConstValuesOf(elements) is { } values)
-                    moduleConstLists[mv.Name] = values;
+                {
+                    moduleConstLists[prefix + mv.Name] = values;
+                    if (prefix.Length > 0) importedConstListKeys.Add(prefix + mv.Name);
+                }
             }
         }
     }
