@@ -11915,6 +11915,7 @@ public partial class IRGenerator
                 DataType slotDt = variableTypes.TryGetValue(srcName, out var declaredSlotDt) ? declaredSlotDt : dt;
                 Emit(new Copy(new Variable(srcName, slotDt), new Variable(dstName, dt)));
                 if (constantVariables.TryGetValue(srcName, out int cVal)) constantVariables[dstName] = cVal;
+                if (strConstantVariables.TryGetValue(srcName, out var slotText)) strConstantVariables[dstName] = slotText;
                 // RFC 0015: a buffer element's length crosses the unpack with the
                 // pointer -- `rom, diff = f()` where the callee's slot names a
                 // bytearray leaves rom answering len() through its own pair fact.

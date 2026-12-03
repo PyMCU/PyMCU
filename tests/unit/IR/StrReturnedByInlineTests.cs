@@ -61,4 +61,12 @@ public class StrReturnedByInlineTests
         Assert.Contains(5, Stored(ir, "main", "main.n"));
     }
 
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStrElementOfATupleResult_KeepsItsTextWhenUnpacked(bool cpython)
+    {
+        var ir = Gen("@inline\ndef f_helper() -> tuple[uint8, str]:\n    return (1, \"two\")\n"
+                     + "@inline\ndef other() -> uint8:\n    return 3\n"
+                     + "def main():\n    a, b = f_helper()\n    o = other()\n    n: uint8 = len(b)\n", cpython);
+        Assert.Contains(3, Stored(ir, "main", "main.n"));
+    }
 }

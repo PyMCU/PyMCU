@@ -4483,7 +4483,10 @@ public partial class IRGenerator
         if (inlineStack.Count > 0 && inlineStack.Last().TupleSlotVaries is { } variedSlots)
             foreach (int variedSlot in variedSlots)
                 if (variedSlot < inlineStack.Last().ResultVars.Count)
+                {
                     constantVariables.Remove(inlineStack.Last().ResultVars[variedSlot]);
+                    strConstantVariables.Remove(inlineStack.Last().ResultVars[variedSlot]);
+                }
 
         if (isForceInlined)
             Emit(new InlineExpansionMarker(callee, true));

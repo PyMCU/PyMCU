@@ -1967,7 +1967,11 @@ public partial class IRGenerator
                         else if (firstConst == null || slotConst == null || firstConst != slotConst)
                             (ctx.TupleSlotVaries ??= new()).Add(k);
                     }
-                    strConstantVariables.Remove(ctx.ResultVars[k]);
+                    // A str element's text rides with its slot, the way its constant id does:
+                    // the caller's unpacked name files it (Assign.cs), or it prints the id.
+                    if (CompileTimeTextOf(elemVal) is { } elemText)
+                        strConstantVariables[ctx.ResultVars[k]] = elemText;
+                    else strConstantVariables.Remove(ctx.ResultVars[k]);
                     constSequenceBindings.Remove(ctx.ResultVars[k]);
                     // The iret_ names are shared scratch across expansions too: a mask
                     // or class an earlier element bind left must not describe this slot.
