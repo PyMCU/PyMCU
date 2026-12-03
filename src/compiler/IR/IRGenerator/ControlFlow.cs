@@ -799,6 +799,17 @@ public partial class IRGenerator
         return false;
     }
 
+    /// <summary>
+    /// The truth of an operand that is None or a name bound to a compile-time string -- the two
+    /// facts the jump chain of a condition decides on before it tests anything, and the value
+    /// form of `and` / `or` has to decide on too.
+    /// </summary>
+    private bool TryStaticOperandTruth(Expression operand, out bool truthy)
+    {
+        truthy = false;
+        return IsNoneValued(operand) || TryConstStrTruthiness(operand, out truthy);
+    }
+
     private bool TryConstIntTruthiness(Expression operand, out bool truthy)
     {
         if (TryBufferTruthiness(operand, out truthy)) return true;
@@ -3912,11 +3923,9 @@ public partial class IRGenerator
     /// so a name bound in one @inline expansion is not the name bound in another.
     private string QualifyExceptionBinding(string name)
     {
-        string key = !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
-            : !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name
-            : name;
-        ObserveResolution("QualifyExceptionBinding", name, key);
-        return key;
+        return KeyDecidedByPass("QualifyExceptionBinding", name, () =>
+            !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
+            : null);
     }
 
     /// The binding an `except ... as` name is currently in scope under, if any. The lookup
@@ -4943,8 +4952,8 @@ public partial class IRGenerator
     // counting it would put the string and a store at every guard.
     private bool RuntimeExceptionTextIsRead(string exceptionType)
         => LibraryMode   // the generated adapter of a native module reads the word after every call
-           || (programBindsExceptionObject
-               && (boundHandlersCatchAll || boundHandlerTypes.Contains(exceptionType)));
+           || (facts.BindsExceptionObject
+               && (facts.BoundHandlersCatchAll || facts.BoundHandlerTypes.Contains(exceptionType)));
 
     // A run-time failure the compiler raises on its own -- a zero divisor, a missing dict key --
     // is a raise with no message statement, so the message word was never written and print(e)

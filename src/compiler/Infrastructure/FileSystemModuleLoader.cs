@@ -111,12 +111,11 @@ public class FileSystemModuleLoader : IModuleLoader
         {
             if (PythonAstReader.Enabled)
             {
-                modAst = PythonAstReader.ParseFile(path);
+                modAst = PythonAstReader.ParseFile(path, context.ParseCache);
             }
             else
             {
-                var lexer = new Lexer(src);
-                var parser = new Parser(lexer.Tokenize());
+                var parser = new Parser(context.ParseCache.Tokenize(src));
                 modAst = parser.ParseProgram();
             }
         }

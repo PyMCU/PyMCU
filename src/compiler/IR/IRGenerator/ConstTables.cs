@@ -40,36 +40,6 @@ public partial class IRGenerator
     // a run-time subscript can build a flash table without going back to the AST.
     private readonly Dictionary<string, List<int>> ctArrayConstElements = new();
 
-    // How many times each bare name is WRITTEN anywhere in the program: a subscript store, a
-    // slice store, a rebinding to something that is not a table literal, a loop variable, or
-    // being handed to a call that could store through it. Counted once over the whole program
-    // and deliberately unscoped, because a table that is written anywhere must not become flash
-    // anywhere. The assignment that creates the table is not one of these: it is a definition,
-    // and two classes may each define a field of the same name.
-    private readonly Dictionary<string, int> nameWriteCounts = new();
-
-    // Stores INTO a name's storage -- `t[i] = v`, `t[i] += v` -- counted apart from
-    // nameWriteCounts, which also counts handing the name to a call. A table passed read-only
-    // to a helper (`pulse.send(signal, n)` sending a sequence that lives nowhere but this
-    // scan) is "written" by the broad count and not by this one, and a run-time subscript's
-    // flash read needs the narrow answer: the sequence has no SRAM slot to keep fresh, so only
-    // a real element store could contradict the table (PyMCU#258).
-    private readonly Dictionary<string, int> nameStoreCounts = new();
-
-    // Names whose declaration is an annotated binding with a value -- `t: uint8[16] = [...]`.
-    // That one AnnAssign is counted in nameWriteCounts like every other write, but it is the
-    // binding that CREATES the constant elements, so a name in this set may show one more
-    // "write" than a table veto allows.
-    private readonly HashSet<string> annAssignValueNames = new();
-
-    // Names that appear as a `for` loop's target somewhere in the program. The target is
-    // counted in nameWriteCounts like every other write, but for a compile-time-unrolled
-    // loop that "write" IS the binding the const-sequence fold resolves through -- `for p in
-    // [(1, 2), (3, 4)]` binds `p` to each pair in turn, so `p[0]` in the body must read the
-    // binding, not be vetoed by it. A real store or a second counted use still pushes the
-    // name past its allowance and keeps the veto.
-    private readonly HashSet<string> forLoopVarNames = new();
-
     // Builtins that read an iterable argument without ever storing into it --
     // `enumerate`, `reversed`, `len` and friends. The broad call-arg count treats
     // every argument as a potential store target, which is right for a user
@@ -100,20 +70,67 @@ public partial class IRGenerator
     // about a program with no register in it. Collecting the values in the prescan answers it
     // whatever order the functions are lowered in.
     private readonly Dictionary<string, List<int>> moduleConstLists = new();
+    private readonly HashSet<string> importedConstListKeys = new();
+
+    // The list a bare name written in the frame being lowered names: the frame's module's own
+    // (filed under its prefix, as its scalars and arrays are), a name imported from another
+    // module, then the entry file's. Two modules binding `_t` are two lists.
+    private string? ModuleConstListKey(string name)
+    {
+        string own = OwnModulePrefix();
+        if (moduleConstLists.ContainsKey(own + name)) return own + name;
+        if (TryImportedAlias(name, out var imported) && imported != null)
+        {
+            string viaImport = imported.Replace('.', '_') + "_" + AliasOriginal(name);
+            if (moduleConstLists.ContainsKey(viaImport)) return viaImport;
+        }
+        return moduleConstLists.ContainsKey(name) ? name : null;
+    }
 
     private List<int>? ModuleConstListValues(string name)
-        => moduleConstLists.TryGetValue(name, out var values) ? values : null;
+        => ModuleConstListKey(name) is { } key ? moduleConstLists[key] : null;
 
-    private void ScanNameWrites(ProgramNode mainAst, IEnumerable<ProgramNode> importedModules)
+    private void ScanModuleConstLists(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> importedModules)
     {
-        nameWriteCounts.Clear();
-        nameStoreCounts.Clear();
-        annAssignValueNames.Clear();
-        forLoopVarNames.Clear();
         materialisedConstTables.Clear();
         ctArrayConstElements.Clear();
         moduleConstLists.Clear();
+        importedConstListKeys.Clear();
         _constTableCounter = 0;
+
+        foreach (var (prefix, prog) in importedModules
+                     .Select(kv => (kv.Key.Replace('.', '_') + "_", kv.Value))
+                     .Prepend(("", mainAst)))
+        {
+            foreach (var stmt in prog.GlobalStatements)
+            {
+                if (stmt is not AssignStmt { Target: VariableExpr mv } ga) continue;
+                var elements = ga.Value switch
+                {
+                    ListExpr le => le.Elements,
+                    TupleExpr tp => tp.Elements,
+                    _ => null,
+                };
+                if (elements is { Count: > 0 } && ConstValuesOf(elements) is { } values)
+                {
+                    moduleConstLists[prefix + mv.Name] = values;
+                    if (prefix.Length > 0) importedConstListKeys.Add(prefix + mv.Name);
+                }
+            }
+        }
+    }
+
+    /// Every write the program makes to a name, counted over every module, before any function
+    /// is lowered: (writes, stores into the name's storage, names an AnnAssign gives a value,
+    /// names a `for` loop binds). Reads the syntax only.
+    internal static (Dictionary<string, int> Writes, Dictionary<string, int> Stores,
+                     HashSet<string> AnnAssigned, HashSet<string> ForVars)
+        ScanNameWrites(ProgramNode mainAst, IEnumerable<ProgramNode> importedModules)
+    {
+        var nameWriteCounts = new Dictionary<string, int>();
+        var nameStoreCounts = new Dictionary<string, int>();
+        var annAssignValueNames = new HashSet<string>();
+        var forLoopVarNames = new HashSet<string>();
 
         // Every function the program defines, so the call-arg count below can tell a
         // builtin (`enumerate(xs)` reads; it cannot store) from a user function whose
@@ -147,22 +164,6 @@ public partial class IRGenerator
                 case MemberAccessExpr me: Note(me.Member); break;
                 case IndexExpr { Target: MemberAccessExpr im }: Note(im.Member); NoteStore(im.Member); break;
                 case TupleExpr te: foreach (var el in te.Elements) NoteTarget(el); break;
-            }
-        }
-
-        foreach (var prog in importedModules.Prepend(mainAst))
-        {
-            foreach (var stmt in prog.GlobalStatements)
-            {
-                if (stmt is not AssignStmt { Target: VariableExpr mv } ga) continue;
-                var elements = ga.Value switch
-                {
-                    ListExpr le => le.Elements,
-                    TupleExpr tp => tp.Elements,
-                    _ => null,
-                };
-                if (elements is { Count: > 0 } && ConstValuesOf(elements) is { } values)
-                    moduleConstLists[mv.Name] = values;
             }
         }
 
@@ -223,6 +224,7 @@ public partial class IRGenerator
                     break;
             }
         }
+        return (nameWriteCounts, nameStoreCounts, annAssignValueNames, forLoopVarNames);
     }
 
     /// <summary>
@@ -286,7 +288,7 @@ public partial class IRGenerator
         // storeOnly counts only stores INTO the name's storage: a name handed to a call reads
         // as written under the broad count, which would veto every `helper(table)` program
         // whose helper only subscripts (PyMCU#258).
-        var counts = storeOnly ? nameStoreCounts : nameWriteCounts;
+        var counts = storeOnly ? facts.NameStoreCounts : facts.NameWriteCounts;
         if (counts.GetValueOrDefault(writtenName) > bindings) return null;
 
         DataType elemDt = WidestElemType(values);
@@ -324,8 +326,8 @@ public partial class IRGenerator
         // An annotated declaration (`t: uint8[16] = [...]`) counts as one write -- it IS
         // the binding that created these values -- so the veto allows it on top of the
         // zero a plain `t = [...]` would show.
-        if (nameWriteCounts.GetValueOrDefault(bare)
-                > (annAssignValueNames.Contains(bare) ? 1 : 0)) return null;
+        if (facts.NameWriteCounts.GetValueOrDefault(bare)
+                > (facts.AnnAssignValueNames.Contains(bare) ? 1 : 0)) return null;
 
         DataType elemDt = arrayElemTypes.TryGetValue(key, out var dt) && dt != DataType.UNKNOWN
             ? dt : WidestElemType(values);

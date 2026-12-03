@@ -30,16 +30,14 @@ public class ParsingPhase : CompilerPhaseBase
         // makes the two comparable by building the corpus both ways.
         if (PythonAstReader.Enabled)
         {
-            context.RootAst = PythonAstReader.ParseSource(context.SourceCode, context.Options.FilePath);
+            context.RootAst = PythonAstReader.ParseSource(context.SourceCode, context.Options.FilePath,
+                context.ParseCache);
             DuplicateDefinitionCheck.Check(context.RootAst, context.Options.FilePath);
             MarkLibraryRoots(context);
             return;
         }
 
-        var lexer = new Lexer(context.SourceCode);
-        var tokens = lexer.Tokenize();
-
-        var parser = new Parser(tokens);
+        var parser = new Parser(context.ParseCache.Tokenize(context.SourceCode));
         context.RootAst = parser.ParseProgram();
         DuplicateDefinitionCheck.Check(context.RootAst, context.Options.FilePath);
         MarkLibraryRoots(context);

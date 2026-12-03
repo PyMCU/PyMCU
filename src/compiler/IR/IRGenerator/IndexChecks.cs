@@ -40,10 +40,10 @@ public partial class IRGenerator
     // are indexed in ISRs, so code reachable from an ISR is not checked -- the contract it already
     // had. The set is computed before lowering from the call names in the source, so it errs on the
     // side of leaving a function unchecked rather than refusing the build.
-    private HashSet<FunctionDef> isrReachableFunctions = new();
+    // The set itself is ProgramFacts.IsrReachableFunctions.
     private bool suppressIndexChecks;
 
-    private void ComputeIsrReachableFunctions(ProgramNode main, IEnumerable<ProgramNode> imported)
+    internal static HashSet<FunctionDef> ComputeIsrReachableFunctions(ProgramNode main, IEnumerable<ProgramNode> imported)
     {
         var byName = new Dictionary<string, List<FunctionDef>>();
         var all = new List<FunctionDef>();
@@ -119,7 +119,7 @@ public partial class IRGenerator
                     foreach (var t in targets)
                         if (reach.Add(t)) work.Push(t);
         }
-        isrReachableFunctions = reach;
+        return reach;
     }
 
     // A buffer whose length is only known at run time (a bytearray(n) in the arena) has no

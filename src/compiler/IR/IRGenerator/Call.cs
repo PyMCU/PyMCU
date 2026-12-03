@@ -1916,7 +1916,7 @@ public partial class IRGenerator
                     // Fall back to unqualified / module-level name
                     string altQ = currentModulePrefix + argVe.Name;
                     if (arraySizes.ContainsKey(altQ)) argQualified = altQ;
-                    else if (arraySizes.ContainsKey(argVe.Name)) argQualified = argVe.Name;
+                    else if (ArrayKey(argVe.Name) is { } argModuleArray) argQualified = argModuleArray;
                 }
                 if (arraySizes.ContainsKey(argQualified))
                 {
@@ -1975,7 +1975,7 @@ public partial class IRGenerator
             {
                 var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
                     ? DataType.UINT32 : DataType.UINT16);
-                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                Emit(new Binary(BinaryOp.Add, new ArrayBase(ArenaArrayKey),
                     new Variable(arenaArgQ, DataTypeExtensions.PointerWidth >= 4
                         ? DataType.UINT32 : DataType.UINT16), arenaPtr));
                 argEvaluated = arenaPtr;
@@ -1986,7 +1986,7 @@ public partial class IRGenerator
             {
                 var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
                     ? DataType.UINT32 : DataType.UINT16);
-                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                Emit(new Binary(BinaryOp.Add, new ArrayBase(ArenaArrayKey),
                     new Variable(arenaFieldQ, DataTypeExtensions.PointerWidth >= 4
                         ? DataType.UINT32 : DataType.UINT16), arenaPtr));
                 argEvaluated = arenaPtr;
@@ -2685,7 +2685,7 @@ public partial class IRGenerator
         // fold a rebind like `b = 0` to the stale value -- `pixels[i] =
         // wheel(...)` reached _parse_color carrying fill()'s constants. Clean
         // before the parameters bind.
-        CleanCtState(newPrefix[..^1]);
+        ForgetExpansionFrame(newPrefix[..^1]);
 
         Temporary? result = null;
         var tupleResultNames = new List<string>();
@@ -6102,7 +6102,7 @@ public partial class IRGenerator
 
         // Every expansion of this base method at this depth reuses the prefix: drop the
         // compile-time bindings the previous one left under it (see EmitDunderCall).
-        CleanCtState(newPrefix[..^1]);
+        ForgetExpansionFrame(newPrefix[..^1]);
 
         var selfAlias = selfAliasKey;
         if (variableAliases.TryGetValue(selfAlias, out var vAlias))
@@ -6519,7 +6519,7 @@ public partial class IRGenerator
         // deeper expansion prefixes the bare name and finds nothing at all.
         if (ResolveClassCarryingName(value) is { } carriedName)
         {
-            string pinnedInst = "__variadic" + (tempCounter++);
+            string pinnedInst = "__variadic" + NextTempSerial();
             DataType instType = value switch
             {
                 Variable v => v.Type,
@@ -6533,7 +6533,7 @@ public partial class IRGenerator
             return new VariableExpr(pinnedInst);
         }
 
-        string pinned = "__variadic" + (tempCounter++);
+        string pinned = "__variadic" + NextTempSerial();
         DataType type = value switch
         {
             Variable v => v.Type,
@@ -6851,7 +6851,7 @@ public partial class IRGenerator
     {
         if (arg is not CallExpr { Callee: VariableExpr { Name: "bytearray" or "bytes" } baName } baCall)
             return null;
-        string hiddenName = $"__inline_{baName.Name}_arg{tempCounter++}";
+        string hiddenName = $"__inline_{baName.Name}_arg{NextTempSerial()}";
         VisitVarDecl(new VarDecl(hiddenName, baName.Name, baCall) { Line = baCall.Line });
         string hiddenQualified = (!string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix
@@ -6875,7 +6875,7 @@ public partial class IRGenerator
     private Val? TryEvalLiteralBufferArg(Expression arg)
     {
         if (arg is not ListExpr lit) return null;
-        string hiddenName = $"__inline_bytes_arg{tempCounter++}";
+        string hiddenName = $"__inline_bytes_arg{NextTempSerial()}";
         if (lit.Elements.Count == 0)
         {
             // b"": no elements means no storage through the VarDecl path, but the
@@ -7154,8 +7154,8 @@ public partial class IRGenerator
         string arrKey = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + idxArr.Name
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + idxArr.Name : idxArr.Name);
-        if (!arraySizes.ContainsKey(arrKey) && arraySizes.ContainsKey(idxArr.Name))
-            arrKey = idxArr.Name;
+        if (!arraySizes.ContainsKey(arrKey) && ArrayKey(idxArr.Name) is { } callableArray)
+            arrKey = callableArray;
         if (arraySizes.TryGetValue(arrKey, out int arrSz)
             && arrayElemTypes.TryGetValue(arrKey, out DataType arrElemDt)
             && arrElemDt == DataType.FUNCREF)
@@ -7610,8 +7610,9 @@ public partial class IRGenerator
                     return new Constant(LogicalArrayLen(lenStored, arraySizes[lenStored]));
             }
 
-            if (!lenFrameBinds && arraySizes.TryGetValue(vLen.Name, out int s3))
-                return new Constant(LogicalArrayLen(vLen.Name, s3));
+            if (!lenFrameBinds && ArrayKey(vLen.Name) is { } lenModuleKey
+                && arraySizes.TryGetValue(lenModuleKey, out int s3))
+                return new Constant(LogicalArrayLen(lenModuleKey, s3));
 
             string lenStrKey = !string.IsNullOrEmpty(currentInlinePrefix)
                 ? currentInlinePrefix + vLen.Name
@@ -8301,7 +8302,7 @@ public partial class IRGenerator
                 string key = !string.IsNullOrEmpty(currentInlinePrefix)
                     ? currentInlinePrefix + ve.Name
                     : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + ve.Name : ve.Name);
-                if (!arraySizes.ContainsKey(key) && arraySizes.ContainsKey(ve.Name)) key = ve.Name;
+                if (!arraySizes.ContainsKey(key) && ArrayKey(ve.Name) is { } seqModuleKey) key = seqModuleKey;
                 if (!arraySizes.TryGetValue(key, out int n) || n <= 0) return null;
 
                 var elems = new List<Expression>(n);
@@ -8616,7 +8617,8 @@ public partial class IRGenerator
                 if (arrSize < 0 && !string.IsNullOrEmpty(currentFunction)
                     && arraySizes.TryGetValue(currentFunction + "." + sumVar.Name, out int s1))
                     arrSize = s1;
-                if (arrSize < 0 && arraySizes.TryGetValue(sumVar.Name, out int s2))
+                if (arrSize < 0 && ArrayKey(sumVar.Name) is { } sumModuleKey
+                    && arraySizes.TryGetValue(sumModuleKey, out int s2))
                     arrSize = s2;
 
                 if (arrSize <= 0) throw UserError("sum() requires a list literal or fixed-size array", ArgAt(expr, 0));
@@ -9014,7 +9016,7 @@ public partial class IRGenerator
         Val v = RequireIntBaseArg(VisitExpression(expr.Args[0]), "hex", expr.Args[0]);
         if (v is Constant c) return InternedStringConstant(ConstBaseSpelling(c, "0x", 16));
         return new Variable(
-            EmitIntBaseRuntimeStr("__hex" + tempCounter++, v, expr.Args[0], 16, "0x", expr),
+            EmitIntBaseRuntimeStr("__hex" + NextTempSerial(), v, expr.Args[0], 16, "0x", expr),
             DataType.UINT8);
     }
 
@@ -9025,7 +9027,7 @@ public partial class IRGenerator
         Val v = RequireIntBaseArg(VisitExpression(expr.Args[0]), "bin", expr.Args[0]);
         if (v is Constant c) return InternedStringConstant(ConstBaseSpelling(c, "0b", 2));
         return new Variable(
-            EmitIntBaseRuntimeStr("__bin" + tempCounter++, v, expr.Args[0], 2, "0b", expr),
+            EmitIntBaseRuntimeStr("__bin" + NextTempSerial(), v, expr.Args[0], 2, "0b", expr),
             DataType.UINT8);
     }
 
@@ -9037,7 +9039,7 @@ public partial class IRGenerator
         Val v = RequireIntBaseArg(VisitExpression(expr.Args[0]), "oct", expr.Args[0]);
         if (v is Constant c) return InternedStringConstant(ConstBaseSpelling(c, "0o", 8));
         return new Variable(
-            EmitIntBaseRuntimeStr("__oct" + tempCounter++, v, expr.Args[0], 8, "0o", expr),
+            EmitIntBaseRuntimeStr("__oct" + NextTempSerial(), v, expr.Args[0], 8, "0o", expr),
             DataType.UINT8);
     }
 
@@ -9066,7 +9068,7 @@ public partial class IRGenerator
         if (expr.Args[0] is VariableExpr sve
             && ResolveArrayVar(sve.Name) is { } sSeq
             && literalSequenceArrays.Contains(sSeq.Name))
-            return new Variable(EmitSeqReprRuntimeStr("__str" + tempCounter++, sSeq.Name,
+            return new Variable(EmitSeqReprRuntimeStr("__str" + NextTempSerial(), sSeq.Name,
                 tupleBoundNames.Contains(sSeq.Name) || IsTupleBound(sve.Name), expr), DataType.UINT8);
         Val v = VisitExpression(expr.Args[0]);
         // `str(s)` where s is already a runtime string: str() is idempotent -- the
@@ -9075,7 +9077,7 @@ public partial class IRGenerator
         // `str(f())` where f's return handed back a literal sequence's fixed slots:
         // the repr of those slots, as a buffer.
         if (v is Variable svv && literalSequenceArrays.Contains(svv.Name))
-            return new Variable(EmitSeqReprRuntimeStr("__str" + tempCounter++, svv.Name,
+            return new Variable(EmitSeqReprRuntimeStr("__str" + NextTempSerial(), svv.Name,
                 tupleBoundNames.Contains(svv.Name) || IsTupleBound(svv.Name), expr), DataType.UINT8);
         // `str(x)` on a float: MicroPython's 7-significant-digit repr print()
         // streams, built into a runtime-string buffer by strfmt -- the same
@@ -9083,7 +9085,7 @@ public partial class IRGenerator
         if (v is FloatConstant
             || (v is Variable sfv && sfv.Type == DataType.FLOAT)
             || (v is Temporary sft && sft.Type == DataType.FLOAT))
-            return new Variable(EmitFloatReprRuntimeStr("__str" + tempCounter++, v, expr),
+            return new Variable(EmitFloatReprRuntimeStr("__str" + NextTempSerial(), v, expr),
                 DataType.UINT8);
         if (!(v is Constant c)) throw UserError("str() argument must be a compile-time constant integer", ArgAt(expr, 0));
         string decstr = c.Text ?? c.Value.ToString();
@@ -9231,7 +9233,7 @@ public partial class IRGenerator
             string q = ResolveNameKey(ve.Name);
             if (TryResolveArrayStorageKey(q, out var sk)) storage = sk;
             else if (arraySizes.ContainsKey(q)) storage = q;
-            else if (arraySizes.ContainsKey(ve.Name)) storage = ve.Name;
+            else if (ArrayKey(ve.Name) is { } viewModuleKey) storage = viewModuleKey;
         }
         else if (inner is MemberAccessExpr mem && ResolveMemberArrayName(mem) is { } flat)
             storage = flat;
@@ -9269,7 +9271,7 @@ public partial class IRGenerator
         if (count == 0)
             throw UserError("a memoryview slice must cover at least one byte", sl);
 
-        string viewName = "__view_" + tempCounter++;
+        string viewName = "__view_" + NextTempSerial();
         DataType elemDt = arrayElemTypes.TryGetValue(real, out var edt)
             ? edt : DataType.UINT8;
         arraySizes[viewName] = count;
@@ -9488,9 +9490,8 @@ public partial class IRGenerator
                     + (lq < rtLo || lq > rtHi ? $"quotient {lq}" : $"remainder {lr}")
                     + " does not fit in any PyMCU integer type", ArgAt(expr, 1));
             string bBase = string.IsNullOrEmpty(currentFunction) ? "main" : currentFunction;
-            string qn = bBase + ".divmod_q" + tempCounter;
-            string rn = bBase + ".divmod_r" + (tempCounter + 1);
-            tempCounter += 2;
+            string qn = bBase + ".divmod_q" + NextTempSerial();
+            string rn = bBase + ".divmod_r" + NextTempSerial();
             // The operands' width, as the run-time division below stores it, made signed
             // when a result is negative: sizing each slot to its own value left the
             // remainder of divmod(-17, 5) a uint8 that a later divmod(17, -5) reused.
@@ -9528,9 +9529,8 @@ public partial class IRGenerator
 
         {
             string bBase = string.IsNullOrEmpty(currentFunction) ? "main" : currentFunction;
-            string qn = bBase + ".divmod_q" + tempCounter;
-            string rn = bBase + ".divmod_r" + (tempCounter + 1);
-            tempCounter += 2;
+            string qn = bBase + ".divmod_q" + NextTempSerial();
+            string rn = bBase + ".divmod_r" + NextTempSerial();
             var qvar = new Variable(qn, rt);
             var rvar = new Variable(rn, rt);
             // Registered so the unpack targets take the division's width and sign: without
@@ -12449,7 +12449,7 @@ public partial class IRGenerator
     private void EmitRuntimeStrStream(string bufName, string lenVar)
     {
         string wfn = ResolveByteWriteFn();
-        string idx = $"__fsp_{tempCounter++}";
+        string idx = $"__fsp_{NextTempSerial()}";
         VisitStatement(new VarDecl(idx, "uint16", new IntegerLiteral(0)));
         var body = new Block();
         body.Statements.Add(new ExprStmt(new CallExpr(new VariableExpr(wfn),
@@ -12575,7 +12575,7 @@ public partial class IRGenerator
 
         if (seq is GeneratorExpr or ListCompExpr)
         {
-            var (buf, _) = EmitJoinRuntimeStr($"__join{tempCounter++}", sep, seq, expr);
+            var (buf, _) = EmitJoinRuntimeStr($"__join{NextTempSerial()}", sep, seq, expr);
             return new Variable(buf, DataType.UINT8);
         }
 
@@ -13973,7 +13973,7 @@ public partial class IRGenerator
         // `val: ColorUnion` is `val: Union[...]` under the alias the discarded `from typing
         // import` try recorded -- resolve before the shape test the same way
         // CheckAnnotationNames does.
-        for (int hops = 0; typeAliases.TryGetValue(ptype, out var aliasedP) && hops < 8; hops++)
+        for (int hops = 0; facts.TypeAliases.TryGetValue(ptype, out var aliasedP) && hops < 8; hops++)
             ptype = aliasedP;
         if (!ptype.StartsWith("Union[") || !ptype.EndsWith("]") || rawArg == null) return;
 
@@ -13989,7 +13989,7 @@ public partial class IRGenerator
         for (int hops = 0; work.Count > 0 && hops < 64; hops++)
         {
             string m = work.Dequeue();
-            if (typeAliases.TryGetValue(m, out var aliasedM)
+            if (facts.TypeAliases.TryGetValue(m, out var aliasedM)
                 && aliasedM.StartsWith("Union[") && aliasedM.EndsWith("]"))
             {
                 foreach (var inner in PyMCU.Common.AnnotationText.SplitTopLevel(aliasedM[6..^1]))
@@ -13997,7 +13997,7 @@ public partial class IRGenerator
             }
             else
             {
-                expanded.Add(typeAliases.TryGetValue(m, out var leaf) ? leaf : m);
+                expanded.Add(facts.TypeAliases.TryGetValue(m, out var leaf) ? leaf : m);
             }
         }
         members = expanded.Count > 0 ? expanded : members;
@@ -14639,7 +14639,7 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentFunction)
             && arraySizes.ContainsKey(currentFunction + "." + ve.Name))
             return currentFunction + "." + ve.Name;
-        if (arraySizes.ContainsKey(ve.Name)) return ve.Name;
+        if (ArrayKey(ve.Name) is { } bufferModuleKey) return bufferModuleKey;
 
         string key = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name
@@ -14818,7 +14818,7 @@ public partial class IRGenerator
         Emit(new JumpIfNotZero(ok, okLabel));
         EmitRuntimeRaise("MemoryError", "list append out of memory");
         Emit(new Label(okLabel));
-        string ptrName = "__record" + (tempCounter++);
+        string ptrName = "__record" + NextTempSerial();
         variableTypes[ptrName] = GcPtrWidth();
         RegisterPointerBuffer(ptrName, stride);
         Emit(new Copy(recChk, new Variable(ptrName, ptrWidth)));

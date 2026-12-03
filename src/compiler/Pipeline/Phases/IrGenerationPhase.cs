@@ -35,7 +35,7 @@ public class IrGenerationPhase : CompilerPhaseBase
     {
         DataTypeExtensions.SetPointerWidth(context.DeviceConfig.PointerWidth);
 
-        var irGen = new IRGenerator();
+        var irGen = context.IrGenerator!;
         // The entry file has no path inside IR generation -- that is how it is told apart from
         // an imported module -- so a diagnostic that cites one of its lines in its own sentence
         // has nothing to name the file with. Hand it the name this compilation was invoked on
@@ -64,8 +64,9 @@ public class IrGenerationPhase : CompilerPhaseBase
 
         // An unannotated slot was narrower than a value stored into it: the driver compiles
         // again with the slot widened, so this IR goes no further.
-        if (context.WidthSeeds.Grew && context.RerunAllowed)
+        if (context.WidthSeeds.Grew)
         {
+            if (!context.RerunAllowed) throw DidNotSettle(context.WidthSeeds);
             context.RerunWithWiderSlots = true;
             return;
         }
@@ -111,6 +112,18 @@ public class IrGenerationPhase : CompilerPhaseBase
         Verifier.Check(optimized, "canfail");
 
         context.IntermediateRepresentation = optimized;
+    }
+
+    /// The seeds grew more often than a widen-only lattice allows, so no run will settle them
+    /// and the IR in hand was lowered with a width the compiler found too narrow. Keeping it
+    /// would be silent truncation, so the program is refused at the store that asked last.
+    private static CompilerError DidNotSettle(WidthSeeds seeds)
+    {
+        var (key, file, line) = seeds.LastGrown!.Value;
+        return new CompilerError("CompileError",
+            $"could not settle the width of '{key}': compiling again with it wider kept finding "
+            + "another slot too narrow. Annotate the slot with the width it holds.", line)
+        { File = file.Length > 0 ? file : null, LocationIsFinal = true };
     }
 
     /// <summary>

@@ -68,8 +68,8 @@ public class BuiltinArithmeticTests
             "print(q)\n" +
             "print(r)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
-        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.r" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
+        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "r" });
         Assert.True(((Variable)q.Dst).Type.IsSigned());
         Assert.Equal(-4, (q.Src as Constant)?.Value ?? ConstOf(ir, q.Src));
         Assert.Equal(3, (r.Src as Constant)?.Value ?? ConstOf(ir, r.Src));
@@ -107,7 +107,7 @@ public class BuiltinArithmeticTests
         // The divisor `GPIOR0.value + 7` is signed int16, so b = -1 is in range
         // and the quotient a / -1 can be 32768 -- past int16's top. The pair
         // takes the signed rank that holds it: int32.
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
         Assert.Equal(DataType.INT32, ((Variable)q.Dst).Type);
     }
 
@@ -127,8 +127,8 @@ public class BuiltinArithmeticTests
             "print(q)\n" +
             "print(r)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
-        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.r" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
+        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "r" });
         Assert.Equal(DataType.INT16, ((Variable)q.Dst).Type);
         Assert.Equal(DataType.INT16, ((Variable)r.Dst).Type);
     }
@@ -144,7 +144,7 @@ public class BuiltinArithmeticTests
             "q, r = divmod(a, b)\n" +
             "print(q)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
         Assert.Equal(DataType.INT16, ((Variable)q.Dst).Type);
     }
 
@@ -174,7 +174,7 @@ public class BuiltinArithmeticTests
             "q, r = divmod(a, int8(GPIOR0.value) + 128)\n" +
             "print(q)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
         Assert.Equal(DataType.INT32, ((Variable)q.Dst).Type);
     }
 
@@ -203,7 +203,7 @@ public class BuiltinArithmeticTests
             "q, r = divmod(-2147483648, -2)\n" +
             "print(q)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
         // The folded pair stores by value: 1073741824 is positive and past int16, so the
         // slot takes uint32 -- the same convention every positive literal follows.
         Assert.Equal(DataType.UINT32, ((Variable)q.Dst).Type);
@@ -219,8 +219,8 @@ public class BuiltinArithmeticTests
             "print(q)\n" +
             "print(r)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
-        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.r" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
+        var r = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "r" });
         Assert.Equal(DataType.UINT32, ((Variable)q.Dst).Type);
         Assert.Equal(2147483647L, (q.Src as Constant)?.AsLong ?? ConstOf(ir, q.Src));
         Assert.Equal(1L, (r.Src as Constant)?.AsLong ?? ConstOf(ir, r.Src));
@@ -235,7 +235,7 @@ public class BuiltinArithmeticTests
             "q, r = divmod(0xFFFFFFFF, 1)\n" +
             "print(q)\n");
 
-        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "main.q" });
+        var q = Main(ir).OfType<Copy>().Single(c => c.Dst is Variable { Name: "q" });
         var c = (q.Src as Constant)
             ?? (Constant)Main(ir).OfType<Copy>().Single(x => x.Dst == q.Src).Src;
         Assert.True(c.Unsigned);

@@ -23,7 +23,36 @@ namespace PyMCU.IR.IRGenerator;
 public partial class IRGenerator
 {
     private List<Instruction> currentInstructions = new();
-    private int tempCounter = 0;
+    // Serials of the compiler-minted names, one counter per emitted function (the scope is
+    // currentFunction): a statement added to one function renumbers nothing in another. A
+    // serial is "{n}_{scope}", so a name stays unique program-wide -- the backend keys storage
+    // by name -- and the digits follow the family prefix, which is all the `tmp_` and `L_`
+    // tests read. The scope is the function's own (assembler-safe) name; code emitted outside
+    // any function files under SerialTopScope. temps and the storage names (__str, __unpack,
+    // x__rebind, ...) share one counter, labels (and the __cat_/__lit_ helpers) another.
+    private const string SerialTopScope = "__top";
+    private readonly Dictionary<string, int> tempSerials = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> labelSerials = new(StringComparer.Ordinal);
+
+    private string NextTempSerial() => NextSerial(tempSerials);
+    private string NextLabelSerial() => NextSerial(labelSerials);
+
+    private string NextSerial(Dictionary<string, int> counters)
+    {
+        string scope = SerialScope();
+        counters.TryGetValue(scope, out int n);
+        counters[scope] = n + 1;
+        return $"{n}_{scope}";
+    }
+
+    private string SerialScope()
+    {
+        if (string.IsNullOrEmpty(currentFunction)) return SerialTopScope;
+        // Every emitted function name is already [A-Za-z0-9_.]; a dot is the one character
+        // a label may not carry in every assembler, so it is spelled like the compiler spells
+        // module separators elsewhere.
+        return currentFunction.Replace('.', '_');
+    }
     // Sequence component of the tuple-result slot prefix (Call.cs EmitInlineFunctionCall):
     // one ordinal per expansion so `f()[k]`/`(*f())` slots of two expansions at the same
     // depth never name one slot. Not tempCounter: bumping that would renumber every
@@ -35,7 +64,6 @@ public partial class IRGenerator
     // "d{depth}_t{k}" slot key the backend allocator folds on. Serialized on
     // ProgramIR.CanonicalTemps.
     private readonly Dictionary<string, string> canonicalTemps = new();
-    private int labelCounter = 0;
     private Dictionary<string, SymbolInfo> globals = new();
     private Dictionary<string, DataType> mutableGlobals = new();
     private Dictionary<string, DataType> variableTypes = new();
@@ -147,12 +175,18 @@ public partial class IRGenerator
     // annotation as the reader wrote it so the refusal can quote it.
     private readonly Dictionary<string, string> typingOnlyValues = new();
 
-    // Type aliases recorded where an optional-import try folded away the assignment that
-    // bound them (`ColorUnion = Union[int, Tuple[int, int, int]]` next to a failed
-    // `from typing import Union`). The value is the rendered annotation text.
-    private readonly Dictionary<string, string> typeAliases = new();
     private string currentFunction = "";
     private HashSet<string> currentFunctionGlobals = new();
+    // The entry file's explicit `def main()` is two things at once: the module's top level,
+    // whose statements are spliced into its body, and a function whose own body is a Python
+    // scope. mainBody and spliced tell which statements are which; userMainLocals are the
+    // module globals' names the body the user wrote binds without `global`, which are LOCALS
+    // of main for the whole body. userMainStmt is true while one of the user's own top-level
+    // statements of main is being lowered.
+    private Block? mainBody;
+    private readonly HashSet<Statement> splicedMainStmts = new(ReferenceEqualityComparer.Instance);
+    private HashSet<string> userMainLocals = new();
+    private bool userMainStmt;
     // docs/rfcs/0004-arena-allocator.md: nonzero while lowering the body of a WhileStmt or
     // ForStmt, compile-time-unrolled or not (ControlFlow.cs VisitWhile / Iteration.cs
     // VisitFor increment/decrement it around the body). The once rule an arena allocation
@@ -320,21 +354,6 @@ public partial class IRGenerator
     // AST: the synthesized assignment is injected into that module's own init, so `Cls_attr`
     // resolves under that module's prefix exactly as every other name in it does.
     private Dictionary<ProgramNode, List<Statement>> classAttrInits = new();
-
-    // `Cls.ATTR` used as an assignment target ANYWHERE in the program, as "Cls.ATTR".
-    // An ALL-CAPS class attribute folds at its reads and has no storage, so the write had
-    // nowhere to land and was dropped without a word: `Dev.LIMIT = 9` then reading it gave 7
-    // (#272). Module level already knows this rule -- its own isAllUpper is gated on
-    // `reassigned` -- and a name this program writes is not a constant whatever it is called.
-    //
-    // Collected program-wide BEFORE the first ScanGlobals, because the entry file is scanned
-    // last: `from cfg import Dev` in main.py writing `Dev.LIMIT` has not been read yet when
-    // cfg's own class body is scanned.
-    //
-    // Keyed by the written spelling and NOT by module, because the write and the class
-    // routinely live in different files -- which is also why two same-named classes in two
-    // modules share an entry. That over-reach only ever costs a fold.
-    private HashSet<string> writtenClassAttributes = new();
 
     // Classes declared `class C(Enum)` / `class C(IntEnum)`. An enum's members fold to their
     // values and the class itself is deliberately never registered as a class -- which left
@@ -508,6 +527,12 @@ public partial class IRGenerator
     private Dictionary<string, DataType> literalOnlyLocalWidths = new();
 
     private HashSet<string> boundNames = new();
+    private HashSet<string> automaticLocalNames = new();
+    // Per module prefix: the names its top level binds as module globals (ProgramFacts).
+    private readonly Dictionary<string, IReadOnlySet<string>> moduleGlobalNamesByPrefix = new();
+    // `global x` as the frame that wrote it (function, expansion prefix, name). currentFunctionGlobals
+    // is shared with an expansion's caller, so it cannot say whose declaration it is.
+    private HashSet<string> globalsDeclaredInFrame = new();
     // Loop variables whose type was INFERRED by a range loop rather than declared by the
     // program. A later `for i in range(...)` over the same name sizes its counter from its own
     // bounds instead of treating the earlier inference as an annotation it has to fit.
@@ -820,16 +845,8 @@ public partial class IRGenerator
     // an object without allocating one. The object is two static facts: the type code the
     // dispatcher already holds, and the flash address of a string-literal message.
 
-    /// Whether ANY handler in the program binds a name. Kept as one input to
-    /// <see cref="programRecordsRaiseMessages"/> -- the store itself is gated on that.
-    private bool programBindsExceptionObject;
-
-    // The exception types a handler that binds `as e` can catch, and whether one of them catches
-    // everything (a bare `except`, `Exception`, `BaseException`). A runtime-raised exception
-    // records the text CPython gives it only when something can read it: this set, or the
-    // unhandled-exception report.
-    private bool boundHandlersCatchAll;
-    private HashSet<string> boundHandlerTypes = new();
+    // What the scans settled before lowering began (see ProgramFacts). Read-only here.
+    private ProgramFacts facts = new();
 
     /// Whether raises record their message for a later read: a handler that binds
     /// `except X as e` (#369), or an unhandled-exception report that can carry it to

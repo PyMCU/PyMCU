@@ -58,8 +58,9 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction)
                     ? currentFunction + "." + bindTgt.Name
                     : bindTgt.Name);
-            ObserveResolution("AssignTarget", bindTgt.Name, bindKey);
-            boundNames.Add(bindKey);
+            string bindBookKey = KeyDecidedByPass("AssignTarget", bindTgt.Name,
+                () => BookkeepingKey(bindTgt.Name, bindKey));
+            MarkBound(bindKey, bindBookKey);
             // `r = <not a row>` ends a row alias bound earlier in the block --
             // the scan stopped at this statement, and what binds now is an
             // ordinary value.
@@ -241,7 +242,7 @@ public partial class IRGenerator
 
                     ForgetBindingFacts(fnTgt.Name);
                     loopFunctionAliases[tgtKey] = resolvedFn;
-                    boundNames.Add(tgtKey);
+                    MarkBound(tgtKey);
                     return;
                 }
             }
@@ -1184,14 +1185,9 @@ public partial class IRGenerator
                 string compGlobalName = currentModulePrefix + listTarget.Name;
                 string compKey;
                 if (string.IsNullOrEmpty(currentInlinePrefix)
+                    && AtModuleLevelScope
                     && mutableGlobals.ContainsKey(compGlobalName))
                 {
-                    if (currentFunction != "main")
-                        throw new NameError(
-                            $"'{listTarget.Name}' is a module-level global; to assign it inside " +
-                            $"'{currentFunction}' add a 'global {listTarget.Name}' declaration, " +
-                            "or rename the variable if a local was intended",
-                            stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
                     compKey = compGlobalName;
                     // The global's storage width lives in mutableGlobals:
                     // without this the slot is allocated one byte and the next
@@ -2489,7 +2485,9 @@ public partial class IRGenerator
             {
                 if (!string.IsNullOrEmpty(currentInlinePrefix))
                 {
-                    target = ResolveBinding(varExpr.Name, varExpr);
+                    storeTargetProbe = true;
+                    try { target = ResolveBinding(varExpr.Name, varExpr); }
+                    finally { storeTargetProbe = false; }
                     // A store binds THIS expansion's local, but ResolveBinding is a READ
                     // path: for a name the expansion has not written yet its
                     // closure-capture walk can answer with an enclosing scope's
@@ -2523,19 +2521,12 @@ public partial class IRGenerator
                     // e.g. _millis_count defined at module scope should be accessed
                     // as a global even when assigned inside a non-inline function.
                     string moduleGlobalName = currentModulePrefix + varExpr.Name;
-                    if (mutableGlobals.ContainsKey(moduleGlobalName))
+                    if (mutableGlobals.ContainsKey(moduleGlobalName) && !IsUserMainLocal(varExpr.Name)
+                        && AtModuleLevelScope)
                     {
-                        // Assigning to a module-level global inside a regular function
-                        // without a `global` declaration is the silent-divergence trap:
-                        // Python would create a local; PyMCU would write the global. Make
-                        // the user choose. `main` is exempt — it is the module's top-level
-                        // scope, where bare assignment to a global is the expected init.
-                        if (currentFunction != "main")
-                            throw new NameError(
-                                $"'{varExpr.Name}' is a module-level global; to assign it inside " +
-                                $"'{currentFunction}' add a 'global {varExpr.Name}' declaration, " +
-                                "or rename the variable if a local was intended",
-                                stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
+                        // The module's top level (`main`, a module's init): a bare store to a
+                        // global is its init. Any other function binds its own local (the else
+                        // arm), unless it declared the name `global`.
 
                         // First top-level store into an unannotated global that ScanGlobals
                         // could not type: adopt the RHS's real width. As uint8, a uint16
@@ -4890,7 +4881,8 @@ public partial class IRGenerator
         // `data[i] = v` must not write the global's storage through the local's name either.
         if (LocalScopeBinds(name)) return null;
 
-        if (arraySizes.TryGetValue(name, out int bareSz)) return (name, LogicalArrayLen(name, bareSz));
+        if (ArrayKey(name) is { } moduleKey && arraySizes.TryGetValue(moduleKey, out int bareSz))
+            return (moduleKey, LogicalArrayLen(moduleKey, bareSz));
 
         // A module-level tuple/array (`fill = 17, 34, 51`) is filed as `main.fill`.
         // Slice assign from another function (`buf[i:i+3] = bytes(fill)` in blit)
@@ -5554,7 +5546,9 @@ public partial class IRGenerator
                 if (lastDot >= 0)
                 {
                     string bare = qualified[(lastDot + 1)..];
-                    if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                    if (ArrayKeyIn(qualified[..lastDot], bare) is { } bareArray)
+                        qualified = bareArray;
+                    else if (bytearrayParams.Contains(bare))
                         qualified = bare;
                 }
             }
@@ -6436,7 +6430,7 @@ public partial class IRGenerator
                 && TryGetRuntimeStr(arg!, out var rsrc))
             {
                 Text("'");
-                string ci = "__cpx" + tempCounter++;
+                string ci = "__cpx" + NextTempSerial();
                 VisitStatement(new VarDecl(ci, "uint16", new IntegerLiteral(0)));
                 var copyBody = new Block();
                 copyBody.Statements.Add(new AssignStmt(
@@ -7181,7 +7175,13 @@ public partial class IRGenerator
         // annotation) reaches this too and records a key
         // (`currentFunction/prefix + "self." + field`) that no real flattened
         // field name ever matches, so it is inert, never a false automatic.
-        boundNames.Add(QualifyBoundName(stmt.Name));
+        {
+            // Bookkeeping only: the storage key is asked for where the value is stored.
+            string declFrameKey = QualifyBoundNameCore(stmt.Name);
+            string declBookKey = KeyDecidedByPass("QualifyBoundName", stmt.Name,
+                () => BookkeepingKey(stmt.Name, declFrameKey));
+            MarkBound(declFrameKey, declBookKey);
+        }
 
         if (stmt.Init != null && !stmt.VarType.Contains("ptr")
             && !stmt.VarType.Contains("PIORegister"))
@@ -7436,7 +7436,7 @@ public partial class IRGenerator
                 && (currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
             if (replayingModuleLevel && !arraySizes.ContainsKey(qualified)
-                && (arraySizes.ContainsKey(stmt.Name)
+                && (ArrayKey(stmt.Name) != null
                     || (count <= 0 && mutableGlobals.ContainsKey(currentModulePrefix + stmt.Name))))
             {
                 // Slice assign (and anything else that starts from TerminalAliasOf)
@@ -7450,7 +7450,7 @@ public partial class IRGenerator
                 // value into two storages, one written and one read.
                 // The scan filed a fixed array under the bare name; only the runtime-sized
                 // binding (a mutable global the scan put no array under) is prefixed.
-                string gname = arraySizes.ContainsKey(stmt.Name) ? stmt.Name : currentModulePrefix + stmt.Name;
+                string gname = ArrayKey(stmt.Name) ?? currentModulePrefix + stmt.Name;
                 variableAliases[qualified] = gname;
                 qualified = gname;
             }
@@ -7477,7 +7477,7 @@ public partial class IRGenerator
                 && rebindMembers.FindIndex(m => m is "bytearray" or "bytes") is int bufIdx
                 && bufIdx >= 0)
             {
-                string storage = stmt.Name + "__rebind" + (tempCounter++);
+                string storage = stmt.Name + "__rebind" + NextTempSerial();
                 VisitVarDecl(new VarDecl(storage, stmt.VarType, stmt.Init) { Line = stmt.Line });
                 string storageQ = !string.IsNullOrEmpty(currentInlinePrefix)
                     ? currentInlinePrefix + storage
@@ -8345,7 +8345,7 @@ public partial class IRGenerator
         // `ColorUnion = Union[int, Tuple[int, int, int]]` -- resolves to the annotation it
         // spelled, and the checks below then run on that text: `def fill(self, color:
         // ColorUnion)` answers the same way `color: Union[...]` written out would.
-        for (int hops = 0; typeAliases.TryGetValue(annotation, out var aliased); hops++)
+        for (int hops = 0; facts.TypeAliases.TryGetValue(annotation, out var aliased); hops++)
         {
             if (hops == 8) break;   // `A = B; B = A` -- stop looping and judge `annotation`.
             annotation = aliased;
@@ -8981,8 +8981,9 @@ public partial class IRGenerator
                             ? stmt.Target
                             : currentFunction + "." + stmt.Target;
                         // Synthesized main: fall back to the module-level name registered by ScanGlobals.
-                        if (!flashArrays.Contains(qualified) && flashArrays.Contains(stmt.Target))
-                            qualified = stmt.Target;
+                        if (!flashArrays.Contains(qualified)
+                            && ArrayKey(stmt.Target) is { } replayFlash && flashArrays.Contains(replayFlash))
+                            qualified = replayFlash;
                         arraySizes[qualified] = count;
                         bufferLogicalLen[qualified] = count;
                         arrayElemTypes[qualified] = elemDt;
@@ -9073,8 +9074,8 @@ public partial class IRGenerator
                 || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
                 && string.IsNullOrEmpty(currentInlinePrefix);
             if (replayingModuleLevel
-                && !arraySizes.ContainsKey(qualified) && arraySizes.ContainsKey(stmt.Target))
-                qualified = stmt.Target;
+                && !arraySizes.ContainsKey(qualified) && ArrayKey(stmt.Target) is { } replayKey)
+                qualified = replayKey;
             // An inlined expansion is never the module-init replay this flag names
             // (the flag above predates the distinction and skips the prefix check);
             // inside one the declaration is a fresh local buffer each expansion.
@@ -9160,7 +9161,7 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentFunction) && string.IsNullOrEmpty(currentInlinePrefix))
         {
             string mutableGlobalKey = currentModulePrefix + stmt.Target;
-            if (mutableGlobals.ContainsKey(mutableGlobalKey))
+            if (mutableGlobals.ContainsKey(mutableGlobalKey) && !IsUserMainLocal(stmt.Target))
                 qualified2 = mutableGlobalKey;
         }
         // A str global another function rebinds keeps its interned id at run time. As a uint8
@@ -9988,8 +9989,8 @@ public partial class IRGenerator
                 && (currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
             if (replayingModuleLevel
-                && !arraySizes.ContainsKey(qualified) && arraySizes.ContainsKey(stmt.Target))
-                qualified = stmt.Target;
+                && !arraySizes.ContainsKey(qualified) && ArrayKey(stmt.Target) is { } replayKey)
+                qualified = replayKey;
             arraySizes[qualified] = count;
             bufferLogicalLen[qualified] = count;
             arrayElemTypes[qualified] = elemDt;
@@ -10494,7 +10495,7 @@ public partial class IRGenerator
                         out var named)
                     && arraySizes.TryGetValue(named, out n) && n > 0)
                     return true;
-                if (arraySizes.TryGetValue(ve.Name, out n) && n > 0) return true;
+                if (ArrayKey(ve.Name) is { } fixedModuleKey && arraySizes.TryGetValue(fixedModuleKey, out n) && n > 0) return true;
                 if (InstanceClassOfName(ve.Name) is not { } cls) return false;
                 if (DunderConstLen(cls) is not { } len || len <= 0) return false;
                 n = len;
@@ -11137,7 +11138,9 @@ public partial class IRGenerator
                     if (lastDot >= 0)
                     {
                         string bare = qualified[(lastDot + 1)..];
-                        if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                        if (ArrayKeyIn(qualified[..lastDot], bare) is { } augBare)
+                            qualified = augBare;
+                        else if (bytearrayParams.Contains(bare))
                             qualified = bare;
                     }
                 }
@@ -11420,7 +11423,11 @@ public partial class IRGenerator
 
     private void VisitGlobal(GlobalStmt stmt)
     {
-        foreach (var n in stmt.Names) currentFunctionGlobals.Add(n);
+        foreach (var n in stmt.Names)
+        {
+            currentFunctionGlobals.Add(n);
+            globalsDeclaredInFrame.Add(currentFunction + "|" + currentInlinePrefix + "|" + n);
+        }
     }
 
     private void VisitNonlocal(NonlocalStmt stmt)
@@ -11474,7 +11481,7 @@ public partial class IRGenerator
         var snapNames = new List<string>(values.Count);
         for (int k = 0; k < values.Count; ++k)
         {
-            string snap = $"__unpack{tempCounter++}";
+            string snap = $"__unpack{NextTempSerial()}";
             snapNames.Add(snap);
             VisitAssign(new AssignStmt(new VariableExpr(snap), values[k]) { Line = stmt.Line });
         }
@@ -11566,7 +11573,13 @@ public partial class IRGenerator
 
         // Every target is bound here, whichever shape the right-hand side takes; the
         // undefined-name check reads this and nothing else about tuple targets.
-        foreach (var t in stmt.Targets) boundNames.Add(QualifyTarget(t));
+        foreach (var t in stmt.Targets)
+        {
+            string tFrameKey = QualifyBoundNameCore(t);
+            string tBookKey = KeyDecidedByPass("QualifyBoundName", t,
+                () => BookkeepingKey(t, tFrameKey));
+            MarkBound(tFrameKey, tBookKey);
+        }
 
         if (stmt.Value is TupleExpr tup)
         {
@@ -11605,7 +11618,7 @@ public partial class IRGenerator
                     if (v is Variable or Temporary)
                     {
                         DataType st = GetValType(v);
-                        var snap = new Variable($"__unpack{tempCounter++}", st);
+                        var snap = new Variable($"__unpack{NextTempSerial()}", st);
                         variableTypes[snap.Name] = st;
                         Emit(new Copy(v, snap));
                         snapshots.Add(snap);

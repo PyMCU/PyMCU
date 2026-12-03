@@ -182,8 +182,8 @@ public class BufferReturnedThroughFieldTests
     public void AnImportedModulesFixedBufferIsOneArrayNotTwo()
     {
         // The module-level `_BUFFER = bytearray(1)` of an imported module is filed by the
-        // scan under its bare name; replaying it in the module init must alias to that
-        // name, not to a module-prefixed second array that nothing reads.
+        // scan under the module's key; replaying it in the module init must reach that
+        // array, not a second one under the init function's spelling that nothing reads.
         var pack = new Parser(new Lexer(
             "_BUFFER = bytearray(1)\n" +
             "def grow() -> None:\n" +
@@ -197,6 +197,7 @@ public class BufferReturnedThroughFieldTests
             new DeviceConfig { Arch = "avr" },
             projectModules: new HashSet<string> { "pack" });
 
-        program.GlobalArrays.Keys.Should().NotContain(k => k.EndsWith("pack__BUFFER"));
+        program.GlobalArrays.Keys.Should().ContainSingle(k => k.EndsWith("_BUFFER"))
+            .Which.Should().Be("pack__BUFFER");
     }
 }

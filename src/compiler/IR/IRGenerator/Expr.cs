@@ -1597,7 +1597,10 @@ public partial class IRGenerator
             // reach this in code that is already dead -- the `if x is None:` fold above has
             // taken its branch, and what is left lowers but never runs (`gain(3)`'s
             // `return a + b`). Treating the name like a literal would refuse the dead half.
-            if (expr.Left is NoneLiteral || expr.Right is NoneLiteral)
+            // `and` / `or` are not arithmetic: a None LEFT operand is decided at compile time below
+            // (TryStaticOperandTruth), as it is in a condition.
+            if ((expr.Left is NoneLiteral || expr.Right is NoneLiteral)
+                && !(expr.Op is AstBinOp.And or AstBinOp.Or && expr.Right is not NoneLiteral))
                 throw new TypeError(
                     "None supports only ==, !=, is and is not comparisons",
                     expr.Line > 0 ? expr.Line : lastLine, expr.Column);
@@ -1955,6 +1958,17 @@ public partial class IRGenerator
             }
             Emit(new Label(optEndLabel));
             return optResult;
+        }
+
+        // A left operand whose truth is known here picks the operand without a test, the way the
+        // jump chain of a condition already does for `if "" or x:` and `if None or x:`. Without
+        // it `x = s0 or one` kept the interned id of "" (nonzero, so truthy) and `x = nn or one`
+        // read a slot a None never wrote.
+        if (expr.Op is AstBinOp.And or AstBinOp.Or && TryStaticOperandTruth(expr.Left, out bool leftTruth))
+        {
+            bool keepsLeft = (expr.Op == AstBinOp.And) != leftTruth;
+            return keepsLeft ? VisitExpression(expr.Left)
+                : VisitShortCircuitRight(expr.Left, expr.Right, expr.Op == AstBinOp.And);
         }
 
         if (expr.Op == AstBinOp.And)
@@ -4109,7 +4123,7 @@ public partial class IRGenerator
                     // `writeto(buf[i:i+n])` body shares ONE slice slot (allocator
                     // canonical-merge) instead of each site minting its own copy of
                     // the backing bytes.
-                    string tmpName = "__slice_" + tempCounter++;
+                    string tmpName = "__slice_" + NextTempSerial();
                     if (inlineStack.Count > 0 && currentInlinePrefix.Length > 0)
                         canonicalTemps[tmpName] = $"d{inlineDepth}_slice{inlineStack[^1].TempNext++}";
                     arraySizes[tmpName] = resultCount;
@@ -4398,8 +4412,8 @@ public partial class IRGenerator
                 // falls through to the register-bit path and emits a bit check on a slot
                 // nothing ever wrote.
                 if (seqIdxVal is Constant seqIdxConst
-                    && nameWriteCounts.GetValueOrDefault(ve.Name)
-                        <= (forLoopVarNames.Contains(ve.Name) ? 1 : 0))
+                    && facts.NameWriteCounts.GetValueOrDefault(ve.Name)
+                        <= (facts.ForLoopVarNames.Contains(ve.Name) ? 1 : 0))
                 {
                     int ni = seqIdxConst.Value;
                     if (ni < 0) ni += nameSeq.Count;
@@ -4433,9 +4447,9 @@ public partial class IRGenerator
                 bool seqAliased = seqWritten != ve.Name;
                 if (seqIdxVal is not Constant
                     && (seqAliased
-                        ? nameStoreCounts.GetValueOrDefault(seqWritten) == 0
+                        ? facts.NameStoreCounts.GetValueOrDefault(seqWritten) == 0
                           && !ActiveExpansionsStoreThroughParams()
-                        : nameStoreCounts.GetValueOrDefault(ve.Name) == 0))
+                        : facts.NameStoreCounts.GetValueOrDefault(ve.Name) == 0))
                 {
                     if (ConstValuesOf(nameSeq) is { } seqValues
                         && TryMaterialiseConstTableFromValues("seq:" + seqWritten, seqWritten,
@@ -4459,9 +4473,10 @@ public partial class IRGenerator
             // which is what a struct.unpack field expression holds) -- is used verbatim:
             // prefixing it again produces a name nothing registered. A BARE name filed in
             // arraySizes is the module array, which the local binding just checked shadows.
-            string qualified = (arraySizes.ContainsKey(ve.Name) || bytearrayParams.Contains(ve.Name))
+            string? subscriptArray = ArrayKey(ve.Name);
+            string qualified = (subscriptArray != null || bytearrayParams.Contains(ve.Name))
                 && !localShadowsModule
-                ? ve.Name
+                ? subscriptArray ?? ve.Name
                 : (string.IsNullOrEmpty(currentFunction) ? ve.Name : currentFunction + "." + ve.Name);
             string localSpelling = qualified;
             // Same module-scope rule as the store path: the module array's canonical
@@ -4511,7 +4526,9 @@ public partial class IRGenerator
                 if (lastDot >= 0)
                 {
                     string bare = qualified[(lastDot + 1)..];
-                    if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                    if (ArrayKeyIn(qualified[..lastDot], bare) is { } bareArray)
+                        qualified = bareArray;
+                    else if (bytearrayParams.Contains(bare))
                         qualified = bare;
                 }
             }
@@ -4552,7 +4569,7 @@ public partial class IRGenerator
                             expr.Line > 0 ? expr.Line : lastLine, expr.Column);
                     return new Constant(modValues[modIdxConst]);
                 }
-                if (TryMaterialiseConstTableFromValues("module:" + ve.Name, ve.Name, modValues)
+                if (TryMaterialiseConstTableFromValues("module:" + ModuleConstListKey(ve.Name), ve.Name, modValues)
                         is { } modTable)
                     return EmitFlashArrayRead(modTable, CheckRuntimeIndex(modIdx, modValues.Count, SequenceIndexText(ve.Name), expr.Index), modValues.Count);
             }
@@ -5201,7 +5218,7 @@ public partial class IRGenerator
     /// GcAlloc below can compact the heap under it.
     private Variable EmitRuntimeListConcat(Val leftVal, Expression rightExpr, Expression at)
     {
-        string aKey = RootListOperand(leftVal, QualifyHelperName("__cat_" + labelCounter++));
+        string aKey = RootListOperand(leftVal, QualifyHelperName("__cat_" + NextLabelSerial()));
         DataType elemDt = listVarElemTypes[aKey];
         DataType innerDt = listInnerElemTypes.TryGetValue(aKey, out var inner) ? inner : DataType.UNKNOWN;
 
@@ -5211,7 +5228,7 @@ public partial class IRGenerator
             throw new TypeError(
                 "cannot concatenate a list with a non-list value; both operands of '+' " +
                 "must be lists on this target", at.Line > 0 ? at.Line : lastLine, at.Column);
-        string bKey = RootListOperand(rightVal, QualifyHelperName("__cat_" + labelCounter++));
+        string bKey = RootListOperand(rightVal, QualifyHelperName("__cat_" + NextLabelSerial()));
         if (listVarElemTypes[bKey] != elemDt)
             throw UserError(
                 "the two lists do not agree on an element type -- PyMCU lists are "
@@ -5232,7 +5249,7 @@ public partial class IRGenerator
         Temporary allocSize = MakeTemp(DataType.UINT16);
         Emit(new Binary(BinaryOp.Add, totalBytes, new Constant(2), allocSize));
 
-        string dstKey = QualifyHelperName("__cat_" + labelCounter++);
+        string dstKey = QualifyHelperName("__cat_" + NextLabelSerial());
         var dstVar = new Variable(dstKey, DataType.GC_REF);
         DataType ptrWidth = GcPtrWidth();
         Temporary dstPtr = MakeTemp(DataType.GC_REF);
@@ -5325,7 +5342,7 @@ public partial class IRGenerator
         Val srcVal = VisitExpression(lc.Iterable);
         string? srcKey = ListKeyOfVal(srcVal);
         if (srcKey == null) return null;
-        srcKey = RootListOperand(srcVal, QualifyHelperName("__csrc_" + labelCounter++));
+        srcKey = RootListOperand(srcVal, QualifyHelperName("__csrc_" + NextLabelSerial()));
         DataType srcElem = listVarElemTypes[srcKey];
         DataType srcInner = listInnerElemTypes.TryGetValue(srcKey, out var si) ? si : DataType.UNKNOWN;
         Variable srcVar = new Variable(srcKey, DataType.GC_REF);
@@ -5361,7 +5378,7 @@ public partial class IRGenerator
         Temporary allocSize = MakeTemp(DataType.UINT16);
         Emit(new Binary(BinaryOp.Add, capBytes, new Constant(2), allocSize));
 
-        string resKey = QualifyHelperName("__compres_" + labelCounter++);
+        string resKey = QualifyHelperName("__compres_" + NextLabelSerial());
         var resVar = new Variable(resKey, DataType.GC_REF);
         Temporary resPtr = MakeTemp(DataType.GC_REF);
         Emit(new GcAlloc(allocSize, resPtr, resElem == DataType.GC_REF));
@@ -5459,7 +5476,7 @@ public partial class IRGenerator
         Temporary allocSize = MakeTemp(DataType.UINT16);
         Emit(new Binary(BinaryOp.Add, lenBytes, new Constant(2), allocSize));
 
-        string resKey = QualifyHelperName("__rep_" + labelCounter++);
+        string resKey = QualifyHelperName("__rep_" + NextLabelSerial());
         var resVar = new Variable(resKey, DataType.GC_REF);
         Temporary resPtr = MakeTemp(DataType.GC_REF);
         Emit(new GcAlloc(allocSize, resPtr, false));
@@ -5608,7 +5625,7 @@ public partial class IRGenerator
         finally { LeaveRuntimeBranch(); }
         Emit(new Label(litOk));
 
-        string litName = "__lit_" + labelCounter++;
+        string litName = "__lit_" + NextLabelSerial();
         string litKey = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + litName
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + litName : litName);

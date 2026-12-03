@@ -50,7 +50,7 @@ def writes(tmp_path: Path, x: int, y: int, text: str):
     ir = json.loads(mir.read_text())
     main = next(f for f in ir["functions"] if f["name"] == "main")
     return [(i["index"]["value"], i["src"]["value"]) for i in main["body"]
-            if i.get("$t") == "ast" and i.get("arrayName") == "_ssd1306_buf"]
+            if i.get("$t") == "ast" and i.get("arrayName") == "pymcu_drivers_ssd1306__ssd1306_buf"]
 
 
 def test_the_call_the_docstring_shows_compiles(tmp_path):

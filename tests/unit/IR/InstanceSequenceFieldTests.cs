@@ -64,7 +64,7 @@ public class InstanceSequenceFieldTests
         Assert.Contains(body, i => i is ArrayStore s && s.ArrayName.EndsWith("_buffer")
             && s.Count == 17);
         // a size that folds is a fixed buffer, not a runtime-sized arena region
-        Assert.DoesNotContain(body, i => i is ArrayStore s && s.ArrayName == "_arena");
+        Assert.DoesNotContain(body, i => i is ArrayStore s && s.ArrayName.EndsWith("_arena"));
     }
 
     [Theory]

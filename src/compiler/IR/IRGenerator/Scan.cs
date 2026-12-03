@@ -39,9 +39,10 @@ public partial class IRGenerator
         };
         if (count <= 0) return;
 
-        KeepGrownArraySize(name, count);
-        arrayElemTypes[name] = DataType.UINT8;
-        moduleSramArrays.Add(name);
+        string key = currentModulePrefix + name;
+        KeepGrownArraySize(key, count);
+        arrayElemTypes[key] = DataType.UINT8;
+        moduleSramArrays.Add(key);
     }
 
     /// <summary>
@@ -55,10 +56,11 @@ public partial class IRGenerator
     {
         if (initializer is not ListCompExpr comp || !IsGridComprehension(comp)) return;
         if (!TryFoldGridDims(comp, out var dims)) return;
-        arraySizes[name] = dims.W * dims.H;
-        arrayElemTypes[name] = GridElemTypeOf(comp);
-        gridDims[name] = dims;
-        moduleSramArrays.Add(name);
+        string key = currentModulePrefix + name;
+        arraySizes[key] = dims.W * dims.H;
+        arrayElemTypes[key] = GridElemTypeOf(comp);
+        gridDims[key] = dims;
+        moduleSramArrays.Add(key);
     }
 
     /// <summary>
@@ -357,7 +359,7 @@ public partial class IRGenerator
     /// direction as CollectAssignedMemberNames: a missed write leaves a constant that swallows
     /// it, so this must never UNDER-collect.
     /// </summary>
-    private void CollectWrittenClassAttributes(Statement? s)
+    internal static void CollectWrittenClassAttributes(Statement? s, HashSet<string> writtenClassAttributes)
     {
         foreach (var st in TypeInference.WalkStatements(s))
         {
@@ -366,17 +368,17 @@ public partial class IRGenerator
                 // The shared walk does not descend into defs/classes; these are
                 // walked explicitly, the same scopes the old recursion entered.
                 case ClassDef cd:
-                    CollectWrittenClassAttributes(cd.Body);
+                    CollectWrittenClassAttributes(cd.Body, writtenClassAttributes);
                     break;
                 case FunctionDef fd:
-                    CollectWrittenClassAttributes(fd.Body);
+                    CollectWrittenClassAttributes(fd.Body, writtenClassAttributes);
                     break;
                 case ForStmt f:
                     // `for Dev.LIMIT in ...` writes the attribute on every iteration.
                     if (f.VarName.Contains('.')) writtenClassAttributes.Add(f.VarName);
                     break;
-                case AssignStmt a: RecordClassAttrWriteTarget(a.Target); break;
-                case AugAssignStmt ag: RecordClassAttrWriteTarget(ag.Target); break;
+                case AssignStmt a: RecordClassAttrWriteTarget(a.Target, writtenClassAttributes); break;
+                case AugAssignStmt ag: RecordClassAttrWriteTarget(ag.Target, writtenClassAttributes); break;
                 case AnnAssign an:
                     // AnnAssign.Target is a (possibly dotted) name string, e.g. "Dev.LIMIT".
                     if (an.Target.Contains('.')) writtenClassAttributes.Add(an.Target);
@@ -473,7 +475,7 @@ public partial class IRGenerator
         return string.Join(".", parts);
     }
 
-    private void RecordClassAttrWriteTarget(Expression target)
+    private static void RecordClassAttrWriteTarget(Expression target, HashSet<string> writtenClassAttributes)
     {
         switch (target)
         {
@@ -488,7 +490,7 @@ public partial class IRGenerator
             case IndexExpr { Target: MemberAccessExpr { Object: VariableExpr ov2 } ma2 }:
                 writtenClassAttributes.Add(ov2.Name + "." + ma2.Member);
                 break;
-            case TupleExpr tup: foreach (var e in tup.Elements) RecordClassAttrWriteTarget(e); break;
+            case TupleExpr tup: foreach (var e in tup.Elements) RecordClassAttrWriteTarget(e, writtenClassAttributes); break;
         }
     }
 
@@ -743,7 +745,7 @@ public partial class IRGenerator
                 // on `reassigned` since #220. An enum member keeps folding: its
                 // value is the member's identity, not a variable's contents.
                 var isAllUpper = innerName.All(c => !char.IsLower(c))
-                    && !writtenClassAttributes.Contains(className + "." + innerName);
+                    && !facts.WrittenClassAttributes.Contains(className + "." + innerName);
 
                 if (isAllUpper || isEnum)
                 {
@@ -966,10 +968,11 @@ public partial class IRGenerator
                                 // makes every target that already reads a const[uint8[N]] table
                                 // read a wide one too.
                                 int elemSize = elemDt.SizeOf();
-                                arraySizes[name] = count;
-                                bufferLogicalLen[name] = count;
-                                arrayElemTypes[name] = elemDt;
-                                flashArrays.Add(name);
+                                string flashKey = currentModulePrefix + name;
+                                arraySizes[flashKey] = count;
+                                bufferLogicalLen[flashKey] = count;
+                                arrayElemTypes[flashKey] = elemDt;
+                                flashArrays.Add(flashKey);
 
                                 // Collect FlashData so Generate() can inject it into the
                                 // main function body; ScanGlobals runs before VisitFunction.
@@ -986,7 +989,7 @@ public partial class IRGenerator
                                             for (int b = 0; b < elemSize; b++)
                                                 bytes[k * elemSize + b] = (v >> (8 * b)) & 0xFF;
                                 }
-                                pendingFlashData.Add(new FlashData(name, bytes));
+                                pendingFlashData.Add(new FlashData(flashKey, bytes));
                             }
                         }
                     }
@@ -1011,17 +1014,18 @@ public partial class IRGenerator
                         {
                             int count = int.Parse(inner);
                             DataType elemDt = DataTypeExtensions.StringToDataType(type.Substring(0, bracket));
-                            arraySizes[name] = count;
-                            bufferLogicalLen[name] = count;
-                            arrayElemTypes[name] = elemDt;
-                            moduleSramArrays.Add(name);
+                            string arrKey = currentModulePrefix + name;
+                            arraySizes[arrKey] = count;
+                            bufferLogicalLen[arrKey] = count;
+                            arrayElemTypes[arrKey] = elemDt;
+                            moduleSramArrays.Add(arrKey);
                             // `g: uint8[W*H] = <grid comp>`: the dims ride along
                             // so a read before the replay still sees the grid.
                             if (initializer is ListCompExpr annGridComp
                                 && IsGridComprehension(annGridComp)
                                 && TryFoldGridDims(annGridComp, out var annDims)
                                 && annDims.W * annDims.H == count)
-                                gridDims[name] = annDims;
+                                gridDims[arrKey] = annDims;
                         }
                     }
                 }
@@ -1186,6 +1190,13 @@ public partial class IRGenerator
                         else
                         {
                             DataType t = DataTypeExtensions.StringToDataType(type);
+                            // The slot is handed a string's interned id, and every id of a
+                            // text that is not one character starts at 256: a byte would be
+                            // found too narrow by the first store and the whole compilation
+                            // run again for it (`__version__ = "1.2"` of an installed module).
+                            // A one-character text is its own character code and fits one.
+                            if (type.Length == 0 && initializer is StringLiteral { Value.Length: not 1 })
+                                t = DataType.UINT16;
                             mutableGlobals[currentModulePrefix + name] = t;
                             if (scope != null) scope.MutableGlobals[name] = t;
 
@@ -1208,7 +1219,7 @@ public partial class IRGenerator
                     // instructions in the StackAllocator, which uses count * elemSize.
                     // Adding them with StringToDataType("T[N]") → UNKNOWN (1 byte) would
                     // under-allocate SRAM and cause layout corruption.
-                    if (moduleSramArrays.Contains(name)) continue;
+                    if (moduleSramArrays.Contains(currentModulePrefix + name)) continue;
                     DataType t = DataTypeExtensions.StringToDataType(type);
                     mutableGlobals[currentModulePrefix + name] = t;
                     if (scope != null) scope.MutableGlobals[name] = t;
@@ -1251,8 +1262,125 @@ public partial class IRGenerator
             }
         }
 
+        // `a, b = ...` written directly at the top level binds module globals exactly like
+        // `a = ...` does (the loop above registers the single-name forms), and a function
+        // that reads `a` must see the storage main writes. A target is flat here: nested and
+        // starred targets are already flattened into Targets, a dotted one is a field write.
+        foreach (var st in ast.GlobalStatements)
+            if (st is TupleUnpackStmt topUnpack)
+                foreach (var t in topUnpack.Targets)
+                    if (!t.Contains('.')) RegisterModuleScalarGlobal(t, "", scope);
+        RegisterNestedModuleBindings(ast, scope);
+        if (facts.ModuleGlobalNames.TryGetValue(ast, out var boundHere))
+        {
+            // The attribute initializers a class body schedules (`Box_value = ...`) bind the
+            // flattened field slot at the module's top level, and do not exist in the tree the
+            // facts were taken from.
+            if (classAttrInits.TryGetValue(ast, out var slotInits))
+                boundHere = boundHere.Concat(slotInits.OfType<AssignStmt>()
+                    .Select(a => a.Target).OfType<VariableExpr>().Select(v => v.Name)).ToHashSet();
+            moduleGlobalNamesByPrefix[currentModulePrefix] = boundHere;
+        }
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
+    }
+
+    /// <summary>
+    /// A name the module binds only INSIDE a block of its top level (`while`, `if`, `for` with
+    /// its loop variable, `try`, `with`, `match`, `except ... as e`) is a module global in
+    /// Python, and a function that reads it gets that binding. The scan above registers only
+    /// the top-level statements, so such a name stayed keyed to `main.t` (or the module's init)
+    /// and the reader failed with "name 't' is not defined".
+    ///
+    /// Registered only when a function of this module reads the name as a free name: a name
+    /// nobody outside the top level reads keeps the function-scoped key it always had.
+    /// </summary>
+    internal static List<(string Name, string Type)> NestedModuleBindingsOf(ProgramNode ast)
+    {
+        var result = new List<(string Name, string Type)>();
+        var funcs = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
+        if (funcs.Count == 0) return result;
+
+        var freeReads = new HashSet<string>();
+        foreach (var fn in funcs)
+        {
+            var local = new HashSet<string>(fn.Params.Select(p => p.Name));
+            CollectAssignedNames(fn.Body, local);
+            var declared = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declared);
+            freeReads.UnionWith(TypeInference.WalkExpressions(fn.Body.Statements)
+                .OfType<VariableExpr>().Select(r => r.Name)
+                .Where(n => declared.Contains(n) || !local.Contains(n)));
+        }
+
+        // The scan above already registered the statements written directly at the top level
+        // (arrays and buffers go through their own tables); only what they contain is new here.
+        var topLevel = ast.GlobalStatements.ToHashSet();
+        foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
+        {
+            if (topLevel.Contains(st) && st is not (ForStmt or WithStmt or TryStmt or MatchStmt)) continue;
+            var bound = new List<(string Name, string Type)>();
+            switch (st)
+            {
+                case VarDecl vd: bound.Add((vd.Name, vd.VarType)); break;
+                case AnnAssign an: bound.Add((an.Target, an.Annotation)); break;
+                case AssignStmt { Target: VariableExpr av }: bound.Add((av.Name, "")); break;
+                case TupleUnpackStmt tu: bound.AddRange(tu.Targets.Select(t => (t, ""))); break;
+                case ForStmt f:
+                    bound.Add((f.VarName, ""));
+                    if (!string.IsNullOrEmpty(f.Var2Name)) bound.Add((f.Var2Name, ""));
+                    break;
+                case WithStmt { AsName: { Length: > 0 } wn }: bound.Add((wn, "")); break;
+                case TryStmt tr:
+                    for (int h = 0; h < tr.Handlers.Count; h++)
+                        if (tr.BoundName(h) is { Length: > 0 } en) bound.Add((en, ""));
+                    break;
+                case MatchStmt m:
+                    foreach (var br in m.Branches)
+                        if (!string.IsNullOrEmpty(br.CaptureName)) bound.Add((br.CaptureName, ""));
+                    break;
+            }
+            foreach (var (name, type) in bound)
+                if (freeReads.Contains(name)) result.Add((name, type));
+        }
+
+        // `global t` plus an assignment in a function makes `t` a module global even when the
+        // module itself never binds it; a reader elsewhere must see the same storage.
+        foreach (var fn in funcs)
+        {
+            var declared = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declared);
+            if (declared.Count == 0) continue;
+            var assigned = new HashSet<string>();
+            CollectAssignedNames(fn.Body, assigned);
+            foreach (var name in declared)
+                if (assigned.Contains(name) && !fn.Params.Any(q => q.Name == name)) result.Add((name, ""));
+        }
+        return result;
+    }
+
+    private void RegisterNestedModuleBindings(ProgramNode ast, ModuleScope? scope)
+    {
+        // Settled once before lowering (ProgramFacts); NameResolution reads the same answer.
+        if (!facts.NestedModuleBindings.TryGetValue(ast, out var bindings)) return;
+        foreach (var (name, type) in bindings) RegisterModuleScalarGlobal(name, type, scope);
+    }
+
+    private void RegisterModuleScalarGlobal(string name, string type, ModuleScope? scope)
+    {
+        string key = currentModulePrefix + name;
+        // shortcut: only scalar-typed names; an array or list annotation keeps its own
+        // registration path, which nested blocks never had -- upgrade if one is needed.
+        if (type.Contains('[')
+            || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
+            || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
+            || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
+            || functionParams.ContainsKey(key))
+            return;
+        DataType dt = DataTypeExtensions.StringToDataType(type);
+        mutableGlobals[key] = dt;
+        if (scope != null) scope.MutableGlobals[name] = dt;
+        if (type.Length == 0) widenableGlobals.Add(key);
     }
 
     /// <summary>

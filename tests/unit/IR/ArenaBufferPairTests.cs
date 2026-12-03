@@ -112,7 +112,7 @@ public class ArenaBufferPairTests
 
         var main = ir.Functions.Single(f => f.Name == "main");
         Assert.Contains(main.Body,
-            i => i is Binary b && b.Src1 is ArrayBase { ArrayName: "_arena" });
+            i => i is Binary b && b.Src1 is ArrayBase { ArrayName: "pymcu_arena__arena" });
         Assert.Contains(main.Body,
             i => i is Call c && c.FunctionName == "fill");
     }
@@ -153,7 +153,7 @@ public class ArenaBufferPairTests
 
         var main = ir.Functions.Single(f => f.Name == "main");
         Assert.Contains(main.Body,
-            i => i is ArrayLoad { ArrayName: "_arena" });
+            i => i is ArrayLoad { ArrayName: "pymcu_arena__arena" });
         Assert.DoesNotContain(main.Body,
             i => i is BytearrayLoad);
     }
@@ -174,7 +174,7 @@ public class ArenaBufferPairTests
         Assert.Contains(main.Body,
             i => i is GcAlloc g && g.Size is Constant { Value: 34 });
         Assert.Contains(main.Body,
-            i => i is Binary b2 && b2.Src1 is ArrayBase { ArrayName: "_arena" });
+            i => i is Binary b2 && b2.Src1 is ArrayBase { ArrayName: "pymcu_arena__arena" });
         Assert.True(main.Body.Count(i => i is StoreIndirect) >= 4);
     }
 
@@ -229,8 +229,8 @@ public class ArenaBufferPairTests
                  && cp.Src is Variable { Name: "b1__arena_len" }
                  && cp.Dst is Variable { Name: "b2__arena_len" });
         // The byte copy lowers through the arena helpers, not an address deref.
-        Assert.Contains(main.Body, i => i is ArrayLoad { ArrayName: "_arena" });
-        Assert.Contains(main.Body, i => i is ArrayStore { ArrayName: "_arena" });
+        Assert.Contains(main.Body, i => i is ArrayLoad { ArrayName: "pymcu_arena__arena" });
+        Assert.Contains(main.Body, i => i is ArrayStore { ArrayName: "pymcu_arena__arena" });
         Assert.DoesNotContain(main.Body, i => i is BytearrayLoad);
     }
 }

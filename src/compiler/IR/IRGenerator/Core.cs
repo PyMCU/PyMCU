@@ -108,11 +108,11 @@ public partial class IRGenerator
         // A name that outlives its frame must come from MakeGlobalTemp instead.
         if (inlineStack.Count > 0 && currentInlinePrefix.Length > 0)
         {
-            string name = $"tmp_{tempCounter++}";
+            string name = $"tmp_{NextTempSerial()}";
             canonicalTemps[name] = $"d{inlineDepth}_t{inlineStack[^1].TempNext++}";
             return new Temporary(name, type);
         }
-        return new Temporary($"tmp_{tempCounter++}", type);
+        return new Temporary($"tmp_{NextTempSerial()}", type);
     }
 
     // A temp the caller keeps reading after the expansion's frame is gone (a lazily
@@ -120,7 +120,7 @@ public partial class IRGenerator
     // allocator folds every entry onto the shared `d{depth}_t{k}` slot -- two
     // expansions whose results are both live would silently share one address.
     private Temporary MakeGlobalTemp(DataType type = DataType.UINT8)
-        => new($"tmp_{tempCounter++}", type);
+        => new($"tmp_{NextTempSerial()}", type);
 
     private static string DataTypeToSuffixStr(DataType dt)
     {
@@ -236,7 +236,7 @@ public partial class IRGenerator
 
     private string MakeLabel()
     {
-        return $"L_{labelCounter++}";
+        return $"L_{NextLabelSerial()}";
     }
 
     private void Emit(Instruction inst)
@@ -504,7 +504,10 @@ public partial class IRGenerator
         setLiteralBindings.Remove(key);
         namedTupleElements.Remove(key);
         arrayLiteralElements.Remove(key);
-        moduleConstLists.Remove(key);
+        // A list an imported module binds is filed once, by the prescan, under that module's
+        // key; the module's own binding statement reaches here with the same key, and must not
+        // drop what the prescan filed for the functions that read it.
+        if (!importedConstListKeys.Contains(key)) moduleConstLists.Remove(key);
         literalSeqElemKinds.Remove(key);
         literalSequenceArrays.Remove(key);
         inferredLiteralLists.Remove(key);
@@ -542,19 +545,49 @@ public partial class IRGenerator
         // address (`p = ptr(0x620)`) is still the same pointer.
     }
 
+    /// <summary>
+    /// Names a compile-time binding was ever live for, noted per frame: a frame's facts are
+    /// recorded when the frame is forgotten, so CompileTimeOnlyNames reads a decision made
+    /// while the frame was live, not whatever the last expansion happened to leave behind.
+    /// </summary>
+    private readonly HashSet<string> compileTimeRecorded = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Notes every name under <paramref name="prefix"/> (all names when null) that a positive
+    /// compile-time binding table holds right now. The tables are the ones CompileTimeOnlyNames
+    /// treats as bindings; FunctionObject names are program-wide registrations, not frame facts.
+    /// </summary>
+    private void RecordCompileTimeFacts(string? prefix)
+    {
+        bool Under(string k) => prefix == null
+            || (k.StartsWith(prefix, StringComparison.Ordinal) && k.Length > prefix.Length
+                && (k[prefix.Length] == '.' || k[prefix.Length] == '_'));
+        void Note(IEnumerable<string> keys)
+        {
+            foreach (var k in keys) if (Under(k)) compileTimeRecorded.Add(k);
+        }
+        Note(instanceClasses.Keys); Note(slotInstances.Keys); Note(constSequenceBindings.Keys);
+        Note(dictLiteralBindings.Keys); Note(setLiteralBindings.Keys); Note(listLiteralParams.Keys);
+        Note(arrayLiteralElements.Keys); Note(namedTupleElements.Keys); Note(instanceArrayClass.Keys);
+        Note(noneValuedNames); Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
+        Note(floatConstantVariables.Keys); Note(localConstantValues.Keys);
+        Note(strConstantVariables.Keys); Note(runtimeStrVars.Keys); Note(bufferLogicalLen.Keys);
+        Note(multiStrVariables.Keys); Note(multiStrCandidates.Keys);
+    }
+
+    /// <summary>An expansion's prefix is about to be reused: note what its frame knew, then forget it.</summary>
+    private void ForgetExpansionFrame(string prefix)
+    {
+        RecordCompileTimeFacts(prefix);
+        CleanCtState(prefix);
+    }
+
     private void CleanCtState(string dst)
     {
         instanceClasses.Remove(dst);
         maybeInstanceClasses.Remove(dst);
         producedInstanceClasses.Remove(dst);
         scalarMaskedNames.Remove(dst);
-
-        void RemoveDescendants<T>(Dictionary<string, T> map, string sep)
-        {
-            string dp = dst + sep;
-            foreach (var k in map.Keys.Where(k => UnderDst(k, dp)).ToList())
-                map.Remove(k);
-        }
 
         void RemoveDescendantsSet(HashSet<string> set, string sep)
         {
@@ -596,39 +629,20 @@ public partial class IRGenerator
             return k.StartsWith("__ctseq", StringComparison.Ordinal);
         }
 
+        // Every binding table of BranchState is frame state: the list lives next to the
+        // snapshot (ScopedFactMaps, ScopedFactSets), so a table added there is scoped here with it.
         foreach (var sep in new[] { ".", "_" })
         {
-            RemoveDescendants(constantVariables, sep);
-            RemoveDescendants(strConstantVariables, sep);
-            RemoveDescendants(floatConstantVariables, sep);
-            RemoveDescendants(variableAliases, sep);
-            RemoveDescendants(constantAddressVariables, sep);
-            // The run-time half of a pointer binding, dropped with the constant half: a
-            // `ptr(<run-time>)` in one expansion left the mark behind for the next.
-            RemoveDescendants(runtimePtrVars, sep);
-            RemoveDescendants(instanceClasses, sep);
-            RemoveDescendants(maybeInstanceClasses, sep);
-            RemoveDescendants(producedInstanceClasses, sep);
-            RemoveDescendantsSet(scalarMaskedNames, sep);
-            // Heap-list element types are callee-local state too: a `pulses =
-            // list(pulses)` rebind in one expansion registers the param name
-            // here, and the next expansion's ResolveListVarQualified then
-            // resolves the param to the stale slot -- before its own alias
-            // binds -- and reads whatever the dead expansion left in it.
-            RemoveDescendants(listVarElemTypes, sep);
-            RemoveDescendants(listInnerElemTypes, sep);
-            RemoveDescendantsSet(tupleBoundNames, sep);
+            foreach (var map in ScopedFactMaps())
+            {
+                string dp = dst + sep;
+                foreach (var k in map.Keys.Cast<string>().Where(k => UnderDst(k, dp)).ToList())
+                    map.Remove(k);
+            }
+            foreach (var set in ScopedFactSets()) RemoveDescendantsSet(set, sep);
             RemoveDescendantsSet(promotableEmptyLists, sep);
             RemoveDescendantsSet(promotedEmptyLists, sep);
             RemoveDescendantsSet(inferredLiteralLists, sep);
-            RemoveDescendantsSet(noneValuedNames, sep);
-            // The "different texts on different paths" mark is callee-local state
-            // too: an earlier expansion at this depth filed it under this same
-            // prefix, and a str parameter freshly bound here must not refuse a
-            // run-time argument on texts the dead scope saw (draw_char(char)
-            // marked inline2.draw_char.char once per unrolled iteration, then a
-            // later expansion handing a run-time char code refused ord(char)).
-            RemoveDescendants(multiStrVariables, sep);
             // A `const[...]` local of the previous expansion: the next one binds the
             // same name afresh, and may bind it as an ordinary variable (a method of
             // another class shares the prefix when the two have the same name).
@@ -752,14 +766,20 @@ public partial class IRGenerator
         }
     }
 
-    private ProgramIR GenerateCore(
+    /// The passes that must see the tree as the parser and the frontend left it, run before any
+    /// lowering: the whole-program scans that read pre-transform syntax, then the AST-to-AST
+    /// transforms. The driver runs this as its own phase (AstTransformPhase); a caller that
+    /// hands <see cref="Generate"/> an unprepared tree gets it run there. Either way it runs
+    /// exactly once per generator.
+    public void PrepareProgram(
         ProgramNode mainAst,
         Dictionary<string, ProgramNode> importedModules,
         DeviceConfig config,
         List<string>? sourceLines = null,
         Dictionary<string, List<string>>? moduleSourceLines = null,
         HashSet<string>? projectModules = null,
-        Dictionary<string, string>? modulePaths = null)
+        Dictionary<string, string>? modulePaths = null,
+        ProgramFacts? facts = null)
     {
         // Assign the PARAMETER, not only the field: inside this method the parameter shadows
         // the field, so every later use of the bare name saw the caller's null.
@@ -774,92 +794,14 @@ public partial class IRGenerator
         this.modulePaths = modulePaths ?? new Dictionary<string, string>();
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
-        ScanNameWrites(mainAst, importedModules.Values);
-
-        // Join the two maps the caller already provides, so a debug listing can be looked up
-        // by the path a compiled function carries rather than by a module name reconstructed
-        // from its mangled prefix. The reconstruction could never match a dotted name, and a
-        // miss was silent: it fell back to the entry file and printed that file's text against
-        // the module's line numbers (issue #179).
-        this.sourceLinesByPath = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var kv in this.moduleSourceLines)
-            if (this.modulePaths.TryGetValue(kv.Key, out var modPath) && modPath.Length > 0)
-                this.sourceLinesByPath[modPath] = kv.Value;
-        this.lastLine = -1;
-        this.currentSourceFile = "";
-        this.currentSourcePath = "";
-
-        var irProgram = new ProgramIR { Device = GeometryOf(config) };
-
-        // The names an absent optional import would have bound, from every module (#366). The
-        // frontend recorded them as it folded each `try` to its handler, which is the last
-        // moment anything knows: after that the import statement is gone and `I2CDeviceDriver`
-        // is indistinguishable from a misspelling. One set for the whole program, because an
-        // annotation in one module names what another module's try imported as often as not.
-        typingOnlyNames.Clear();
-        foreach (var n in mainAst.TypingOnlyNames) typingOnlyNames.Add(n);
-        foreach (var modAst0 in importedModules.Values)
-            foreach (var n in modAst0.TypingOnlyNames) typingOnlyNames.Add(n);
-        typingOnlyValues.Clear();
-
-        typeAliases.Clear();
-        foreach (var (alias, text) in mainAst.TypeAliases) typeAliases[alias] = text;
-        foreach (var modAst1 in importedModules.Values)
-            foreach (var (alias, text) in modAst1.TypeAliases) typeAliases[alias] = text;
-
-        globals.Clear();
-        mutableGlobals.Clear();
-        staticFieldTypes.Clear();
-        functionReturnTypes.Clear();
-        functionParams.Clear();
-        inlineFunctions.Clear();
-        modules.Clear();
-        functionsToCompile.Clear();
-        intrinsicNames.Clear();
-        pendingIsrRegistrations.Clear();
-        pendingIsrExtraVectors.Clear();
-        pendingIsrOrigins.Clear();
-        pendingZcaIsrBindings.Clear();
-        zcaHandlerAstNodes.Clear();
-        pendingZcaSynthFunctions.Clear();
-        externFunctionMap.Clear();
-        canonicalTemps.Clear();
-        pendingFlashData.Clear();
-        classAttrInits.Clear();
-        writtenClassAttributes.Clear();
-        enumClassNames.Clear();
-
-        foreach (var t in new[] { "uint8", "uint16", "uint32", "int8", "int16", "int32", "int" })
-            intrinsicNames.Add(t);
-        intrinsicNames.Add("print");
-        intrinsicNames.Add("input");
-        intrinsicNames.Add("len");
-        intrinsicNames.Add("sum");
-        intrinsicNames.Add("any");
-        intrinsicNames.Add("all");
-        intrinsicNames.Add("hex");
-        intrinsicNames.Add("bin");
-        intrinsicNames.Add("str");
-        intrinsicNames.Add("pow");
-        intrinsicNames.Add("zip");
-        intrinsicNames.Add("reversed");
-        intrinsicNames.Add("divmod");
-        intrinsicNames.Add("bitcast");
-        intrinsicNames.Add("gc_alloc");
-
-        // RFC 0014 family 6: `__CHIP__`, `__FREQ__`/`F_CPU`, `__TIMEBASE__` are NOT
-        // ambient constants. They answer through `from pymcu.chips import ...` in
-        // ResolveBindingLadder, where the module that asks is the module whose own
-        // import table is consulted.
+        ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
         // of its message only when one does, so a program without the form compiles to the
         // bytes it always did. The answer is whole-program and has to be settled before the
         // first raise is lowered, which is why it is taken here and not at each raise (#369).
-        programBindsExceptionObject = ProgramBindsExceptionObject(mainAst, importedModules.Values);
-        (boundHandlersCatchAll, boundHandlerTypes) =
-            BoundHandlerTypes(mainAst, importedModules.Values);
-        ComputeIsrReachableFunctions(mainAst, importedModules.Values);
+        // It lives in ProgramFacts.ScanSyntax, taken from the same pre-transform tree.
+        this.facts = facts ?? ProgramFacts.ScanSyntax(mainAst, importedModules.Values);
 
         // Desugar `async def` coroutines into ZCA state-machine classes before any
         // scanning, so the rest of the pipeline sees ordinary classes. Imported modules
@@ -894,6 +836,100 @@ public partial class IRGenerator
         PyMCU.Frontend.NamedtupleTransform.TransformProgram(mainAst);
         foreach (var m in importedModules)
             TransformModule(m.Key, m.Value, PyMCU.Frontend.NamedtupleTransform.TransformProgram);
+
+        // The scans that read the tree the transforms leave.
+        this.facts = this.facts.ScanTransformed(mainAst, importedModules.Values);
+
+        prepared = true;
+    }
+
+    private bool prepared;
+
+    private ProgramIR GenerateCore(
+        ProgramNode mainAst,
+        Dictionary<string, ProgramNode> importedModules,
+        DeviceConfig config,
+        List<string>? sourceLines = null,
+        Dictionary<string, List<string>>? moduleSourceLines = null,
+        HashSet<string>? projectModules = null,
+        Dictionary<string, string>? modulePaths = null)
+    {
+        if (!prepared)
+            PrepareProgram(mainAst, importedModules, config, sourceLines, moduleSourceLines,
+                           projectModules, modulePaths);
+        prepared = false;
+        // The parameter shadows the field below; PrepareProgram settled the non-null one.
+        projectModules = this.projectModules;
+
+        // Join the two maps the caller already provides, so a debug listing can be looked up
+        // by the path a compiled function carries rather than by a module name reconstructed
+        // from its mangled prefix. The reconstruction could never match a dotted name, and a
+        // miss was silent: it fell back to the entry file and printed that file's text against
+        // the module's line numbers (issue #179).
+        this.sourceLinesByPath = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var kv in this.moduleSourceLines)
+            if (this.modulePaths.TryGetValue(kv.Key, out var modPath) && modPath.Length > 0)
+                this.sourceLinesByPath[modPath] = kv.Value;
+        this.lastLine = -1;
+        this.currentSourceFile = "";
+        this.currentSourcePath = "";
+
+        var irProgram = new ProgramIR { Device = GeometryOf(config) };
+
+        // The names an absent optional import would have bound, from every module (#366). The
+        // frontend recorded them as it folded each `try` to its handler, which is the last
+        // moment anything knows: after that the import statement is gone and `I2CDeviceDriver`
+        // is indistinguishable from a misspelling. One set for the whole program, because an
+        // annotation in one module names what another module's try imported as often as not.
+        typingOnlyNames.Clear();
+        foreach (var n in mainAst.TypingOnlyNames) typingOnlyNames.Add(n);
+        foreach (var modAst0 in importedModules.Values)
+            foreach (var n in modAst0.TypingOnlyNames) typingOnlyNames.Add(n);
+        typingOnlyValues.Clear();
+
+        globals.Clear();
+        mutableGlobals.Clear();
+        staticFieldTypes.Clear();
+        functionReturnTypes.Clear();
+        functionParams.Clear();
+        inlineFunctions.Clear();
+        modules.Clear();
+        functionsToCompile.Clear();
+        intrinsicNames.Clear();
+        pendingIsrRegistrations.Clear();
+        pendingIsrExtraVectors.Clear();
+        pendingIsrOrigins.Clear();
+        pendingZcaIsrBindings.Clear();
+        zcaHandlerAstNodes.Clear();
+        pendingZcaSynthFunctions.Clear();
+        externFunctionMap.Clear();
+        canonicalTemps.Clear();
+        pendingFlashData.Clear();
+        classAttrInits.Clear();
+        enumClassNames.Clear();
+
+        foreach (var t in new[] { "uint8", "uint16", "uint32", "int8", "int16", "int32", "int" })
+            intrinsicNames.Add(t);
+        intrinsicNames.Add("print");
+        intrinsicNames.Add("input");
+        intrinsicNames.Add("len");
+        intrinsicNames.Add("sum");
+        intrinsicNames.Add("any");
+        intrinsicNames.Add("all");
+        intrinsicNames.Add("hex");
+        intrinsicNames.Add("bin");
+        intrinsicNames.Add("str");
+        intrinsicNames.Add("pow");
+        intrinsicNames.Add("zip");
+        intrinsicNames.Add("reversed");
+        intrinsicNames.Add("divmod");
+        intrinsicNames.Add("bitcast");
+        intrinsicNames.Add("gc_alloc");
+
+        // RFC 0014 family 6: `__CHIP__`, `__FREQ__`/`F_CPU`, `__TIMEBASE__` are NOT
+        // ambient constants. They answer through `from pymcu.chips import ...` in
+        // ResolveBindingLadder, where the module that asks is the module whose own
+        // import table is consulted.
 
         // Fill unannotated params/returns of outlined functions from call-site evidence
         // (safe integer-widening join) BEFORE scanning, so an unannotated helper no longer
@@ -1069,13 +1105,8 @@ public partial class IRGenerator
         // is scanned. ScanGlobals decides there and then whether an ALL-CAPS class attribute
         // folds, and it runs on the imported modules first, so a write in the entry file was
         // not yet visible when the class that owns the attribute was scanned (#272).
-        foreach (var st in mainAst.GlobalStatements) CollectWrittenClassAttributes(st);
-        foreach (var fn in mainAst.Functions) CollectWrittenClassAttributes(fn.Body);
-        foreach (var modAstForWrites in importedModules.Values)
-        {
-            foreach (var st in modAstForWrites.GlobalStatements) CollectWrittenClassAttributes(st);
-            foreach (var fn in modAstForWrites.Functions) CollectWrittenClassAttributes(fn.Body);
-        }
+        // Taken in ProgramFacts.ScanTransformed, off the same tree: nothing between there and
+        // here rewrites a statement, only the types the inference fills in.
 
         // Track which AST objects have already been scanned so that the same
         // physical module file loaded under two different qualified names
@@ -1099,6 +1130,9 @@ public partial class IRGenerator
         // cause: `MCP3008(spi, cs)`, whose class is defined in a different file from `MCP3xxx`,
         // the base it declares no `__init__` of its own and inherits from).
         var moduleScanOrder = TopologicallySortModules(importedModules);
+        RefuseClassSpelledAsModule(mainAst, importedModules);
+        RefuseRebindingAnImportedArray(mainAst, importedModules);
+        RefuseReadBeforeLocalBinding(mainAst, importedModules);
 
         foreach (var modKey in moduleScanOrder)
         {
@@ -1427,6 +1461,39 @@ public partial class IRGenerator
                         selfCall);
                 }
 
+                // What the body the user wrote binds is main's own scope, not the module's: a
+                // name assigned there without `global` is a local for the WHOLE body, even
+                // when the module has a global of that name. Recorded before the splice puts
+                // the module's statements, which do bind the global, in the same body.
+                var userBound = new HashSet<string>();
+                CollectAssignedNames(mainFuncDef.Body, userBound, intoNestedDefs: false);
+                foreach (var tr in TypeInference.WalkStatements(mainFuncDef.Body).OfType<TryStmt>())
+                    for (int h = 0; h < tr.Handlers.Count; h++)
+                        if (tr.BoundName(h) is { Length: > 0 } excName) userBound.Add(excName);
+                var userGlobalDecls = new HashSet<string>();
+                CollectGlobalDeclarations(mainFuncDef.Body, userGlobalDecls);
+                userMainLocals = userBound
+                    .Where(n => !userGlobalDecls.Contains(n) && mutableGlobals.ContainsKey(n)).ToHashSet();
+                // Python raises UnboundLocalError where such a name is read before the body
+                // assigns it. Before this rule the read silently reached the module global,
+                // so an ISR flag cleared in main (`if flag: flag = 0` with no `global`) worked
+                // by accident; now it would read an empty local and never see the ISR. Refused
+                // where the read is written. Only the first use in source order is looked at.
+                var unbound = FirstReadBeforeLocalBinding(
+                    mainFuncDef, mutableGlobals.Keys
+                        .Concat(facts.ModuleGlobalNames.TryGetValue(mainAst, out var entryNames)
+                                    ? entryNames : Enumerable.Empty<string>()).ToHashSet(),
+                    mutableGlobals.Keys.ToHashSet());
+                if (unbound is { } unboundFound)
+                {
+                    var (unboundRead, unboundInLoop) = unboundFound;
+                    currentStmtLine = unboundRead.Line;
+                    throw UserError(UnboundLocalMessage(unboundRead.Name, "main", unboundInLoop), unboundRead);
+                }
+                mainBody = mainFuncDef.Body;
+                foreach (var s in moduleInit) splicedMainStmts.Add(s);
+                foreach (var s in moduleTail) splicedMainStmts.Add(s);
+
                 // Insert AFTER the build's auto-injected `_pymcu_*` preamble (clock_init,
                 // millis_init, stdout) so module-level peripheral setup sees the final clocks
                 // and stdout, but BEFORE the user's own main body.
@@ -1738,7 +1805,7 @@ public partial class IRGenerator
         // handler's `except X as e` reads, so every raise in a library records its message (or
         // clears the word when it has none), and so does the divide-by-zero guard. A library that
         // raises nothing and divides nothing emits none of it: the stores sit at the raise sites.
-        programRecordsRaiseMessages = programBindsExceptionObject || programReportsRaiseMessage
+        programRecordsRaiseMessages = facts.BindsExceptionObject || programReportsRaiseMessage
             || LibraryMode;
         programHasDynamicRaiseMessage = programRecordsRaiseMessages
             && ProgramHasDynamicRaiseMessage(mainAst, importedModules.Values);
@@ -1770,22 +1837,50 @@ public partial class IRGenerator
         // with an init needs. A program without one lowers exactly as it always did.
         //
         // Only the ORDER OF LOWERING changes. Emission order is restored below.
-        // Observer-mode resolution. The last point at which every AST rewrite that BINDS a
+        // Name resolution. The last point at which every AST rewrite that BINDS a
         // name has happened (the async and namedtuple transforms, the loop-else desugar and
         // the module-level splice into main) and the first at which nothing has been lowered
         // yet. It decides each name's binding once and compares its key against the ladder's;
-        // nothing downstream reads it. Off unless PYMCU_RESOLVE_OBSERVE=1.
-        if (NameResolution.Enabled)
+        // the sites it decides read it, and PYMCU_RESOLVE_OBSERVE=1 prints where the ladder
+        // disagrees with it.
         {
             nameResolution = new NameResolution();
             // The module GLOBALS come from each module's top-level statements, not from
             // functionsToCompile: a module whose top level needs no __module_init has no
             // entry there at all, and its globals would go unseen.
-            nameResolution.AddModuleLevel("", mainAst);
+            IReadOnlySet<string> NestedNames(ProgramNode m)
+                => facts.NestedModuleBindings.TryGetValue(m, out var l)
+                    ? l.Select(b => b.Name).ToHashSet() : new HashSet<string>();
+            IEnumerable<string> SlotNames(ProgramNode m)
+                => classAttrInits.TryGetValue(m, out var inits)
+                    ? inits.OfType<AssignStmt>().Select(a => a.Target).OfType<VariableExpr>()
+                        .Select(v => v.Name)
+                    : Enumerable.Empty<string>();
+            nameResolution.AddModuleLevel("", mainAst, NestedNames(mainAst), SlotNames(mainAst));
             foreach (var modAst in importedModules.Values)
                 nameResolution.AddModuleLevel(
-                    astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst);
+                    astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst,
+                    NestedNames(modAst), SlotNames(modAst));
+            nameResolution.SetForwardedParam(k =>
+                variableAliases.TryGetValue(k, out var target) && target != null
+                && !valueTrackingAliases.Contains(k));
+            if (mainBody != null)
+                nameResolution.SetUserMain(mainBody, splicedMainStmts, () => userMainStmt);
             nameResolution.Build(functionsToCompile);
+            // The frames of @inline callees: a prefix names its callee by FunctionDef.Name, and
+            // the key (module prefix + name) the callee was registered under carries its module.
+            nameResolution.BuildInline(inlineFunctions
+                .Where(kv => kv.Value != null)
+                .Select(kv => new FunctionEntry
+                {
+                    Func = kv.Value!,
+                    Prefix = kv.Key.EndsWith(kv.Value!.Name, StringComparison.Ordinal)
+                        ? kv.Key[..^kv.Value!.Name.Length] : "",
+                }));
+            nameResolution.BuildAllDefs("", mainAst.GlobalStatements);
+            foreach (var modAst in importedModules.Values)
+                nameResolution.BuildAllDefs(
+                    astToCanonicalPrefix.TryGetValue(modAst, out var dp) ? dp : "", modAst.GlobalStatements);
         }
 
         var lowered = new Function?[functionsToCompile.Count];
@@ -1829,7 +1924,7 @@ public partial class IRGenerator
             if (fn != null)
                 irProgram.Functions.Add(fn);
 
-        nameResolution?.ReportTotals();
+        if (NameResolution.Enabled) nameResolution?.ReportTotals();
 
         // The report flags are AST-level: a raise with a message inside an imported but
         // never-called function sets them even though nothing reachable can record one.
@@ -1987,7 +2082,7 @@ public partial class IRGenerator
         // duration and must read zero at boot, with no need to trace the
         // object graph back to a module-level root or to recognise a
         // compiler-minted token by its spelling.
-        foreach (var name in boundNames)
+        foreach (var name in automaticLocalNames)
         {
             irProgram.AutomaticLocals.Add(name);
             // boundNames qualifies a binding made directly in the synthesized
@@ -2256,27 +2351,22 @@ public partial class IRGenerator
         // constant tables count as compile-time bindings -- a Variable read
         // of a name whose value the generator already knows is a placeholder
         // read, never a demand for runtime storage.
+        // The binding tables are read through the record below, not directly: a frame's
+        // facts are noted when the frame is forgotten (ForgetExpansionFrame) and once more
+        // here, for whatever the program's last frames still hold.
+        // A name that some instruction stores a run-time value to owns storage, whatever
+        // fact a frame held about it: the frames that bound it to a constant and the ones
+        // that wrote it at run time are all in the IR, so the decision does not depend on
+        // which expansion came last.
+        RecordCompileTimeFacts(null);
+        var runtimeWritten = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fnW in irProgram.Functions)
+            foreach (var insW in fnW.Body)
+                Verifier.CollectRuntimeWrites(insW, runtimeWritten);
+        foreach (var w in runtimeWritten.ToList())
+            if (w.StartsWith("main.")) runtimeWritten.Add(w[5..]);
         bool IsCompileTimeOnly(string n) =>
-            instanceClasses.ContainsKey(n)
-            || slotInstances.ContainsKey(n)
-            || constSequenceBindings.ContainsKey(n)
-            || dictLiteralBindings.ContainsKey(n)
-            || setLiteralBindings.ContainsKey(n)
-            || listLiteralParams.ContainsKey(n)
-            || arrayLiteralElements.ContainsKey(n)
-            || namedTupleElements.ContainsKey(n)
-            || instanceArrayClass.ContainsKey(n)
-            || noneValuedNames.Contains(n)
-            || constantVariables.ContainsKey(n)
-            || constantAddressVariables.ContainsKey(n)
-            || floatConstantVariables.ContainsKey(n)
-            || localConstantValues.ContainsKey(n)
-            || strConstantVariables.ContainsKey(n)
-            || runtimeStrVars.ContainsKey(n)
-            || bufferLogicalLen.ContainsKey(n)
-            || multiStrVariables.ContainsKey(n)
-            || multiStrCandidates.ContainsKey(n)
-            || FunctionObject(n);
+            (compileTimeRecorded.Contains(n) && !runtimeWritten.Contains(n)) || FunctionObject(n);
 
         // A name spelled "main.x" is the module global "x" -- the twin rule
         // one-storage-key already encodes. Bindings file under either spelling
@@ -2695,9 +2785,63 @@ public partial class IRGenerator
     /// </summary>
     private string QualifyBoundName(string bareName)
     {
-        string key = QualifyBoundNameCore(bareName);
-        ObserveResolution("QualifyBoundName", bareName, key);
-        return key;
+        // Every binding is lowered inside a function (main holds the module level): with no
+        // frame at all the ladder has no spelling, and the pass answers or the compiler stops.
+        return KeyDecidedByPass("QualifyBoundName", bareName,
+            () => string.IsNullOrEmpty(currentInlinePrefix) && string.IsNullOrEmpty(currentFunction)
+                ? null : QualifyBoundNameCore(bareName));
+    }
+
+    /// <summary>
+    /// The module's top level: `main` (which holds the entry file's) or a module's init.
+    /// Every other function binds a name as its own local unless it declares it `global`.
+    /// </summary>
+    private bool AtModuleLevelScope => currentFunction == "main"
+        || currentFunction.EndsWith("___module_init", StringComparison.Ordinal);
+
+    /// <summary>
+    /// True while a statement the user wrote in the body of the entry file's explicit
+    /// `def main()` is being lowered and <paramref name="name"/> is one that body binds
+    /// without `global`: main's own local, whatever module global shares the spelling.
+    /// </summary>
+    private bool IsUserMainLocal(string name) =>
+        userMainStmt && currentFunction == "main" && string.IsNullOrEmpty(currentInlinePrefix)
+        && userMainLocals.Contains(name);
+
+    /// <summary>
+    /// The key the "this name is bound" bookkeeping files a binding under: the binding's own
+    /// key, so a module global, a constant of an imported module and a name a function
+    /// declares `global` are filed under the module-global spelling every read of them uses,
+    /// not under `fn.x` or `inlineN.f.x`, which name no storage. This is not a storage key.
+    /// <paramref name="frameKey"/> is the function- or expansion-qualified spelling.
+    /// </summary>
+    private string? BookkeepingKey(string bareName, string frameKey)
+    {
+        // `global x` in a method names the MODULE's x: the prefix a method carries holds its class.
+        if (globalsDeclaredInFrame.Contains(currentFunction + "|" + currentInlinePrefix + "|" + bareName))
+            return OwnModulePrefix() + bareName;
+        if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
+            return frameKey;
+        // The top level of a module: its init function, the synthesized main of a script, or the
+        // statements spliced into an explicit main (the user's own statements are main's scope).
+        // A name it binds is the module's only when the module's facts say so, and the pass
+        // reads the same facts: it answers every such name, so reaching here is a desync.
+        bool topLevel = currentFunction.EndsWith("___module_init", StringComparison.Ordinal)
+            || (currentFunction == "main" && (mainBody == null || !userMainStmt));
+        if (topLevel && moduleGlobalNamesByPrefix.TryGetValue(currentModulePrefix ?? "", out var mod)
+            && mod.Contains(bareName))
+            return null;
+        return frameKey;
+    }
+
+    // Every name binding lands here. boundNames is the undefined-name check's set, filed under
+    // BookkeepingKey; automaticLocalNames keeps the frame-qualified spelling the backend's
+    // "static by exclusion" rule (program.AutomaticLocals) was always fed, which must not
+    // gain a global's own key.
+    private void MarkBound(string frameKey, string? bookKey = null)
+    {
+        automaticLocalNames.Add(frameKey);
+        boundNames.Add(bookKey ?? frameKey);
     }
 
     private string QualifyBoundNameCore(string bareName)
@@ -2708,7 +2852,8 @@ public partial class IRGenerator
         {
             if ((currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
-                && mutableGlobals.ContainsKey(currentModulePrefix + bareName))
+                && mutableGlobals.ContainsKey(currentModulePrefix + bareName)
+                && !IsUserMainLocal(bareName))
                 return currentModulePrefix + bareName;
             return currentFunction + "." + bareName;
         }
@@ -2730,28 +2875,207 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// The key a key-only site uses: the name-resolution pass's answer when it gives one, the
+    /// ladder's when it declines. With the observer on, the ladder is also run and compared, so
+    /// a disagreement is still printed.
+    /// </summary>
+    private string KeyDecidedByPass(string site, string bare, Func<string?> ladder)
+    {
+        // A ladder answers null where it has no spelling for the name: the pass declined and
+        // nothing else knows the name either, which is a gap in the pass.
+        string NoSpelling() => throw new InvalidOperationException(
+            $"the name-resolution pass declined '{bare}' in '{currentFunction}' "
+            + $"(expansion '{currentInlinePrefix}') and the ladder has no spelling for it ({site})");
+        if (nameResolution == null) return ladder() ?? NoSpelling();
+        string? decided = nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+            currentInlinePrefix, bare);
+        if (!NameResolution.Enabled) return decided ?? ladder() ?? NoSpelling();
+        string? ladderKey = ladder();
+        if (ladderKey != null) ObserveResolution(site, bare, ladderKey, decided);
+        return decided ?? ladderKey ?? NoSpelling();
+    }
+
+    /// <summary>
     /// Hands one ladder decision to the observer, with the ambient scope it was taken in.
     /// A no-op unless PYMCU_RESOLVE_OBSERVE=1.
     /// </summary>
-    private void ObserveResolution(string site, string bare, string ladderKey)
+    private void ObserveResolution(string site, string bare, string ladderKey, string? decided = null)
     {
-        if (nameResolution == null) return;
+        if (nameResolution == null || !NameResolution.Enabled) return;
+        // A read the ladder forwards through a value-tracking alias (`v = a.base`, then `v`
+        // reads `a_base`) lands on the copy's source: the binding is the one the pass names.
+        decided ??= nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+                                           currentInlinePrefix, bare);
+        if (decided != null && decided != ladderKey && valueTrackingAliases.Contains(decided)
+            && FollowAliases(decided) == ladderKey)
+            ladderKey = decided;
         nameResolution.Observe(site, currentModulePrefix ?? "", currentFunction,
                                currentInlinePrefix, bare, ladderKey,
                                currentSourceFile, currentStmtLine);
     }
 
+    // True while a STORE asks the read path whether the target is a write-through alias. The
+    // answer is kept only when it is the expansion's own slot or such an alias, so a read-path
+    // key that differs from the store's is not a disagreement about where the store lands.
+    private bool storeTargetProbe;
+
     private Val? ResolveBindingCore(string name, PyMCU.Frontend.ASTNode? at, bool probe)
     {
+        // Step one: the binding the name-resolution pass chose. Step two: what that binding
+        // holds. A store's probe of the read path, and a name the pass or the value tables do
+        // not settle, go to the ladder.
+        if (nameResolution != null && !storeTargetProbe
+            && nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+                                      currentInlinePrefix, name) is { } key)
+        {
+            var held = BindingValue(key, name, out string? why);
+            if (held != null)
+            {
+                nameResolution.Tally("decided.ResolveBinding");
+                if (NameResolution.Enabled)
+                {
+                    // A ladder that refuses the name is a disagreement too: the pass answered it.
+                    Val? ladder; string? ladderThrew = null;
+                    try { ladder = ResolveBindingLadder(name, at, probe); }
+                    catch (Exception e) when (e is not OutOfMemoryException) { ladder = null; ladderThrew = e.GetType().Name; }
+                    if (ladder is Variable lv) ObserveResolution("ResolveBinding", name, lv.Name);
+                    if (ladderThrew != null || !held.Equals(ladder))
+                    {
+                        string line = $"[rb-value] {currentSourceFile}:{currentStmtLine}: '{name}' key={key} ladder={ladderThrew ?? ladder?.ToString()} held={held}"
+                            + $" scope=fn:{currentFunction} mod:{currentModulePrefix} inline:{currentInlinePrefix}";
+                        Logger.Tool("resolve-observe", line);
+                        if (Environment.GetEnvironmentVariable("PYMCU_RESOLVE_OBSERVE_FILE") is { Length: > 0 } sink)
+                            File.AppendAllText(sink, line + "\n");
+                    }
+                }
+                return held;
+            }
+            nameResolution.Tally("ladder.ResolveBinding." + why);
+        }
         // The observer watches the READ path too: whichever Variable the ladder answers with
         // is the key this read will load from.
-        if (nameResolution != null)
+        if (nameResolution != null && NameResolution.Enabled && !storeTargetProbe)
         {
             var observed = ResolveBindingLadder(name, at, probe);
             if (observed is Variable ov) ObserveResolution("ResolveBinding", name, ov.Name);
             return observed;
         }
         return ResolveBindingLadder(name, at, probe);
+    }
+
+    /// <summary>
+    /// Step two of resolving a name: what the binding the name-resolution pass chose
+    /// (<paramref name="key"/>) currently holds, read from the value tables under that one key.
+    /// Null, with the reason, when the ladder holds a table under another spelling of the name
+    /// that it consults first or instead; those are left to the ladder.
+    /// </summary>
+    private Val? BindingValue(string key, string name, out string? declined)
+    {
+        declined = null;
+        bool inline = !string.IsNullOrEmpty(currentInlinePrefix);
+        if (IsAmbientFactName(name)) { declined = "chip-fact"; return null; }
+        if (loopFunctionAliases.ContainsKey(name)) { declined = "loop-function-alias"; return null; }
+        if (globals.ContainsKey(name) && key != name) { declined = "symbol-under-bare-spelling"; return null; }
+        if (mutableGlobals.ContainsKey(key) && (InlineScopeShadows(name) || ShadowingFrameKey(name) != null)) { declined = "inline-scope-shadows"; return null; }
+        if (IsUserMainLocal(name)) { declined = "user-main-local"; return null; }
+        // A constant filed under the bare or the module-qualified spelling beats the frame's
+        // own slot in the ladder, and the pass's key names neither.
+        if (key != name && !mutableGlobals.ContainsKey(key)
+            && (constantVariables.ContainsKey(name)
+                || constantVariables.ContainsKey((currentModulePrefix ?? "") + name)))
+        {
+            string ownFrameKey = currentFunction + "." + name;
+            bool ownFrame = !inline && key == ownFrameKey;
+            string modPrefix = currentModulePrefix ?? "";
+            if (ownFrame && mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name) && !IsUserMainLocal(name)
+                && !(ShadowingFrameKey(name) is { } sfk && bytearrayParams.Contains(sfk))
+                && !currentFunctionGlobals.Contains(name) && !constantVariables.ContainsKey(ownFrameKey)
+                && currentFunction != "main" && variableTypes.ContainsKey(ownFrameKey))
+            {
+                // A parameter or local of a plain function shadows the module global of its name
+                // (the ladder's mutable-global rung): the frame's own slot answers, constants
+                // filed under the global's spelling belong to the global.
+            }
+            else if (ownFrame && (currentFunction == "main" || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
+                     && !mutableGlobals.ContainsKey(name) && !mutableGlobals.ContainsKey(modPrefix + name))
+            {
+                // A module level has no frame of its own: a constant it binds is filed under the
+                // module's spelling of the name (the entry file's is the bare one).
+                if (constantVariables.TryGetValue(modPrefix + name, out int ownConst)) return new Constant(ownConst);
+                if (modPrefix.Length == 0 && constantVariables.TryGetValue(name, out int bareConst)) return new Constant(bareConst);
+                declined = "constant-under-other-spelling"; return null;
+            }
+            else { declined = "constant-under-other-spelling"; return null; }
+        }
+        if (inline && key != currentInlinePrefix + name
+            && (constantVariables.ContainsKey(currentInlinePrefix + name)
+                || variableTypes.ContainsKey(currentInlinePrefix + name)))
+        { declined = "inline-slot-under-other-key"; return null; }
+
+        if (floatConstantVariables.TryGetValue(key, out double f)) return new FloatConstant(f);
+        // A module-level const[float] is held in its own table, under the pass's key too.
+        if (floatModuleConstants.TryGetValue(key, out double moduleFloat)) return new FloatConstant(moduleFloat);
+        if (globals.TryGetValue(key, out var sym))
+            return sym.IsMemoryAddress ? new MemoryAddress(sym.Value, sym.Type) : new Constant(sym.Value);
+        if (mutableGlobals.TryGetValue(key, out var gt)) return new Variable(key, gt);
+        if (constantVariables.TryGetValue(key, out int c)) return new Constant(c, ResolveStrConstant(key));
+        if (inline && constantAddressVariables.TryGetValue(key, out int a))
+            return new MemoryAddress(a, variableTypes.TryGetValue(key, out var adt) ? adt : DataType.UINT8);
+        if (ResolveStrConstant(key) is { } text)
+        {
+            if (!stringLiteralIds.TryGetValue(text, out int id))
+            {
+                id = nextStringId++;
+                stringLiteralIds[text] = id;
+                stringIdToStr[id] = text;
+            }
+            return new Constant(id, text);
+        }
+        if (variableAliases.ContainsKey(key))
+        {
+            // A read forwarded through a value-tracking alias lands on the copy's source, the
+            // way the ladder walks the chain for a frame-qualified key.
+            string frameKey = inline ? currentInlinePrefix + name : currentFunction + "." + name;
+            if (key != frameKey) { declined = "value-tracking-alias"; return null; }
+            string resolved = key;
+            for (int depth = 0; key.Count(ch => ch == '.') >= 2 && depth < 20; depth++)
+            {
+                if (!variableAliases.TryGetValue(resolved, out string? next)) break;
+                if (Temporary.IsScratchName(next))
+                {
+                    if (constantVariables.TryGetValue(next, out int tv)) return new Constant(tv);
+                    if (constantAddressVariables.TryGetValue(next, out int ta))
+                        return new MemoryAddress(ta, variableTypes.TryGetValue(next, out var tdt) ? tdt : DataType.UINT16);
+                    break;
+                }
+                resolved = next;
+            }
+            if (resolved != key)
+            {
+                if (constantVariables.TryGetValue(resolved, out int lv)) return new Constant(lv);
+                if (constantAddressVariables.TryGetValue(resolved, out int la))
+                    return new MemoryAddress(la, variableTypes.TryGetValue(resolved, out var ldt) ? ldt : DataType.UINT16);
+                return new Variable(resolved, variableTypes.TryGetValue(resolved, out var rt) ? rt
+                    : mutableGlobals.TryGetValue(resolved, out var rg) ? rg : DataType.UINT8);
+            }
+        }
+        if (variableTypes.TryGetValue(key, out var vt)) return new Variable(key, vt);
+        // A binding the generator holds in a table of its own (an instance, a literal
+        // sequence, a dict or set, a value-tracking alias) has no scalar type filed under its
+        // key, and the ladder's last rung answers the key itself as an eight-bit variable.
+        // A name nothing files is a typo or a probe, and its diagnostic is the ladder's.
+        string slotKey = inline ? currentInlinePrefix + name : currentFunction + "." + name;
+        if (name != "self" && IsNameKnownSomewhere(key, name, builtinsCount: false))
+        {
+            bool atModuleLevel = !inline
+                && (currentFunction == "main" || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
+            if (key == slotKey && !(atModuleLevel && ArrayKey(name) != null))
+                return new Variable(key, DataType.UINT8);
+            if (!LocalScopeBinds(name) && ModuleGlobalKey(name) == key)
+                return new Variable(key, DataType.UINT8);
+        }
+        declined = "key-unfiled";
+        return null;
     }
 
     private Val? ResolveBindingLadder(string name, PyMCU.Frontend.ASTNode? at, bool probe)
@@ -2825,7 +3149,7 @@ public partial class IRGenerator
         // A real function's buffer parameter is the same case: it lives in bytearrayParams,
         // not variableTypes, so the parameter check below never saw it and `hlp(buf)` inside
         // `def f(buf: bytearray)` handed hlp the module's `buf`.
-        if (mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name)
+        if (mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name) && !IsUserMainLocal(name)
             && !(ShadowingFrameKey(name) is { } fk && bytearrayParams.Contains(fk)))
         {
             if (!string.IsNullOrEmpty(currentFunction))
@@ -3305,7 +3629,87 @@ public partial class IRGenerator
             return new Variable(chased, type);
         }
 
+        // A module global the frame does not bind (an array, a buffer, a literal sequence or
+        // set the module holds) has its storage under the module's own key. The
+        // frame-qualified spelling below names nothing: no instruction is written against it,
+        // and the name-resolution pass spells the global.
+        // The module level (`main`, a module's init) has no frame of its own: the buffer it
+        // binds IS the global, whatever the frame-qualified spelling says.
+        bool atModuleLevel = string.IsNullOrEmpty(currentInlinePrefix)
+            && (currentFunction == "main"
+                || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
+            && !IsUserMainLocal(name);
+        if (atModuleLevel && ArrayKey(name) is { } moduleArrayKey)
+            return new Variable(moduleArrayKey, type);
+        if (!LocalScopeBinds(name) && !variableTypes.ContainsKey(finalLocalName)
+            && ModuleGlobalKey(name) is { } globalKey)
+            return new Variable(globalKey, type);
+
         return new Variable(finalLocalName, type);
+    }
+
+    /// <summary>
+    /// The key of the global of the module being lowered that <paramref name="name"/> names
+    /// without a scalar slot of its own: an array or buffer, wherever it was filed (a module's
+    /// arrays are kept under the bare name), or any other name the module's top level binds.
+    /// </summary>
+    private string? ArrayKey(string name)
+    {
+        string prefix = currentModulePrefix ?? "";
+        if (arraySizes.ContainsKey(prefix + name)) return prefix + name;
+        string own = OwnModulePrefix();
+        if (own.Length > 0 && arraySizes.ContainsKey(own + name)) return own + name;
+        // `from ma import _buf` names the array ma filed under its own key.
+        if (TryImportedAlias(name, out var imported) && imported != null)
+        {
+            string viaImport = imported.Replace('.', '_') + "_" + AliasOriginal(name);
+            if (arraySizes.ContainsKey(viaImport)) return viaImport;
+        }
+        return arraySizes.ContainsKey(name) ? name : null;
+    }
+
+    /// <summary>The storage `pymcu.arena` keeps its bytes in: that module's own `_arena`.</summary>
+    private string ArenaArrayKey => arraySizes.ContainsKey("pymcu_arena__arena") ? "pymcu_arena__arena" : "_arena";
+
+    /// <summary>
+    /// The prefix of the module whose code is being lowered, without the class a method adds
+    /// (<c>ma_Dev_</c> is a method of <c>ma</c>); the entry file's is empty. A module's arrays
+    /// are filed under it, as its scalars are.
+    /// </summary>
+    private string OwnModulePrefix() => ModulePrefixOfKey(currentModulePrefix ?? "");
+
+    /// <summary>
+    /// The module prefix a frame spelling (<c>ma_put</c>, <c>ma_Dev_</c>) starts with: the
+    /// longest registered module's, or empty for the entry file.
+    /// </summary>
+    private string ModulePrefixOfKey(string cur)
+    {
+        string best = "";
+        foreach (var m in modules.Keys)
+        {
+            string mp = m.Replace('.', '_') + "_";
+            if (mp.Length > best.Length && cur.StartsWith(mp, StringComparison.Ordinal)) best = mp;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// The array a bare name written in <paramref name="frame"/> (a function-qualified spelling
+    /// such as <c>ma_put</c>) names: the frame's module's own, else the frame being lowered's.
+    /// </summary>
+    private string? ArrayKeyIn(string frame, string bare)
+    {
+        string own = ModulePrefixOfKey(frame);
+        if (own.Length > 0 && arraySizes.ContainsKey(own + bare)) return own + bare;
+        return ArrayKey(bare);
+    }
+
+    private string? ModuleGlobalKey(string name)
+    {
+        string prefix = currentModulePrefix ?? "";
+        if (ArrayKey(name) is { } arrayKey) return arrayKey;
+        return moduleGlobalNamesByPrefix.TryGetValue(prefix, out var bound) && bound.Contains(name)
+            ? prefix + name : null;
     }
 
     /// <summary>
@@ -3935,7 +4339,7 @@ public partial class IRGenerator
     /// import alike. A handler in a library the program never calls still counts: the decision
     /// is taken before dead code is eliminated, so it errs towards emitting the store rather
     /// than towards a read of a word nothing ever wrote.
-    private static (bool CatchAll, HashSet<string> Types) BoundHandlerTypes(
+    internal static (bool CatchAll, HashSet<string> Types) BoundHandlerTypes(
         PyMCU.Frontend.ProgramNode main,
         IEnumerable<PyMCU.Frontend.ProgramNode> imported)
     {
@@ -3977,7 +4381,7 @@ public partial class IRGenerator
         return (all, types);
     }
 
-    private static bool ProgramBindsExceptionObject(
+    internal static bool ProgramBindsExceptionObject(
         PyMCU.Frontend.ProgramNode main,
         IEnumerable<PyMCU.Frontend.ProgramNode> imported)
     {
@@ -4631,6 +5035,13 @@ public partial class IRGenerator
         }
 
         var body = new Block();
+        // A class-body buffer (`_a = bytearray(4)` under `class K:`) is registered by lowering its
+        // initializer, so an installed class that owns one runs just that: without it `self._a[i]`
+        // has no array behind it.
+        if (classAttrInits.TryGetValue(modAst, out var classInit))
+            foreach (var st in classInit)
+                if (st is AssignStmt { Value: CallExpr { Callee: VariableExpr { Name: "bytearray" } } })
+                    body.Statements.Add(st);
         foreach (var st in modAst.GlobalStatements)
         {
             var (name, type, init) = BindingOf(st);
@@ -4638,7 +5049,7 @@ public partial class IRGenerator
             if (IsTopLevelPureDeclaration(st)) continue;
             if (IsCompileTimeOrBufferInit(type, init)) continue;
             string key = prefix + name;
-            if (globals.ContainsKey(key) || moduleSramArrays.Contains(name)) continue;
+            if (globals.ContainsKey(key) || moduleSramArrays.Contains(key)) continue;
             // An instance holds state only through the fields its constructor sets: one whose
             // __init__ sets none (`machine.mem8`, `__CHIP__`, whose attributes are class-level
             // compile-time facts) has nothing to write, and constructing it anyway added a call
@@ -4666,7 +5077,7 @@ public partial class IRGenerator
             var (name, type, init) = BindingOf(st);
             if (name == null || init == null || IsCompileTimeOrBufferInit(type, init)) continue;
             string key = prefix + name;
-            if (globals.ContainsKey(key) || moduleSramArrays.Contains(name)) continue;
+            if (globals.ContainsKey(key) || moduleSramArrays.Contains(key)) continue;
             bool holdsState = instanceClasses.TryGetValue(key, out var nestedCls)
                 ? ConstructorSetsFields(nestedCls)
                 : mutableGlobals.ContainsKey(key);

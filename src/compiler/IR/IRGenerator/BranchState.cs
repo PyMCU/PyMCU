@@ -238,6 +238,37 @@ public partial class IRGenerator
         RestoreInto(optionalTagSlots, s.OptionalTagSlots);
     }
 
+    /// <summary>
+    /// The binding maps a frame owns, as one list: an inline expansion (or any rebinding of
+    /// a scope prefix) forgets every key under its prefix in all of them (CleanCtState), so a
+    /// fact recorded by one expansion cannot be read by the next one that reuses the spelling.
+    /// Same tables as TakeBranchState, minus two that are not facts about a frame's values:
+    /// multiStrCandidates is seeded by the pre-scan before the frame opens, and
+    /// optionalTagSlots is storage that outlives the frame's binding.
+    /// CompileTimeOnlyNames no longer reads the binding tables after lowering: each frame notes
+    /// its facts when it is forgotten (ForgetExpansionFrame), so purging a frame's tables does
+    /// not change which names the .mir lists as compile-time-only.
+    /// </summary>
+    private IEnumerable<System.Collections.IDictionary> ScopedFactMaps() => new System.Collections.IDictionary[]
+    {
+        constantVariables, floatConstantVariables, constantAddressVariables, tempRanges,
+        runtimePtrVars, bufferPairLen, strConstantVariables, multiStrVariables, variableAliases,
+        instanceClasses, maybeInstanceClasses, producedInstanceClasses, fieldClasses,
+        arrayViewBase, arrayViewOffset, loopFunctionAliases, argumentOrigin,
+        listLiteralParamScopes, constSequenceBindings, listVarElemTypes, listInnerElemTypes,
+        funcrefReturnTypes, instanceArrayStride, lambdaFunctionsMap, lambdaVariableNames,
+        typingOnlyValues, narrowedOptionals,
+        localConstantValues, runtimeStrVars, bufferLogicalLen, dictLiteralBindings,
+        setLiteralBindings, listLiteralParams, arrayLiteralElements, namedTupleElements,
+        slotInstances, instanceArrayClass,
+    };
+
+    private IEnumerable<HashSet<string>> ScopedFactSets() => new[]
+    {
+        noneValuedNames, tupleBoundNames, valueTrackingAliases, writeThroughAliases,
+        rangeBoundSequences, typingOnlyNames, scalarMaskedNames,
+    };
+
     private static void RestoreInto<T>(Dictionary<string, T> live, Dictionary<string, T> snap)
     {
         live.Clear();

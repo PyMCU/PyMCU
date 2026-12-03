@@ -96,6 +96,12 @@ public class WalkStatementsGuardTests
         ("ProvenDivisors.cs", "ScanWholeProgramConstantDivisors"),
         ("ProvenScalarReturn.cs", "ComputeFunctionsReturnProvenScalar"),
 
+        // Names a class or module can name, node kind by node kind: a nested def and a class
+        // body are entered on purpose, and a kind it does not list makes the answer "unknown"
+        // (a refusal), which a flat statement walk cannot say.
+        ("NameRefusals.cs", "CollectMentionedNames"),
+        ("NameRefusals.cs", "SharedSpellings"),   // class-member iteration: methods and attributes
+
         // LoopVarLiveness walks AST NODES (statements AND expressions, with a skip
         // boundary for nested scopes) -- a different granularity than a statement list.
         ("LoopVarLiveness.cs", "AstChildren"),

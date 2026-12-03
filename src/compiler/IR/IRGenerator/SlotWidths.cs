@@ -187,7 +187,7 @@ public partial class IRGenerator
         if (!WidthSeeds.IsInt(t) || value is NoneVal) return;
         Logger.Verbose("width", $"'{key}' returns a {t.ToString().ToLower()} with no return type: "
             + "compiling again with it declared");
-        WidthSeeds!.Require(key, t);
+        WidthSeeds!.Require(key, t, currentSourcePath, currentStmtLine);
     }
 
     /// The store checks of Emit: a Copy or an AugAssign into a registered slot.
@@ -324,14 +324,14 @@ public partial class IRGenerator
         {
             Logger.Verbose("width", $"'{key}' is {slot.ToString().ToLower()} and is stored a float: "
                 + "compiling again with it a float");
-            WidthSeeds!.Require(key, DataType.FLOAT);
+            WidthSeeds!.Require(key, DataType.FLOAT, currentSourcePath, currentStmtLine);
             return;
         }
         var want = PyMCU.Common.WidthSeeds.Join(slot, need);
         if (want == slot) return;   // nothing wider holds it (uint32 with a sign)
         Logger.Verbose("width", $"'{key}' is {slot.ToString().ToLower()} and is stored "
             + $"{want.ToString().ToLower()}: compiling again with it wider");
-        WidthSeeds!.Require(key, want);
+        WidthSeeds!.Require(key, want, currentSourcePath, currentStmtLine);
     }
 
     // `<class key>.<field>` of every field whose width no write annotated.

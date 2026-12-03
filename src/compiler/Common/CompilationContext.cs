@@ -51,6 +51,13 @@ public class CompilationContext(CompilerOptions options)
     public HashSet<string> LoadingModules { get; } = [];
     public ProgramNode? RootAst { get; set; }
 
+    // What the whole-program scans learned from the tree before the transforms ran; the
+    // generator finishes it once they have.
+    public PyMCU.IR.IRGenerator.ProgramFacts? ProgramFacts { get; set; }
+
+    // The generator the AST transform phase prepared; IR generation lowers with the same instance.
+    public PyMCU.IR.IRGenerator.IRGenerator? IrGenerator { get; set; }
+
     // IR State
     public ProgramIR? IntermediateRepresentation { get; set; }
 
@@ -71,6 +78,9 @@ public class CompilationContext(CompilerOptions options)
     // (see WidthSeeds). IrGenerationPhase sets RerunWithWiderSlots when this run recorded a
     // wider one, and the driver then starts the compilation over instead of going on.
     public WidthSeeds WidthSeeds { get; set; } = new();
+
+    // Shared the same way: the text of a file reads to the same tokens in every run.
+    public ParseCache ParseCache { get; set; } = new();
     public bool RerunWithWiderSlots { get; set; }
-    public bool RerunAllowed { get; set; } = true;
+    public bool RerunAllowed => !WidthSeeds.Diverged;
 }

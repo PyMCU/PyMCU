@@ -70,7 +70,7 @@ public partial class IRGenerator
     // its subtree are left out entirely. A node class this switch does not know has no
     // children as far as the scan is concerned, which errs on "not read" -- the pre-fix
     // behaviour -- and never on a wrong store.
-    private static IEnumerable<ASTNode> AstNodes(ASTNode root, bool descendIntoFunctions, ASTNode? skip = null)
+    internal static IEnumerable<ASTNode> AstNodes(ASTNode root, bool descendIntoFunctions, ASTNode? skip = null)
     {
         var stack = new Stack<ASTNode>();
         stack.Push(root);

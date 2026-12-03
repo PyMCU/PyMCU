@@ -106,7 +106,8 @@ public partial class IRGenerator
             bool frameBound = owner != "main"
                 && !owner.EndsWith("___module_init", StringComparison.Ordinal)
                 && FrameKeyBinds(key);
-            if (!frameBound && arraySizes.ContainsKey(bareSuffix)) { storageKey = bareSuffix; return true; }
+            if (!frameBound && ArrayKeyIn(owner, bareSuffix) is { } ownerArray)
+            { storageKey = ownerArray; return true; }
             // The bare suffix may not be the array itself but an ALIAS of one, minted
             // under its bare spelling: a plain local buffer alias inside an explicit
             // `def main():` (not the synthesized module entry -- ScanGlobals never
@@ -120,7 +121,7 @@ public partial class IRGenerator
             // probe 729 read back argEvaluated=Variable("main.alias"), unresolved,
             // and the call site fell back to copying the name's own unbacked
             // scalar slot (a silent 0 for CPython's 10) before this chase existed.
-            if (!frameBound && !arraySizes.ContainsKey(bareSuffix)
+            if (!frameBound && ArrayKeyIn(owner, bareSuffix) == null
                 && variableAliases.ContainsKey(bareSuffix))
                 return TryResolveArrayStorageKey(bareSuffix, out storageKey);
         }
@@ -196,7 +197,7 @@ public partial class IRGenerator
             string initKey = mp + "__module_init." + suffix;
             if (arraySizes.ContainsKey(initKey)) return initKey;
         }
-        if (arraySizes.ContainsKey(suffix)) return suffix;
+        if (ArrayKeyIn(fnQualified, suffix) is { } moduleArray) return moduleArray;
         if (arraySizes.ContainsKey("main." + suffix)) return "main." + suffix;
         return fnQualified;
     }
@@ -943,8 +944,8 @@ public partial class IRGenerator
         string bare = dot >= 0 ? @base[(dot + 1)..] : @base;
         // Same veto the flash-table materialisation applies: no writes beyond the
         // annotated declaration that created the values.
-        return nameWriteCounts.GetValueOrDefault(bare)
-            <= (annAssignValueNames.Contains(bare) ? 1 : 0);
+        return facts.NameWriteCounts.GetValueOrDefault(bare)
+            <= (facts.AnnAssignValueNames.Contains(bare) ? 1 : 0);
     }
 
     /// <summary>
@@ -1013,7 +1014,7 @@ public partial class IRGenerator
         if (reverse) vals.Reverse();
         // writtenName tolerates the one annotated declaration that created the
         // sequence, the same veto the array materialisation applies.
-        int decls = annAssignValueNames.Contains(writtenName) ? 1 : 0;
+        int decls = facts.AnnAssignValueNames.Contains(writtenName) ? 1 : 0;
         if (TryMaterialiseConstTableFromValues("__forseq_" + (++sliceLoopId), writtenName,
                 vals, bindings: decls) is not { } tab) return false;
         EmitIndexedCounterLoop(stmt, new VariableExpr(tab), 0, vals.Count, 1);
@@ -1456,7 +1457,8 @@ public partial class IRGenerator
             string key = currentFunction + "." + name;
             if (arraySizes.TryGetValue(key, out int s)) { size = LogicalArrayLen(key, s); baseKey = key; }
         }
-        if (size < 0 && arraySizes.TryGetValue(name, out int s2)) { size = LogicalArrayLen(name, s2); baseKey = name; }
+        if (size < 0 && ArrayKey(name) is { } sizedModuleKey && arraySizes.TryGetValue(sizedModuleKey, out int s2))
+        { size = LogicalArrayLen(sizedModuleKey, s2); baseKey = sizedModuleKey; }
         if (size < 0)
         {
             int s3 = ResolveAliasedArraySize(name, out var b3);
@@ -2036,9 +2038,9 @@ public partial class IRGenerator
         // variableTypes. Recorded before any lowering decision, because `for i in range(...)`
         // carries no Iterable at all and would otherwise miss the shape below.
         {
-            boundNames.Add(QualifyLoopVar(stmt.VarName));
+            MarkBound(QualifyLoopVar(stmt.VarName));
             if (!string.IsNullOrEmpty(stmt.Var2Name))
-                boundNames.Add(QualifyLoopVar(stmt.Var2Name));
+                MarkBound(QualifyLoopVar(stmt.Var2Name));
         }
 
         if (stmt.Iterable != null)
@@ -3861,12 +3863,12 @@ public partial class IRGenerator
                     Emit(new LoadIndirect(listPtr, listLen));
 
                     // loop index
+                    string listIdxSerial = NextTempSerial();
                     string idxVarName = string.IsNullOrEmpty(currentInlinePrefix)
                         ? (string.IsNullOrEmpty(currentFunction)
-                            ? "__list_i" + tempCounter
-                            : currentFunction + ".__list_i" + tempCounter)
-                        : currentInlinePrefix + "__list_i" + tempCounter;
-                    tempCounter++;
+                            ? "__list_i" + listIdxSerial
+                            : currentFunction + ".__list_i" + listIdxSerial)
+                        : currentInlinePrefix + "__list_i" + listIdxSerial;
                     Variable idxVar = new Variable(idxVarName, DataType.UINT8);
                     variableTypes[idxVarName] = DataType.UINT8;
                     Emit(new Copy(new Constant(0), idxVar));

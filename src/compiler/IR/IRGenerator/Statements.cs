@@ -311,7 +311,7 @@ public partial class IRGenerator
     /// and telling a `global x` write apart from a same-named local is not worth the risk here --
     /// a name dropped by coincidence keeps the width it had.
     /// </summary>
-    private static void CollectAssignedNames(Statement? st, HashSet<string> into)
+    private static void CollectAssignedNames(Statement? st, HashSet<string> into, bool intoNestedDefs = true)
     {
         foreach (var s2 in TypeInference.WalkStatements(st))
         {
@@ -336,10 +336,137 @@ public partial class IRGenerator
                 case FunctionDef nested:
                     // The shared walk does not descend into a nested def; its bindings
                     // disqualify the same outer names they always did.
-                    CollectAssignedNames(nested.Body, into);
+                    if (intoNestedDefs) CollectAssignedNames(nested.Body, into);
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// The first use of <paramref name="name"/> in <paramref name="body"/>, in source order, when
+    /// that use is a READ (a binding that comes first answers null, and so does a name never used).
+    /// A statement's own expressions are looked at before the binding it makes (`x = x + 1`
+    /// reads first), an augmented assignment reads its target, and nested blocks follow in the
+    /// order they are written. Expressions are searched through TypeInference.WalkExpressionTree,
+    /// which does not enter tuples, lambdas or f-strings: a read hidden there is not seen.
+    /// <paramref name="inBindingLoop"/> says the read is inside a loop that binds the name further
+    /// down, where Python may run it with the name already bound. A walrus counts as a binding
+    /// and as a read of its own value.
+    /// shortcut: no flow analysis, upgrade only if a refusal is wanted for a read this misses.
+    /// </summary>
+    private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name)
+        => FirstUseOfNameIfRead(body, name, out _);
+
+    private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name, out bool inBindingLoop)
+    {
+        bool done = false;
+        // Set while the scan is inside a loop whose body binds the name.
+        bool loopBinds = false;
+        bool foundInLoop = false;
+        VariableExpr? found = null;
+
+        void Expr(Expression? e)
+        {
+            if (done || e == null) return;
+            foreach (var x in TypeInference.WalkExpressionTree(e))
+            {
+                if (x is VariableExpr v && v.Name == name) { found = v; foundInLoop = loopBinds; done = true; return; }
+                // The walk does not enter a walrus: `(n := n + 1)` reads n, then binds it.
+                if (x is WalrusExpr w)
+                {
+                    Expr(w.Value);
+                    if (done) return;
+                    if (w.VarName == name) { done = true; return; }
+                }
+            }
+        }
+        // A loop whose body binds the name can reach a read above that binding on a later
+        // pass, with the name already bound: Python runs it. The compiler binds a local where
+        // its first assignment is lowered, in source order, so the read above it would still
+        // reach the module global; the read is reported, and flagged as in such a loop.
+        bool Binds(Statement? s)
+        {
+            if (s == null) return false;
+            var set = new HashSet<string>();
+            CollectAssignedNames(s, set, intoNestedDefs: false);
+            if (set.Contains(name)) return true;
+            if (TypeInference.WalkStatements(s).OfType<TryStmt>()
+                    .Any(t => Enumerable.Range(0, t.Handlers.Count).Any(h => t.BoundName(h) == name)))
+                return true;
+            return TypeInference.WalkExpressions(new List<Statement> { s })
+                .SelectMany(TypeInference.WalkExpressionTree).OfType<WalrusExpr>()
+                .Any(w => w.VarName == name);
+        }
+        void Bind(string? n) { if (!done && n == name) done = true; }
+        void Stmts(IEnumerable<Statement>? list)
+        {
+            if (list == null) return;
+            foreach (var st in list) { if (done) return; Stmt(st); }
+        }
+        void Stmt(Statement? st)
+        {
+            if (done || st == null) return;
+            switch (st)
+            {
+                case Block b: Stmts(b.Statements); break;
+                case ExprStmt es: Expr(es.Expr); break;
+                case ReturnStmt r: Expr(r.Value); break;
+                case AssertStmt a: Expr(a.Condition); break;
+                case AssignStmt a:
+                    Expr(a.Value);
+                    if (a.Target is VariableExpr tv) Bind(tv.Name); else Expr(a.Target);
+                    break;
+                case AugAssignStmt ag:
+                    Expr(ag.Target);
+                    Expr(ag.Value);
+                    break;
+                case AnnAssign aa: Expr(aa.Value); Bind(aa.Target); break;
+                case VarDecl vd: Expr(vd.Init); Bind(vd.Name); break;
+                case TupleUnpackStmt tu:
+                    Expr(tu.Value);
+                    foreach (var t in tu.Targets) Bind(t);
+                    break;
+                case IfStmt i:
+                    Expr(i.Condition);
+                    Stmt(i.ThenBranch);
+                    foreach (var (c, eb) in i.ElifBranches) { Expr(c); Stmt(eb); }
+                    Stmt(i.ElseBranch);
+                    break;
+                case WhileStmt w:
+                    Expr(w.Condition);
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(w.Body); Stmt(w.Body); loopBinds = outer; }
+                    break;
+                case ForStmt f:
+                    Expr(f.RangeStart); Expr(f.RangeStop); Expr(f.RangeStep); Expr(f.Iterable);
+                    Bind(f.VarName); Bind(f.Var2Name);
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(f.Body); Stmt(f.Body); loopBinds = outer; }
+                    break;
+                case WithStmt wi: Expr(wi.ContextExpr); Bind(wi.AsName); Stmt(wi.Body); break;
+                case TryStmt t:
+                    Stmts(t.Body);
+                    for (int h = 0; h < t.Handlers.Count; h++)
+                    {
+                        Bind(t.BoundName(h));
+                        Stmts(t.Handlers[h].Handler);
+                    }
+                    Stmts(t.ElseBody);
+                    Stmts(t.Finally);
+                    break;
+                case MatchStmt m:
+                    Expr(m.Target);
+                    foreach (var br in m.Branches)
+                    {
+                        Bind(br.CaptureName);
+                        Expr(br.Guard);
+                        Stmt(br.Body);
+                    }
+                    break;
+            }
+        }
+
+        Stmt(body);
+        inBindingLoop = foundInLoop;
+        return found;
     }
 
     /// <summary>
@@ -650,6 +777,7 @@ public partial class IRGenerator
 
         currentFunctionGlobals.Clear();
         currentInstructions.Clear();
+        indexCheckCache.Clear(); // a bounds check proven in the previous function says nothing here
         loopStack.Clear();
         lastLine = -1;
 
@@ -857,7 +985,7 @@ public partial class IRGenerator
         bool savedSeqTerminated = _seqTerminated;
         _seqTerminated = false;
         bool savedSuppressIndexChecks = suppressIndexChecks;
-        suppressIndexChecks = isrReachableFunctions.Contains(funcNode);
+        suppressIndexChecks = facts.IsrReachableFunctions.Contains(funcNode);
         var savedIndexFailTails = sharedIndexFailTails;
         sharedIndexFailTails = new();
         VisitBlock(funcNode.Body);
@@ -961,9 +1089,11 @@ public partial class IRGenerator
                 && ResolveGridKey(aix.Target) is { } aliasGridKey
                 && TryBindRowAlias(av, aix.Index, aliasGridKey, stmts, i))
                 continue;
+            if (ReferenceEquals(block, mainBody)) userMainStmt = !splicedMainStmts.Contains(stmt);
             VisitStatement(stmt);
             if (AlwaysLeaves(stmt)) _seqTerminated = true;
         }
+        if (ReferenceEquals(block, mainBody)) userMainStmt = false;
     }
 
     private void VisitStatement(Statement stmt)

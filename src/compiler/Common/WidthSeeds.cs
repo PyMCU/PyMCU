@@ -29,6 +29,21 @@ public class WidthSeeds
     /// Set by a run that recorded a seed wider than the one it started with.
     public bool Grew { get; private set; }
 
+    /// The slot whose seed grew last, and where the store that grew it is written
+    /// (file "" is the entry file).
+    public (string Key, string File, int Line)? LastGrown { get; private set; }
+
+    /// How many times a seed has grown, over every run.
+    public int Steps { get; private set; }
+
+    /// The most a seed can grow: uint8 -> uint16 -> uint32 -> int32 -> float.
+    public int MaxStepsPerKey { get; init; } = 4;
+
+    /// True when the seeds have grown more often than a widen-only lattice allows, which is
+    /// the only way another run could fail to settle: every run that grows adds a step, and a
+    /// key has at most MaxStepsPerKey of them, so the runs end once no slot is left to widen.
+    public bool Diverged => Steps > MaxStepsPerKey * seeds.Count;
+
     public void BeginRun()
     {
         atRunStart = new Dictionary<string, DataType>(seeds);
@@ -43,15 +58,19 @@ public class WidthSeeds
     public DataType? AtRunStart(string key) => atRunStart.TryGetValue(key, out var t) ? t : null;
 
     /// Record that <paramref name="key"/> needs at least <paramref name="need"/>.
-    public void Require(string key, DataType need)
+    public void Require(string key, DataType need, string file = "", int line = 0)
     {
         var have = Get(key);
+        // Once a float, always one: Join of a float with an integer answers the integer.
+        if (have == DataType.FLOAT) return;
         // A float is not an integer width and no integer width joins with it into something that
         // holds it: once a slot is stored a float it is a float.
         var joined = need == DataType.FLOAT ? DataType.FLOAT : have is { } h ? Join(h, need) : need;
         if (have == joined) return;
         seeds[key] = joined;
         Grew = true;
+        Steps++;
+        LastGrown = (key, file, line);
     }
 
     public static bool IsInt(DataType t) => t is DataType.UINT8 or DataType.INT8
