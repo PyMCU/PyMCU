@@ -1120,6 +1120,7 @@ public partial class IRGenerator
         // the base it declares no `__init__` of its own and inherits from).
         var moduleScanOrder = TopologicallySortModules(importedModules);
         RefuseClassSpelledAsModule(mainAst, importedModules);
+        RefuseRebindingAnImportedArray(mainAst, importedModules);
 
         foreach (var modKey in moduleScanOrder)
         {
@@ -3502,6 +3503,34 @@ public partial class IRGenerator
         Walk("", mainAst.GlobalStatements);
         foreach (var (name, ast) in importedModules)
             Walk(name.Replace('.', '_') + "_", ast.GlobalStatements);
+    }
+
+    /// <summary>
+    /// `from ma import _buf` and then `_buf = bytearray(n)` in the same module: in Python the
+    /// reads before the second binding are ma's array and the ones after are the module's own.
+    /// Arrays are filed before anything is lowered, so one name would name the later array
+    /// at every read; refused where the name is bound again.
+    /// </summary>
+    private void RefuseRebindingAnImportedArray(ProgramNode mainAst,
+                                                IReadOnlyDictionary<string, ProgramNode> importedModules)
+    {
+        static bool IsArrayBinding(Statement st, string name) =>
+            st is AssignStmt { Target: VariableExpr t, Value: CallExpr { Callee: VariableExpr { Name: "bytearray" } } }
+            && t.Name == name;
+        foreach (var prog in importedModules.Values.Prepend(mainAst))
+            foreach (var imp in prog.Imports)
+            {
+                if (!importedModules.TryGetValue(imp.ModuleName, out var source)) continue;
+                foreach (var sym in imp.Symbols)
+                {
+                    string local = imp.Aliases.TryGetValue(sym, out var al) ? al : sym;
+                    if (!source.GlobalStatements.Any(st => IsArrayBinding(st, sym))) continue;
+                    if (prog.GlobalStatements.FirstOrDefault(st => IsArrayBinding(st, local)) is { } again)
+                        throw UserError($"'{local}' is imported from '{imp.ModuleName}', where it is an array, "
+                            + "and bound again here as another array; the two would share one name at every "
+                            + "read. Rename one of them", again);
+                }
+            }
     }
 
     /// <summary>
