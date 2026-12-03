@@ -85,6 +85,18 @@ public class NameRefusalsTests
         Assert.Contains("PyMCU limitation", ex.Message);
     }
 
+    // An imported module's function that assigns the module's own global's name makes a local.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnImportedModulesFunctionThatAssignsItsGlobalsName_WritesALocal(bool cpython)
+    {
+        var ir = Gen(cpython, X + "import m\ndef main():\n    G.value = m.f()\n",
+            ("m", "x = 7\ndef f() -> uint8:\n    x = 2\n    return x + 1\n"));
+        var written = ir.Functions.Where(f => f.Name == "m_f").SelectMany(f => f.Body)
+            .OfType<Copy>().Select(c => c.Dst).OfType<Variable>().Select(v => v.Name).ToList();
+        Assert.Contains("m_f.x", written);
+        Assert.DoesNotContain("m_x", written);
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void ANameThatIsAParameterOrBoundBeforeItsRead_IsAccepted(bool cpython)
     {

@@ -1185,14 +1185,9 @@ public partial class IRGenerator
                 string compGlobalName = currentModulePrefix + listTarget.Name;
                 string compKey;
                 if (string.IsNullOrEmpty(currentInlinePrefix)
+                    && AtModuleLevelScope
                     && mutableGlobals.ContainsKey(compGlobalName))
                 {
-                    if (currentFunction != "main")
-                        throw new NameError(
-                            $"'{listTarget.Name}' is a module-level global; to assign it inside " +
-                            $"'{currentFunction}' add a 'global {listTarget.Name}' declaration, " +
-                            "or rename the variable if a local was intended",
-                            stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
                     compKey = compGlobalName;
                     // The global's storage width lives in mutableGlobals:
                     // without this the slot is allocated one byte and the next
@@ -2526,19 +2521,12 @@ public partial class IRGenerator
                     // e.g. _millis_count defined at module scope should be accessed
                     // as a global even when assigned inside a non-inline function.
                     string moduleGlobalName = currentModulePrefix + varExpr.Name;
-                    if (mutableGlobals.ContainsKey(moduleGlobalName) && !IsUserMainLocal(varExpr.Name))
+                    if (mutableGlobals.ContainsKey(moduleGlobalName) && !IsUserMainLocal(varExpr.Name)
+                        && AtModuleLevelScope)
                     {
-                        // Assigning to a module-level global inside a regular function
-                        // without a `global` declaration is the silent-divergence trap:
-                        // Python would create a local; PyMCU would write the global. Make
-                        // the user choose. `main` is exempt — it is the module's top-level
-                        // scope, where bare assignment to a global is the expected init.
-                        if (currentFunction != "main")
-                            throw new NameError(
-                                $"'{varExpr.Name}' is a module-level global; to assign it inside " +
-                                $"'{currentFunction}' add a 'global {varExpr.Name}' declaration, " +
-                                "or rename the variable if a local was intended",
-                                stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
+                        // The module's top level (`main`, a module's init): a bare store to a
+                        // global is its init. Any other function binds its own local (the else
+                        // arm), unless it declared the name `global`.
 
                         // First top-level store into an unannotated global that ScanGlobals
                         // could not type: adopt the RHS's real width. As uint8, a uint16

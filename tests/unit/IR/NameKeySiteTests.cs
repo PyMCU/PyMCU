@@ -45,6 +45,62 @@ public class NameKeySiteTests
         Assert.Contains("x", Written(ir, "main"));
     }
 
+    // CPython scoping: a name an ordinary function assigns, in any binding form, and does not
+    // declare `global` is a local of it for the whole body. The module's x is never written.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnUnannotatedAssignmentInAnOrdinaryFunction_IsALocalAndTheGlobalIsUntouched(bool cpython)
+    {
+        var ir = Gen("x = 5\ndef f(p: uint8) -> uint8:\n    x = p + 1\n    return x\nr: uint8 = f(2)\n", cpython);
+        Assert.Contains("f.x", WrittenAnywhere(ir, "f"));
+        Assert.DoesNotContain("x", WrittenAnywhere(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATupleUnpackingInAnOrdinaryFunction_IsALocalAndTheGlobalIsUntouched(bool cpython)
+    {
+        var ir = Gen("x = 5\ndef f(p: uint8) -> uint8:\n    a, x = p, p + 1\n    return a + x\nr: uint8 = f(2)\n", cpython);
+        Assert.Contains("f.x", WrittenAnywhere(ir, "f"));
+        Assert.DoesNotContain("x", WrittenAnywhere(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ARuntimeListRebindInAnOrdinaryFunction_IsALocalAndTheGlobalIsUntouched(bool cpython)
+    {
+        var ir = Gen("x = [1, 2, 3]\ndef f(n: uint8) -> uint8:\n    x = [0] * n\n    return len(x)\nr: uint8 = f(2)\n", cpython);
+        Assert.Contains("f.x", WrittenAnywhere(ir, "f"));
+        Assert.DoesNotContain("x", WrittenAnywhere(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ALocalArrayShadowingAGlobalArray_IsItsOwnArray(bool cpython)
+    {
+        var ir = Gen("x = bytearray(2)\ndef f(n: uint8) -> uint8:\n    x = bytearray(4)\n    x[1] = n\n    return x[1]\nr: uint8 = f(2)\n", cpython);
+        var arrays = ir.Functions.Where(fn => fn.Name == "f").SelectMany(fn => fn.Body)
+            .OfType<ArrayStore>().Select(a => a.ArrayName).ToHashSet();
+        Assert.Contains("f.x", arrays);
+        Assert.DoesNotContain("x", arrays);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAugmentedAssignmentInAnOrdinaryFunction_IsStillRefusedAsAReadBeforeTheBinding(bool cpython)
+    {
+        var ex = Assert.Throws<CompilerError>(() =>
+            Gen("x = 5\ndef f() -> uint8:\n    x += 1\n    return x\nr: uint8 = f()\n", cpython));
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    /// Every variable a function writes, whatever the instruction that writes it.
+    private static HashSet<string> WrittenAnywhere(ProgramIR ir, string fn) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body)
+            .SelectMany(i => i switch
+            {
+                Copy c when c.Dst is Variable v => new[] { v.Name },
+                Binary b when b.Dst is Variable v => new[] { v.Name },
+                Unary u when u.Dst is Variable v => new[] { v.Name },
+                Call c when c.Dst is Variable v => new[] { v.Name },
+                _ => System.Array.Empty<string>(),
+            }).ToHashSet();
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void AGlobalDeclaredInAFunction_IsKeyedByTheModule(bool cpython)
     {

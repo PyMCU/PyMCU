@@ -2793,6 +2793,13 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// The module's top level: `main` (which holds the entry file's) or a module's init.
+    /// Every other function binds a name as its own local unless it declares it `global`.
+    /// </summary>
+    private bool AtModuleLevelScope => currentFunction == "main"
+        || currentFunction.EndsWith("___module_init", StringComparison.Ordinal);
+
+    /// <summary>
     /// True while a statement the user wrote in the body of the entry file's explicit
     /// `def main()` is being lowered and <paramref name="name"/> is one that body binds
     /// without `global`: main's own local, whatever module global shares the spelling.
