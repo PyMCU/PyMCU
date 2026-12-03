@@ -751,6 +751,12 @@ public partial class IRGenerator
     private bool TryConstStrTruthiness(Expression operand, out bool truthy)
     {
         truthy = false;
+        // A field the constructor filled with a known text: `if self.s:` after `H("")`.
+        if (operand is MemberAccessExpr field && StaticStringOfField(field) is { } fieldText)
+        {
+            truthy = fieldText.Length > 0;
+            return true;
+        }
         if (operand is not VariableExpr ve) return false;
         string q = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name
@@ -869,6 +875,19 @@ public partial class IRGenerator
         // never zero (ids start above the byte range), so testing the slot answered true for
         // the empty string. A slot that can hold "" is tested as `s != ""`.
         if (LowerRuntimeStrTruth(cond) is { } strTruth) return strTruth;
+        // A `str` parameter of a compiled function is the flash address of the text, which is
+        // never zero either; the text is empty when its first byte is the terminator.
+        if (cond is VariableExpr { Name: var strParam } strParamRef && IsConstStrParameter(strParam))
+            return new BinaryExpr(
+                new IndexExpr(strParamRef, new IntegerLiteral(0)) { Line = cond.Line },
+                PyMCU.Frontend.BinaryOp.NotEqual, new IntegerLiteral(0))
+                { Line = cond.Line, Column = cond.Column, Length = cond.Length };
+        if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr { Name: var notStrParam } notStrParamRef }
+            && IsConstStrParameter(notStrParam))
+            return new BinaryExpr(
+                new IndexExpr(notStrParamRef, new IntegerLiteral(0)) { Line = cond.Line },
+                PyMCU.Frontend.BinaryOp.Equal, new IntegerLiteral(0))
+                { Line = cond.Line, Column = cond.Column, Length = cond.Length };
         if (cond is UnaryExpr { Op: AstUnOp.Not } notStr && LowerRuntimeStrTruth(notStr.Operand) is { } notStrTruth)
             return new UnaryExpr(AstUnOp.Not, notStrTruth) { Line = cond.Line, Column = cond.Column, Length = cond.Length };
 
