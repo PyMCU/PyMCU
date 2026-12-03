@@ -3093,6 +3093,11 @@ public partial class IRGenerator
         // `global`; the module's own top level (its __module_init) has no frame, and a name
         // it binds IS the global.
         bool moduleLevel = currentFunction.EndsWith("___module_init", StringComparison.Ordinal);
+        // The entry file's bare-keyed binding of this name is not this module's (EntryBareHidden).
+        bool entryHidden = EntryBareHidden(name);
+        if (!(moduleLevel ? InlineScopeShadows(name) : LocalScopeBinds(name))
+            && ImportedModuleValue(name) is { } importedValue)
+            return importedValue;
 
         // A module-level `const[float]` is the float wherever no frame binds the name: from
         // the defining module's own code, and through `from mod import NAME [as ALIAS]`.
@@ -3107,7 +3112,7 @@ public partial class IRGenerator
                 && floatModuleConstants.TryGetValue(
                     floatAliasMod.Replace('.', '_') + "_" + AliasOriginal(name), out double aliasFloat))
                 return new FloatConstant(aliasFloat);
-            if (floatModuleConstants.TryGetValue(name, out double bareFloat))
+            if (!entryHidden && floatModuleConstants.TryGetValue(name, out double bareFloat))
                 return new FloatConstant(bareFloat);
         }
 
@@ -3138,7 +3143,7 @@ public partial class IRGenerator
         // A module-level compile-time symbol (a `ptr(...)` register, a constant) is the
         // name's meaning only where no frame binds it: a `buf: ptr[uint8]` parameter read
         // the module's `buf = ptr(0x4A)` instead of the register it was handed.
-        if (globals.TryGetValue(name, out var symInfo) && ShadowingFrameKey(name) == null)
+        if (!entryHidden && globals.TryGetValue(name, out var symInfo) && ShadowingFrameKey(name) == null)
         {
             if (symInfo.IsMemoryAddress)
                 return new MemoryAddress(symInfo.Value, symInfo.Type);
@@ -3162,7 +3167,7 @@ public partial class IRGenerator
         {
             if (!string.IsNullOrEmpty(currentFunction))
             {
-                if (currentFunctionGlobals.Contains(name))
+                if (currentFunctionGlobals.Contains(name) && !entryHidden)
                 {
                     return new Variable(name, mutableGlobals[name]);
                 }
@@ -3192,15 +3197,15 @@ public partial class IRGenerator
                 if (mutableGlobals.TryGetValue(moduleGlobal, out var modType))
                     return new Variable(moduleGlobal, modType);
                 if (constantVariables.TryGetValue(moduleGlobal, out int modVal))
-                    return new Constant(modVal);
+                    return new Constant(modVal, ResolveStrConstant(moduleGlobal));
             }
 
-            if (mutableGlobals.TryGetValue(name, out var bareType))
+            if (!entryHidden && mutableGlobals.TryGetValue(name, out var bareType))
             {
                 return new Variable(name, bareType);
             }
 
-            if (constantVariables.TryGetValue(name, out int bareVal))
+            if (!entryHidden && constantVariables.TryGetValue(name, out int bareVal))
             {
                 return new Constant(bareVal);
             }
@@ -3244,8 +3249,8 @@ public partial class IRGenerator
 
         foreach (var mg in ModuleKeysOf(name))
             if (constantVariables.TryGetValue(mg, out int mgVal))
-                return new Constant(mgVal);
-        if (constantVariables.TryGetValue(name, out int nameVal))
+                return new Constant(mgVal, ResolveStrConstant(mg));
+        if (!entryHidden && constantVariables.TryGetValue(name, out int nameVal))
             return new Constant(nameVal);
 
         // Resolve bare names that refer to mutable globals in the current module
@@ -3671,7 +3676,7 @@ public partial class IRGenerator
             string viaImport = imported.Replace('.', '_') + "_" + AliasOriginal(name);
             if (arraySizes.ContainsKey(viaImport)) return viaImport;
         }
-        return arraySizes.ContainsKey(name) ? name : null;
+        return !EntryBareHidden(name) && arraySizes.ContainsKey(name) ? name : null;
     }
 
     /// <summary>The storage `pymcu.arena` keeps its bytes in: that module's own `_arena`.</summary>
@@ -3694,10 +3699,38 @@ public partial class IRGenerator
     {
         string cur = currentModulePrefix ?? "";
         string own = ModulePrefixOfKey(cur);
-        // Only an imported module's methods have a prefix to leave: the entry file's own
-        // spelling stays the way it was.
-        if (!InFrameBody || own.Length == 0) yield return cur + name;
+        // Only an imported module's methods have a class segment to leave: the entry file's
+        // own spelling and a plain function's (cur == own) stay the way they were.
+        if (!(InFrameBody && own.Length > 0 && own != cur)) yield return cur + name;
         if (own != cur && own.Length > 0) yield return own + name;
+    }
+
+    /// <summary>
+    /// True when the code being lowered belongs to an imported module and the entry file binds
+    /// <paramref name="name"/> too. The entry file's globals are filed under the bare spelling,
+    /// and a module can never see them: the bare tables are not consulted for it. Chip facts
+    /// are ambient; a name the module imported is answered through its import first.
+    /// </summary>
+    private bool EntryBareHidden(string name)
+        => OwnModulePrefix().Length > 0 && !IsAmbientFactName(name)
+           && moduleGlobalNamesByPrefix.TryGetValue("", out var entry) && entry.Contains(name);
+
+    /// <summary>
+    /// What a name the owning module imported with `from x import name [as alias]` holds, read
+    /// from the exporting module's own key. Null for the entry file, a name the module did not
+    /// import itself, and a name nothing is filed for under the exporter's key.
+    /// </summary>
+    private Val? ImportedModuleValue(string name)
+    {
+        if (OwnModulePrefix().Length == 0) return null;
+        if (!perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
+            || !own.ContainsKey(name) || ImportedGlobalKey(name) is not { } key) return null;
+        if (floatModuleConstants.TryGetValue(key, out double f)) return new FloatConstant(f);
+        if (globals.TryGetValue(key, out var sym))
+            return sym.IsMemoryAddress ? new MemoryAddress(sym.Value, sym.Type) : new Constant(sym.Value);
+        if (mutableGlobals.TryGetValue(key, out var t)) return new Variable(key, t);
+        if (constantVariables.TryGetValue(key, out int c)) return new Constant(c, ResolveStrConstant(key));
+        return null;
     }
 
     /// True while a function or an expansion is being lowered, as opposed to a module's top
@@ -3741,6 +3774,9 @@ public partial class IRGenerator
     {
         string own = ModulePrefixOfKey(frame);
         if (own.Length > 0 && arraySizes.ContainsKey(own + bare)) return own + bare;
+        // `main` is the entry file's frame: its array is the bare one, whoever lowers it now
+        // (an entry file's buffer handed to an expansion of a module's @inline function).
+        if (frame == "main" && arraySizes.ContainsKey(bare)) return bare;
         return ArrayKey(bare);
     }
 
@@ -3931,7 +3967,8 @@ public partial class IRGenerator
         // resolve (ResolveBinding): a qualified `localName` like "main.S" should still find a
         // module-level string `S` registered by ScanGlobals as `currentModulePrefix + "S"`.
         if (strConstantVariables.TryGetValue(currentModulePrefix + bare, out var mv)) return mv;
-        if (strConstantVariables.TryGetValue(bare, out var bv)) return bv;
+        if (ModuleQualified(bare) is var ownKey && strConstantVariables.TryGetValue(ownKey, out var ownv)) return ownv;
+        if (!EntryBareHidden(bare) && strConstantVariables.TryGetValue(bare, out var bv)) return bv;
 
         // `from m import banner`: the text is filed under the DEFINING module's key, which is
         // the only storage the name has (see the import loop in Generate). Reading it under

@@ -496,7 +496,9 @@ public sealed class NameResolution
         string owner = OwnerPrefix(modulePrefix);
         if ((!inBody || owner.Length == 0) && moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
         if (moduleGlobals.ContainsKey(owner + bare)) return owner + bare;
-        if (moduleGlobals.ContainsKey(bare)) return bare;
+        // The entry file's global is no module's: another module reaches it only through an
+        // import, which the generator's ladder resolves to the exporter's own key.
+        if (owner.Length == 0 && moduleGlobals.ContainsKey(bare)) return bare;
 
         return null;
     }

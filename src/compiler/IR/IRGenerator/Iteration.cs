@@ -1669,7 +1669,7 @@ public partial class IRGenerator
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
             CallerFrameKey(name),
             !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
-            name,
+            EntryBareHidden(name) ? null : name,
         };
         foreach (var candidate in candidates)
             if (candidate != null && rangeBoundSequences.Contains(candidate)) return name;
@@ -1687,7 +1687,7 @@ public partial class IRGenerator
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
             CallerFrameKey(name),
             !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
-            name,
+            EntryBareHidden(name) ? null : name,
         };
 
         // A name written bare inside an imported module's function means that module's

@@ -52,7 +52,7 @@ public partial class IRGenerator
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
             CallerFrameKey(name),
             !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
-            name,
+            EntryBareHidden(name) ? null : name,
         };
 
         foreach (var candidate in candidates)
