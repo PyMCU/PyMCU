@@ -72,11 +72,11 @@ def _types_of_chain(mir: Path) -> dict:
 
 
 @pytest.mark.parametrize("py_parser", [False, True], ids=["hand", "python"])
-def test_a_chain_of_eight_links_is_declared_at_one_width(tmp_path, py_parser):
+def test_a_chain_of_eight_links_is_declared_at_one_width(tmp_path, py_parser, unwrapped):
     proc, mir = _compile(tmp_path, py_parser)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "compiled 9 times" in proc.stdout + proc.stderr, "the chain needs more than five runs"
+    assert "compiled 9 times" in unwrapped(proc.stdout + proc.stderr), "the chain needs more than five runs"
     types = _types_of_chain(mir)
     assert types, "the chain's slots are in the IR"
     assert len({t for ts in types.values() for t in ts}) == 1, types
