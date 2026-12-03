@@ -74,6 +74,32 @@ public class NameKeySiteTests
     public void AnExceptAsName_ControlWithoutAnyRead_Compiles(bool cpython)
         => Assert.NotEmpty(Gen(Raiser + "r: uint8 = f()\n", cpython).Functions);
 
+    // An except-as inside an expansion the pass has no frame for (a super() call, a method
+    // expanded in place, a nested @inline def, a property setter) is keyed by the expansion.
+    private const string Hdr = "from pymcu.types import uint8, ptr\nG: ptr[uint8] = ptr(0x3E)\n";
+    private const string Handler = "        try:\n            raise ValueError(\"a\")\n"
+        + "        except ValueError as e:\n            G.value = 1\n";
+
+    public static IEnumerable<object[]> ExpansionsWithAnExceptAs()
+    {
+        var progs = new[]
+        {
+            Hdr + "class Base:\n    @inline\n    def go(self):\n" + Handler
+                + "class D(Base):\n    @inline\n    def go(self):\n        super().go()\nD().go()\n",
+            Hdr + "def f():\n    @inline\n    def g():\n" + Handler
+                + "    g()\nf()\n",
+            Hdr + "class C:\n    def m(self):\n" + Handler + "C().m()\n",
+            Hdr + "class P:\n    @property\n    def v(self) -> uint8:\n        return 1\n"
+                + "    @v.setter\n    def v(self, x: uint8):\n" + Handler + "p = P()\np.v = 3\n",
+        };
+        foreach (var p in progs)
+            foreach (var cpython in new[] { false, true }) yield return new object[] { p, cpython };
+    }
+
+    [Theory, MemberData(nameof(ExpansionsWithAnExceptAs))]
+    public void AnExceptAsName_InAnExpansionTheFramesDoNotNameCompiles(string src, bool cpython)
+        => Assert.NotEmpty(Gen(src, cpython).Functions);
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void AnExceptAsName_IsUndefinedAfterItsHandler(bool cpython)
     {
