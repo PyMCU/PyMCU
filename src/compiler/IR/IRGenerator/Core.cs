@@ -2779,10 +2779,11 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
             return frameKey;
         string modKey = currentModulePrefix + bareName;
+        // A module's init function IS its top level: every name it binds is the module's.
+        // (The constant tables are not asked: a constant is filed while its own statement
+        // lowers, after this key is taken.)
         if (currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
-            return globals.ContainsKey(modKey) || mutableGlobals.ContainsKey(modKey)
-                   || constantVariables.ContainsKey(modKey) || declaredConstants.Contains(modKey)
-                ? modKey : frameKey;
+            return modKey;
         // The entry file's top level: the synthesized main of a script, or the statements
         // spliced into an explicit main (the user's own statements are main's scope).
         if (currentFunction == "main" && (mainBody == null || !userMainStmt))
