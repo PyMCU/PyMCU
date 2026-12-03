@@ -3421,6 +3421,14 @@ public partial class IRGenerator
             return new Variable(chased, type);
         }
 
+        // A global array or buffer the frame does not bind has its storage under the module's
+        // own key. The frame-qualified spelling below names nothing: no instruction is ever
+        // written against it, and the name-resolution pass spells the global.
+        if (!LocalScopeBinds(name) && !variableTypes.ContainsKey(finalLocalName))
+            foreach (string arrayKey in new[] { currentModulePrefix + name, name })
+                if (arraySizes.ContainsKey(arrayKey))
+                    return new Variable(arrayKey, type);
+
         return new Variable(finalLocalName, type);
     }
 
