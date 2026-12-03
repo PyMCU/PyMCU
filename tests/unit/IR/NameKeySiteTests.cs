@@ -116,4 +116,36 @@ public class NameKeySiteTests
         var ex = Assert.ThrowsAny<System.Exception>(() => Gen(src, cpython));
         Assert.Contains("'e'", ex.Message);
     }
+
+    // A property setter's parameter has the global's name: the setter reads and writes its own
+    // slot, the module's global is written once (its initialiser) and read as itself.
+    private const string SetterOverGlobal = "from pymcu.types import uint8\nvalue: uint8 = 7\n"
+        + "class C:\n    def __init__(self):\n        self._x: uint8 = 0\n"
+        + "    @property\n    def x(self) -> uint8:\n        return self._x\n"
+        + "    @x.setter\n    def x(self, value: uint8):\n{body}"
+        + "c = C()\nc.x = 3\nr: uint8 = value\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ASetterParameterNamedLikeAGlobal_IsItsOwnSlot(bool cpython)
+    {
+        var ir = Gen(SetterOverGlobal.Replace("{body}", "        self._x = value\n"), cpython);
+        var main = ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).ToList();
+        var dsts = main.OfType<Copy>().Select(c => c.Dst).OfType<Variable>().Select(v => v.Name).ToList();
+        Assert.Single(dsts, "value");
+        // the argument 3 reaches the field, not the global's 7
+        Assert.Contains(main.OfType<Copy>(), c => c.Dst is Variable { Name: "c__x" } && c.Src is Constant { Value: 3 });
+        Assert.Contains(main.OfType<Copy>(), c => c.Dst is Variable { Name: "r" } && c.Src is Variable { Name: "value" });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ASetterThatAssignsItsParameter_LeavesTheGlobalAlone(bool cpython)
+    {
+        var ir = Gen(SetterOverGlobal.Replace("{body}", "        value = value + 1\n        self._x = value\n"), cpython);
+        var main = ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).ToList();
+        var dsts = main.OfType<Copy>().Select(c => c.Dst).OfType<Variable>().Select(v => v.Name).ToList();
+        Assert.Single(dsts, "value");
+        Assert.Contains(dsts, n => n != "value" && n.EndsWith("value"));
+        Assert.DoesNotContain(main.OfType<Copy>(), c => c.Dst is Variable { Name: "c__x" } && c.Src is Constant { Value: 8 });
+        Assert.Contains(main.OfType<Copy>(), c => c.Dst is Variable { Name: "r" } && c.Src is Variable { Name: "value" });
+    }
 }
