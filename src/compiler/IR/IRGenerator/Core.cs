@@ -1866,6 +1866,10 @@ public partial class IRGenerator
                     Prefix = kv.Key.EndsWith(kv.Value!.Name, StringComparison.Ordinal)
                         ? kv.Key[..^kv.Value!.Name.Length] : "",
                 }));
+            nameResolution.BuildAllDefs("", mainAst.GlobalStatements);
+            foreach (var modAst in importedModules.Values)
+                nameResolution.BuildAllDefs(
+                    astToCanonicalPrefix.TryGetValue(modAst, out var dp) ? dp : "", modAst.GlobalStatements);
         }
 
         var lowered = new Function?[functionsToCompile.Count];

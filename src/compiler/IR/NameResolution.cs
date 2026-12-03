@@ -89,6 +89,7 @@ public sealed class NameResolution
         // The entry file's explicit `def main()`: a scope of its own whose body also carries
         // the statements spliced in from the module's top level.
         public bool IsUserMain;
+        public bool IsSetter;
         public FunctionDef? Def;
     }
 
@@ -204,6 +205,34 @@ public sealed class NameResolution
         }
     }
 
+    /// <summary>
+    /// Every function a module defines, however the generator reaches it: a method expanded in
+    /// place, a nested def, a property setter. An inline prefix names its callee by bare name,
+    /// and a callee left out of the table made the whole prefix undecidable (or, worse, let the
+    /// frames that were filed answer for a function that was not among them).
+    /// </summary>
+    public void BuildAllDefs(string modulePrefix, IEnumerable<Statement> top)
+    {
+        var found = new List<FunctionEntry>();
+        void Walk(string prefix, IEnumerable<Statement> stmts)
+        {
+            foreach (var st in TypeInference.WalkStatements(stmts))
+            {
+                if (st is FunctionDef fd)
+                {
+                    // `main` and the init function are scopes of their own, filed by Build.
+                    if (fd.Name is not ("main" or "__module_init"))
+                        found.Add(new FunctionEntry { Func = fd, Prefix = prefix });
+                    Walk(prefix, fd.Body.Statements);
+                }
+                else if (st is ClassDef { Body: Block cb } cd)
+                    Walk(prefix + cd.Name + "_", cb.Statements);
+            }
+        }
+        Walk(modulePrefix, top);
+        BuildInline(found);
+    }
+
     private Scope MakeScope(FunctionEntry entry)
     {
         string prefix = entry.Prefix ?? "";
@@ -211,6 +240,7 @@ public sealed class NameResolution
             {
                 Name = prefix + entry.Func.Name,
                 ModulePrefix = prefix,
+                IsSetter = entry.Func.IsPropertySetter,
                 // `main` of the entry file IS the module's top level: the splice puts the
                 // module-level statements in its body, and every read of a name bound there
                 // resolves the bare global. The same is true of a module's __module_init.
@@ -469,8 +499,11 @@ public sealed class NameResolution
             Count("prefix-callee-unknown");
             return null;
         }
-        var distinct = all.GroupBy(sc => (object?)sc.Def ?? sc, ReferenceEqualityComparer.Instance)
+        bool setter = p.EndsWith("__setter", StringComparison.Ordinal);
+        var distinct = all.Where(sc => sc.IsSetter == setter)
+                          .GroupBy(sc => (object?)sc.Def ?? sc, ReferenceEqualityComparer.Instance)
                           .Select(g => g.First()).ToList();
+        if (distinct.Count == 0) { Count("prefix-callee-unknown"); return null; }
         var here = distinct.Where(sc => sc.ModulePrefix == modulePrefix).ToList();
         return here.Count > 0 ? here : distinct;
     }
