@@ -1311,21 +1311,37 @@ public partial class IRGenerator
                     break;
             }
             foreach (var (name, type) in bound)
-            {
-                string key = currentModulePrefix + name;
-                // shortcut: only scalar-typed names; an array or list annotation keeps its own
-                // registration path, which nested blocks never had -- upgrade if one is needed.
-                if (!freeReads.Contains(name) || type.Contains('[')
-                    || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
-                    || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
-                    || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
-                    || functionParams.ContainsKey(key))
-                    continue;
-                DataType dt = DataTypeExtensions.StringToDataType(type);
-                mutableGlobals[key] = dt;
-                if (scope != null) scope.MutableGlobals[name] = dt;
-                if (type.Length == 0) widenableGlobals.Add(key);
-            }
+                if (freeReads.Contains(name)) Register(name, type);
+        }
+
+        // `global t` plus an assignment in a function makes `t` a module global even when the
+        // module itself never binds it; a reader elsewhere must see the same storage.
+        foreach (var fn in funcs)
+        {
+            var declared = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declared);
+            if (declared.Count == 0) continue;
+            var assigned = new HashSet<string>();
+            CollectAssignedNames(fn.Body, assigned);
+            foreach (var name in declared)
+                if (assigned.Contains(name) && !fn.Params.Any(q => q.Name == name)) Register(name, "");
+        }
+
+        void Register(string name, string type)
+        {
+            string key = currentModulePrefix + name;
+            // shortcut: only scalar-typed names; an array or list annotation keeps its own
+            // registration path, which nested blocks never had -- upgrade if one is needed.
+            if (type.Contains('[')
+                || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
+                || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
+                || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
+                || functionParams.ContainsKey(key))
+                return;
+            DataType dt = DataTypeExtensions.StringToDataType(type);
+            mutableGlobals[key] = dt;
+            if (scope != null) scope.MutableGlobals[name] = dt;
+            if (type.Length == 0) widenableGlobals.Add(key);
         }
     }
 
