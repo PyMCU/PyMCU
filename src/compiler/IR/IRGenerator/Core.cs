@@ -2775,7 +2775,11 @@ public partial class IRGenerator
     /// </summary>
     private string QualifyBoundName(string bareName)
     {
-        return KeyDecidedByPass("QualifyBoundName", bareName, () => QualifyBoundNameCore(bareName));
+        // Every binding is lowered inside a function (main holds the module level): with no
+        // frame at all the ladder has no spelling, and the pass answers or the compiler stops.
+        return KeyDecidedByPass("QualifyBoundName", bareName,
+            () => string.IsNullOrEmpty(currentInlinePrefix) && string.IsNullOrEmpty(currentFunction)
+                ? null : QualifyBoundNameCore(bareName));
     }
 
     /// <summary>
@@ -2794,7 +2798,7 @@ public partial class IRGenerator
     /// not under `fn.x` or `inlineN.f.x`, which name no storage. This is not a storage key.
     /// <paramref name="frameKey"/> is the function- or expansion-qualified spelling.
     /// </summary>
-    private string BookkeepingKey(string bareName, string frameKey)
+    private string? BookkeepingKey(string bareName, string frameKey)
     {
         // `global x` in a method names the MODULE's x: the prefix a method carries holds its class.
         if (globalsDeclaredInFrame.Contains(currentFunction + "|" + currentInlinePrefix + "|" + bareName))
@@ -2809,9 +2813,7 @@ public partial class IRGenerator
             || (currentFunction == "main" && (mainBody == null || !userMainStmt));
         if (topLevel && moduleGlobalNamesByPrefix.TryGetValue(currentModulePrefix ?? "", out var mod)
             && mod.Contains(bareName))
-            throw new InvalidOperationException(
-                $"the name-resolution pass declined the module-level binding '{bareName}' in "
-                + $"'{currentFunction}' (BookkeepingKey)");
+            return null;
         return frameKey;
     }
 
@@ -2838,10 +2840,7 @@ public partial class IRGenerator
                 return currentModulePrefix + bareName;
             return currentFunction + "." + bareName;
         }
-        // Every binding is lowered inside a function (main holds the module level), so a name
-        // the pass declines here has no frame at all.
-        throw new InvalidOperationException(
-            $"the name-resolution pass declined the binding '{bareName}' outside any function (QualifyBoundNameCore)");
+        return bareName;
     }
 
     /// <summary>
@@ -2863,15 +2862,20 @@ public partial class IRGenerator
     /// ladder's when it declines. With the observer on, the ladder is also run and compared, so
     /// a disagreement is still printed.
     /// </summary>
-    private string KeyDecidedByPass(string site, string bare, Func<string> ladder)
+    private string KeyDecidedByPass(string site, string bare, Func<string?> ladder)
     {
-        if (nameResolution == null) return ladder();
+        // A ladder answers null where it has no spelling for the name: the pass declined and
+        // nothing else knows the name either, which is a gap in the pass.
+        string NoSpelling() => throw new InvalidOperationException(
+            $"the name-resolution pass declined '{bare}' in '{currentFunction}' "
+            + $"(expansion '{currentInlinePrefix}') and the ladder has no spelling for it ({site})");
+        if (nameResolution == null) return ladder() ?? NoSpelling();
         string? decided = nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
             currentInlinePrefix, bare);
-        if (!NameResolution.Enabled) return decided ?? ladder();
-        string ladderKey = ladder();
-        ObserveResolution(site, bare, ladderKey, decided);
-        return decided ?? ladderKey;
+        if (!NameResolution.Enabled) return decided ?? ladder() ?? NoSpelling();
+        string? ladderKey = ladder();
+        if (ladderKey != null) ObserveResolution(site, bare, ladderKey, decided);
+        return decided ?? ladderKey ?? NoSpelling();
     }
 
     /// <summary>

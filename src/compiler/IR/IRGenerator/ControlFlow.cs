@@ -3914,9 +3914,7 @@ public partial class IRGenerator
     {
         return KeyDecidedByPass("QualifyExceptionBinding", name, () =>
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
-            : throw new InvalidOperationException(
-                $"the name-resolution pass declined the except-as name '{name}' in function "
-                + $"'{currentFunction}' outside any expansion (QualifyExceptionBinding)"));
+            : null);
     }
 
     /// The binding an `except ... as` name is currently in scope under, if any. The lookup
