@@ -6442,7 +6442,7 @@ public partial class IRGenerator
                 && TryGetRuntimeStr(arg!, out var rsrc))
             {
                 Text("'");
-                string ci = "__cpx" + tempCounter++;
+                string ci = "__cpx" + NextTempSerial();
                 VisitStatement(new VarDecl(ci, "uint16", new IntegerLiteral(0)));
                 var copyBody = new Block();
                 copyBody.Statements.Add(new AssignStmt(
@@ -7489,7 +7489,7 @@ public partial class IRGenerator
                 && rebindMembers.FindIndex(m => m is "bytearray" or "bytes") is int bufIdx
                 && bufIdx >= 0)
             {
-                string storage = stmt.Name + "__rebind" + (tempCounter++);
+                string storage = stmt.Name + "__rebind" + NextTempSerial();
                 VisitVarDecl(new VarDecl(storage, stmt.VarType, stmt.Init) { Line = stmt.Line });
                 string storageQ = !string.IsNullOrEmpty(currentInlinePrefix)
                     ? currentInlinePrefix + storage
@@ -11493,7 +11493,7 @@ public partial class IRGenerator
         var snapNames = new List<string>(values.Count);
         for (int k = 0; k < values.Count; ++k)
         {
-            string snap = $"__unpack{tempCounter++}";
+            string snap = $"__unpack{NextTempSerial()}";
             snapNames.Add(snap);
             VisitAssign(new AssignStmt(new VariableExpr(snap), values[k]) { Line = stmt.Line });
         }
@@ -11630,7 +11630,7 @@ public partial class IRGenerator
                     if (v is Variable or Temporary)
                     {
                         DataType st = GetValType(v);
-                        var snap = new Variable($"__unpack{tempCounter++}", st);
+                        var snap = new Variable($"__unpack{NextTempSerial()}", st);
                         variableTypes[snap.Name] = st;
                         Emit(new Copy(v, snap));
                         snapshots.Add(snap);

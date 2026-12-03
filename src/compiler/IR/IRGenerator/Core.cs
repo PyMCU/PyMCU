@@ -108,11 +108,11 @@ public partial class IRGenerator
         // A name that outlives its frame must come from MakeGlobalTemp instead.
         if (inlineStack.Count > 0 && currentInlinePrefix.Length > 0)
         {
-            string name = $"tmp_{tempCounter++}";
+            string name = $"tmp_{NextTempSerial()}";
             canonicalTemps[name] = $"d{inlineDepth}_t{inlineStack[^1].TempNext++}";
             return new Temporary(name, type);
         }
-        return new Temporary($"tmp_{tempCounter++}", type);
+        return new Temporary($"tmp_{NextTempSerial()}", type);
     }
 
     // A temp the caller keeps reading after the expansion's frame is gone (a lazily
@@ -120,7 +120,7 @@ public partial class IRGenerator
     // allocator folds every entry onto the shared `d{depth}_t{k}` slot -- two
     // expansions whose results are both live would silently share one address.
     private Temporary MakeGlobalTemp(DataType type = DataType.UINT8)
-        => new($"tmp_{tempCounter++}", type);
+        => new($"tmp_{NextTempSerial()}", type);
 
     private static string DataTypeToSuffixStr(DataType dt)
     {
@@ -236,7 +236,7 @@ public partial class IRGenerator
 
     private string MakeLabel()
     {
-        return $"L_{labelCounter++}";
+        return $"L_{NextLabelSerial()}";
     }
 
     private void Emit(Instruction inst)
@@ -545,19 +545,49 @@ public partial class IRGenerator
         // address (`p = ptr(0x620)`) is still the same pointer.
     }
 
+    /// <summary>
+    /// Names a compile-time binding was ever live for, noted per frame: a frame's facts are
+    /// recorded when the frame is forgotten, so CompileTimeOnlyNames reads a decision made
+    /// while the frame was live, not whatever the last expansion happened to leave behind.
+    /// </summary>
+    private readonly HashSet<string> compileTimeRecorded = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Notes every name under <paramref name="prefix"/> (all names when null) that a positive
+    /// compile-time binding table holds right now. The tables are the ones CompileTimeOnlyNames
+    /// treats as bindings; FunctionObject names are program-wide registrations, not frame facts.
+    /// </summary>
+    private void RecordCompileTimeFacts(string? prefix)
+    {
+        bool Under(string k) => prefix == null
+            || (k.StartsWith(prefix, StringComparison.Ordinal) && k.Length > prefix.Length
+                && (k[prefix.Length] == '.' || k[prefix.Length] == '_'));
+        void Note(IEnumerable<string> keys)
+        {
+            foreach (var k in keys) if (Under(k)) compileTimeRecorded.Add(k);
+        }
+        Note(instanceClasses.Keys); Note(slotInstances.Keys); Note(constSequenceBindings.Keys);
+        Note(dictLiteralBindings.Keys); Note(setLiteralBindings.Keys); Note(listLiteralParams.Keys);
+        Note(arrayLiteralElements.Keys); Note(namedTupleElements.Keys); Note(instanceArrayClass.Keys);
+        Note(noneValuedNames); Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
+        Note(floatConstantVariables.Keys); Note(localConstantValues.Keys);
+        Note(strConstantVariables.Keys); Note(runtimeStrVars.Keys); Note(bufferLogicalLen.Keys);
+        Note(multiStrVariables.Keys); Note(multiStrCandidates.Keys);
+    }
+
+    /// <summary>An expansion's prefix is about to be reused: note what its frame knew, then forget it.</summary>
+    private void ForgetExpansionFrame(string prefix)
+    {
+        RecordCompileTimeFacts(prefix);
+        CleanCtState(prefix);
+    }
+
     private void CleanCtState(string dst)
     {
         instanceClasses.Remove(dst);
         maybeInstanceClasses.Remove(dst);
         producedInstanceClasses.Remove(dst);
         scalarMaskedNames.Remove(dst);
-
-        void RemoveDescendants<T>(Dictionary<string, T> map, string sep)
-        {
-            string dp = dst + sep;
-            foreach (var k in map.Keys.Where(k => UnderDst(k, dp)).ToList())
-                map.Remove(k);
-        }
 
         void RemoveDescendantsSet(HashSet<string> set, string sep)
         {
@@ -599,39 +629,20 @@ public partial class IRGenerator
             return k.StartsWith("__ctseq", StringComparison.Ordinal);
         }
 
+        // Every binding table of BranchState is frame state: the list lives next to the
+        // snapshot (ScopedFactMaps, ScopedFactSets), so a table added there is scoped here with it.
         foreach (var sep in new[] { ".", "_" })
         {
-            RemoveDescendants(constantVariables, sep);
-            RemoveDescendants(strConstantVariables, sep);
-            RemoveDescendants(floatConstantVariables, sep);
-            RemoveDescendants(variableAliases, sep);
-            RemoveDescendants(constantAddressVariables, sep);
-            // The run-time half of a pointer binding, dropped with the constant half: a
-            // `ptr(<run-time>)` in one expansion left the mark behind for the next.
-            RemoveDescendants(runtimePtrVars, sep);
-            RemoveDescendants(instanceClasses, sep);
-            RemoveDescendants(maybeInstanceClasses, sep);
-            RemoveDescendants(producedInstanceClasses, sep);
-            RemoveDescendantsSet(scalarMaskedNames, sep);
-            // Heap-list element types are callee-local state too: a `pulses =
-            // list(pulses)` rebind in one expansion registers the param name
-            // here, and the next expansion's ResolveListVarQualified then
-            // resolves the param to the stale slot -- before its own alias
-            // binds -- and reads whatever the dead expansion left in it.
-            RemoveDescendants(listVarElemTypes, sep);
-            RemoveDescendants(listInnerElemTypes, sep);
-            RemoveDescendantsSet(tupleBoundNames, sep);
+            foreach (var map in ScopedFactMaps())
+            {
+                string dp = dst + sep;
+                foreach (var k in map.Keys.Cast<string>().Where(k => UnderDst(k, dp)).ToList())
+                    map.Remove(k);
+            }
+            foreach (var set in ScopedFactSets()) RemoveDescendantsSet(set, sep);
             RemoveDescendantsSet(promotableEmptyLists, sep);
             RemoveDescendantsSet(promotedEmptyLists, sep);
             RemoveDescendantsSet(inferredLiteralLists, sep);
-            RemoveDescendantsSet(noneValuedNames, sep);
-            // The "different texts on different paths" mark is callee-local state
-            // too: an earlier expansion at this depth filed it under this same
-            // prefix, and a str parameter freshly bound here must not refuse a
-            // run-time argument on texts the dead scope saw (draw_char(char)
-            // marked inline2.draw_char.char once per unrolled iteration, then a
-            // later expansion handing a run-time char code refused ord(char)).
-            RemoveDescendants(multiStrVariables, sep);
             // A `const[...]` local of the previous expansion: the next one binds the
             // same name afresh, and may bind it as an ordinary variable (a method of
             // another class shares the prefix when the two have the same name).
@@ -2340,27 +2351,22 @@ public partial class IRGenerator
         // constant tables count as compile-time bindings -- a Variable read
         // of a name whose value the generator already knows is a placeholder
         // read, never a demand for runtime storage.
+        // The binding tables are read through the record below, not directly: a frame's
+        // facts are noted when the frame is forgotten (ForgetExpansionFrame) and once more
+        // here, for whatever the program's last frames still hold.
+        // A name that some instruction stores a run-time value to owns storage, whatever
+        // fact a frame held about it: the frames that bound it to a constant and the ones
+        // that wrote it at run time are all in the IR, so the decision does not depend on
+        // which expansion came last.
+        RecordCompileTimeFacts(null);
+        var runtimeWritten = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fnW in irProgram.Functions)
+            foreach (var insW in fnW.Body)
+                Verifier.CollectRuntimeWrites(insW, runtimeWritten);
+        foreach (var w in runtimeWritten.ToList())
+            if (w.StartsWith("main.")) runtimeWritten.Add(w[5..]);
         bool IsCompileTimeOnly(string n) =>
-            instanceClasses.ContainsKey(n)
-            || slotInstances.ContainsKey(n)
-            || constSequenceBindings.ContainsKey(n)
-            || dictLiteralBindings.ContainsKey(n)
-            || setLiteralBindings.ContainsKey(n)
-            || listLiteralParams.ContainsKey(n)
-            || arrayLiteralElements.ContainsKey(n)
-            || namedTupleElements.ContainsKey(n)
-            || instanceArrayClass.ContainsKey(n)
-            || noneValuedNames.Contains(n)
-            || constantVariables.ContainsKey(n)
-            || constantAddressVariables.ContainsKey(n)
-            || floatConstantVariables.ContainsKey(n)
-            || localConstantValues.ContainsKey(n)
-            || strConstantVariables.ContainsKey(n)
-            || runtimeStrVars.ContainsKey(n)
-            || bufferLogicalLen.ContainsKey(n)
-            || multiStrVariables.ContainsKey(n)
-            || multiStrCandidates.ContainsKey(n)
-            || FunctionObject(n);
+            (compileTimeRecorded.Contains(n) && !runtimeWritten.Contains(n)) || FunctionObject(n);
 
         // A name spelled "main.x" is the module global "x" -- the twin rule
         // one-storage-key already encodes. Bindings file under either spelling

@@ -23,7 +23,36 @@ namespace PyMCU.IR.IRGenerator;
 public partial class IRGenerator
 {
     private List<Instruction> currentInstructions = new();
-    private int tempCounter = 0;
+    // Serials of the compiler-minted names, one counter per emitted function (the scope is
+    // currentFunction): a statement added to one function renumbers nothing in another. A
+    // serial is "{n}_{scope}", so a name stays unique program-wide -- the backend keys storage
+    // by name -- and the digits follow the family prefix, which is all the `tmp_` and `L_`
+    // tests read. The scope is the function's own (assembler-safe) name; code emitted outside
+    // any function files under SerialTopScope. temps and the storage names (__str, __unpack,
+    // x__rebind, ...) share one counter, labels (and the __cat_/__lit_ helpers) another.
+    private const string SerialTopScope = "__top";
+    private readonly Dictionary<string, int> tempSerials = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> labelSerials = new(StringComparer.Ordinal);
+
+    private string NextTempSerial() => NextSerial(tempSerials);
+    private string NextLabelSerial() => NextSerial(labelSerials);
+
+    private string NextSerial(Dictionary<string, int> counters)
+    {
+        string scope = SerialScope();
+        counters.TryGetValue(scope, out int n);
+        counters[scope] = n + 1;
+        return $"{n}_{scope}";
+    }
+
+    private string SerialScope()
+    {
+        if (string.IsNullOrEmpty(currentFunction)) return SerialTopScope;
+        // Every emitted function name is already [A-Za-z0-9_.]; a dot is the one character
+        // a label may not carry in every assembler, so it is spelled like the compiler spells
+        // module separators elsewhere.
+        return currentFunction.Replace('.', '_');
+    }
     // Sequence component of the tuple-result slot prefix (Call.cs EmitInlineFunctionCall):
     // one ordinal per expansion so `f()[k]`/`(*f())` slots of two expansions at the same
     // depth never name one slot. Not tempCounter: bumping that would renumber every
@@ -35,7 +64,6 @@ public partial class IRGenerator
     // "d{depth}_t{k}" slot key the backend allocator folds on. Serialized on
     // ProgramIR.CanonicalTemps.
     private readonly Dictionary<string, string> canonicalTemps = new();
-    private int labelCounter = 0;
     private Dictionary<string, SymbolInfo> globals = new();
     private Dictionary<string, DataType> mutableGlobals = new();
     private Dictionary<string, DataType> variableTypes = new();

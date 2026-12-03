@@ -3863,12 +3863,12 @@ public partial class IRGenerator
                     Emit(new LoadIndirect(listPtr, listLen));
 
                     // loop index
+                    string listIdxSerial = NextTempSerial();
                     string idxVarName = string.IsNullOrEmpty(currentInlinePrefix)
                         ? (string.IsNullOrEmpty(currentFunction)
-                            ? "__list_i" + tempCounter
-                            : currentFunction + ".__list_i" + tempCounter)
-                        : currentInlinePrefix + "__list_i" + tempCounter;
-                    tempCounter++;
+                            ? "__list_i" + listIdxSerial
+                            : currentFunction + ".__list_i" + listIdxSerial)
+                        : currentInlinePrefix + "__list_i" + listIdxSerial;
                     Variable idxVar = new Variable(idxVarName, DataType.UINT8);
                     variableTypes[idxVarName] = DataType.UINT8;
                     Emit(new Copy(new Constant(0), idxVar));
