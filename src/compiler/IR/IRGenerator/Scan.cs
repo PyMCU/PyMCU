@@ -21,6 +21,26 @@ namespace PyMCU.IR.IRGenerator;
 
 public partial class IRGenerator
 {
+    /// <summary>
+    /// A module's arrays and buffers are filed under the BARE name (every table the array
+    /// machinery keeps is keyed by it), so two modules, or a module and the entry file, that
+    /// bind an array of one name would share a single storage and each read the other's
+    /// writes. Python gives each its own. Namespacing them is a change to every one of those
+    /// tables; until then the second binding is refused instead of compiled to wrong code.
+    /// </summary>
+    private void ClaimModuleArrayName(string name, PyMCU.Frontend.ASTNode? at)
+    {
+        string owner = currentModulePrefix ?? "";
+        if (!moduleArrayOwners.TryAdd(name, owner) && moduleArrayOwners[name] != owner)
+        {
+            string Show(string p) => p.Length == 0 ? "the entry file" : $"module '{p.TrimEnd('_')}'";
+            throw UserError(
+                $"module-level array '{name}' is bound by both {Show(moduleArrayOwners[name])} and "
+                + $"{Show(owner)}: arrays are kept under their bare name, so the two would share "
+                + "one storage. Rename one of them.", at);
+        }
+    }
+
     // Registers a module-level fixed buffer for `name = bytearray(N)` or
     // `bytearray([...])`. N may be an integer literal or any compile-time constant
     // expression already registered by this scan (e.g. `WINDOW = 8` earlier in the
@@ -39,6 +59,7 @@ public partial class IRGenerator
         };
         if (count <= 0) return;
 
+        ClaimModuleArrayName(name, initializer);
         KeepGrownArraySize(name, count);
         arrayElemTypes[name] = DataType.UINT8;
         moduleSramArrays.Add(name);
@@ -55,6 +76,7 @@ public partial class IRGenerator
     {
         if (initializer is not ListCompExpr comp || !IsGridComprehension(comp)) return;
         if (!TryFoldGridDims(comp, out var dims)) return;
+        ClaimModuleArrayName(name, initializer);
         arraySizes[name] = dims.W * dims.H;
         arrayElemTypes[name] = GridElemTypeOf(comp);
         gridDims[name] = dims;
@@ -966,6 +988,7 @@ public partial class IRGenerator
                                 // makes every target that already reads a const[uint8[N]] table
                                 // read a wide one too.
                                 int elemSize = elemDt.SizeOf();
+                                ClaimModuleArrayName(name, annAssign);
                                 arraySizes[name] = count;
                                 bufferLogicalLen[name] = count;
                                 arrayElemTypes[name] = elemDt;
@@ -1011,6 +1034,7 @@ public partial class IRGenerator
                         {
                             int count = int.Parse(inner);
                             DataType elemDt = DataTypeExtensions.StringToDataType(type.Substring(0, bracket));
+                            ClaimModuleArrayName(name, annAssign);
                             arraySizes[name] = count;
                             bufferLogicalLen[name] = count;
                             arrayElemTypes[name] = elemDt;
