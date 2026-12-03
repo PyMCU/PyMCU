@@ -1836,6 +1836,9 @@ public partial class IRGenerator
             foreach (var modAst in importedModules.Values)
                 nameResolution.AddModuleLevel(
                     astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst);
+            nameResolution.SetForwardedParam(k =>
+                variableAliases.TryGetValue(k, out var target) && target != null
+                && !valueTrackingAliases.Contains(k));
             if (mainBody != null)
                 nameResolution.SetUserMain(mainBody, splicedMainStmts, () => userMainStmt);
             nameResolution.Build(functionsToCompile);

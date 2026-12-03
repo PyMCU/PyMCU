@@ -94,6 +94,11 @@ public sealed class NameResolution
     private IReadOnlySet<Statement> splicedMain = new HashSet<Statement>();
     private Func<bool> inUserMainStmt = () => false;
 
+    // True when the generator bound a parameter's key to the argument's own storage (a plain
+    // variable, an instance, a buffer). KeyOf has no alias notion, so the pass declines.
+    private Func<string, bool> isForwardedParam = _ => false;
+    public void SetForwardedParam(Func<string, bool> forwarded) => isForwardedParam = forwarded;
+
     public void SetUserMain(Block body, IReadOnlySet<Statement> spliced, Func<bool> inUserStmt)
     {
         userMainBody = body;
@@ -299,7 +304,9 @@ public sealed class NameResolution
         if (inlinePrefix.Length > 0)
         {
             if (CalleeScopeOf(inlinePrefix) is not { } callee) return null;
-            if (callee.Bound.ContainsKey(bare)) return inlinePrefix + bare;
+            if (callee.Bound.TryGetValue(bare, out var cb))
+                return cb.Kind == Kind.Param && isForwardedParam(inlinePrefix + bare)
+                    ? null : inlinePrefix + bare;
             // `global x` in the callee is the module's binding, whatever the expansion.
             if (callee.DeclaredGlobal.Contains(bare)) return callee.ModulePrefix + bare;
         }
@@ -316,8 +323,9 @@ public sealed class NameResolution
                 if (moduleGlobals.ContainsKey(own.ModulePrefix + bare))
                     return own.ModulePrefix + bare;
             }
-            else if (own.Bound.ContainsKey(bare))
+            else if (own.Bound.TryGetValue(bare, out var ob))
             {
+                if (ob.Kind == Kind.Param && isForwardedParam(function + "." + bare)) return null;
                 // A spliced module-level statement of an explicit main keeps the global; the
                 // user's own statements bind main's local.
                 if (own.IsUserMain && !inUserMainStmt() && moduleGlobals.ContainsKey(own.ModulePrefix + bare))

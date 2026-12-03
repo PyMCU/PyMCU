@@ -174,4 +174,16 @@ public class NameResolutionObserverTests
         Assert.Equal("t", r.Resolve("", "rd", "", "t"));
         Assert.Equal("t", r.Resolve("", "main", "inline2.setit.", "t"));
     }
+
+    // An inline parameter the inliner bound to the argument's own storage answers the
+    // argument's key in the ladder; KeyOf has no alias notion, so the pass declines.
+    [Fact]
+    public void AParameterTheInlinerForwards_IsDeclined()
+    {
+        var r = Built(Entry("", "def write(data: uint8) -> None:\n    tmp: uint8 = data\n"));
+        r.SetForwardedParam(k => k == "inline1.write.data");
+        Assert.Null(r.Resolve("", "main", "inline1.write.", "data"));
+        Assert.Equal("inline1.write.tmp", r.Resolve("", "main", "inline1.write.", "tmp"));
+        Assert.Equal("inline2.write.data", r.Resolve("", "main", "inline2.write.", "data"));
+    }
 }
