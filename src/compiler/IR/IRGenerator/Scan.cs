@@ -1251,6 +1251,14 @@ public partial class IRGenerator
             }
         }
 
+        // `a, b = ...` written directly at the top level binds module globals exactly like
+        // `a = ...` does (the loop above registers the single-name forms), and a function
+        // that reads `a` must see the storage main writes. A target is flat here: nested and
+        // starred targets are already flattened into Targets, a dotted one is a field write.
+        foreach (var st in ast.GlobalStatements)
+            if (st is TupleUnpackStmt topUnpack)
+                foreach (var t in topUnpack.Targets)
+                    if (!t.Contains('.')) RegisterModuleScalarGlobal(t, "", scope);
         RegisterNestedModuleBindings(ast, scope);
         if (facts.ModuleGlobalNames.TryGetValue(ast, out var boundHere))
         {
@@ -1344,24 +1352,24 @@ public partial class IRGenerator
     {
         // Settled once before lowering (ProgramFacts); NameResolution reads the same answer.
         if (!facts.NestedModuleBindings.TryGetValue(ast, out var bindings)) return;
-        foreach (var (name, type) in bindings) Register(name, type);
+        foreach (var (name, type) in bindings) RegisterModuleScalarGlobal(name, type, scope);
+    }
 
-        void Register(string name, string type)
-        {
-            string key = currentModulePrefix + name;
-            // shortcut: only scalar-typed names; an array or list annotation keeps its own
-            // registration path, which nested blocks never had -- upgrade if one is needed.
-            if (type.Contains('[')
-                || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
-                || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
-                || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
-                || functionParams.ContainsKey(key))
-                return;
-            DataType dt = DataTypeExtensions.StringToDataType(type);
-            mutableGlobals[key] = dt;
-            if (scope != null) scope.MutableGlobals[name] = dt;
-            if (type.Length == 0) widenableGlobals.Add(key);
-        }
+    private void RegisterModuleScalarGlobal(string name, string type, ModuleScope? scope)
+    {
+        string key = currentModulePrefix + name;
+        // shortcut: only scalar-typed names; an array or list annotation keeps its own
+        // registration path, which nested blocks never had -- upgrade if one is needed.
+        if (type.Contains('[')
+            || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
+            || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
+            || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
+            || functionParams.ContainsKey(key))
+            return;
+        DataType dt = DataTypeExtensions.StringToDataType(type);
+        mutableGlobals[key] = dt;
+        if (scope != null) scope.MutableGlobals[name] = dt;
+        if (type.Length == 0) widenableGlobals.Add(key);
     }
 
     /// <summary>

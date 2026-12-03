@@ -59,10 +59,10 @@ public class TupleBufferReturnTests
         // at the unpack. Without the copy-home the target aliased the callee's one
         // shared cell and a second call's write would overwrite `rom` underneath.
         var loads = ir.Functions.SelectMany(f => f.Body).OfType<ArrayLoad>().ToList();
-        Assert.Contains(loads, l => l.Index is Constant { Value: 1 } && l.ArrayName == "main.rom");
-        Assert.Contains(loads, l => l.Index is Constant { Value: 2 } && l.ArrayName == "main.rom");
+        Assert.Contains(loads, l => l.Index is Constant { Value: 1 } && l.ArrayName == "rom");
+        Assert.Contains(loads, l => l.Index is Constant { Value: 2 } && l.ArrayName == "rom");
         Assert.Contains(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>(),
-            s => s.ArrayName == "main.rom");
+            s => s.ArrayName == "rom");
     }
 
     [Fact]
@@ -76,9 +76,9 @@ public class TupleBufferReturnTests
             "z = diff\n");
 
         Assert.Contains(ir.Functions.SelectMany(f => f.Body).OfType<ArrayLoad>(),
-            l => l.Index is Constant { Value: 1 } && l.ArrayName == "main.rom");
+            l => l.Index is Constant { Value: 1 } && l.ArrayName == "rom");
         Assert.Contains(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>(),
-            s => s.ArrayName == "main.rom");
+            s => s.ArrayName == "rom");
     }
 
     [Fact]
@@ -92,7 +92,7 @@ public class TupleBufferReturnTests
             "x = rom[1]\n");
 
         Assert.Contains(ir.Functions.SelectMany(f => f.Body).OfType<ArrayLoad>(),
-            l => l.Index is Constant { Value: 1 } && l.ArrayName == "main.rom");
+            l => l.Index is Constant { Value: 1 } && l.ArrayName == "rom");
     }
 
     [Fact]
@@ -114,13 +114,13 @@ public class TupleBufferReturnTests
         var loads = ir.Functions.SelectMany(f => f.Body).OfType<ArrayLoad>()
             .Where(l => l.Index is Constant { Value: 0 })
             .Select(l => l.ArrayName).ToList();
-        Assert.Contains(loads, n => n == "main.a");
-        Assert.Contains(loads, n => n == "main.b");
+        Assert.Contains(loads, n => n == "a");
+        Assert.Contains(loads, n => n == "b");
         // And each target's storage was actually filled from the callee's bytes.
         var stores = ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
             .Select(s => s.ArrayName).ToList();
-        Assert.Contains(stores, n => n == "main.a");
-        Assert.Contains(stores, n => n == "main.b");
+        Assert.Contains(stores, n => n == "a");
+        Assert.Contains(stores, n => n == "b");
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public class TupleBufferReturnTests
         // The scalar element still crosses as an ordinary copy -- only the buffer
         // element aliases.
         Assert.Contains(ir.Functions.SelectMany(f => f.Body).OfType<Copy>(),
-            c => c.Dst is Variable { Name: "main.diff" });
+            c => c.Dst is Variable { Name: "diff" });
     }
 
     /// <summary>Array names any function's body stores into.</summary>
@@ -188,10 +188,10 @@ public class TupleBufferReturnTests
 
         // One copy home, onto `a`'s storage; `b` aliases it -- `b[0]` loads the
         // array `a[0] = 9` wrote, and no `main.b` array ever exists.
-        Assert.Contains(ArraysStored(ir), n => n == "main.a");
-        Assert.DoesNotContain(ArraysStored(ir), n => n == "main.b");
-        Assert.Contains(ArraysTouched(ir), n => n == "main.a");
-        Assert.DoesNotContain(ArraysTouched(ir), n => n == "main.b");
+        Assert.Contains(ArraysStored(ir), n => n == "a");
+        Assert.DoesNotContain(ArraysStored(ir), n => n == "b");
+        Assert.Contains(ArraysTouched(ir), n => n == "a");
+        Assert.DoesNotContain(ArraysTouched(ir), n => n == "b");
     }
 
     [Fact]
@@ -247,9 +247,9 @@ public class TupleBufferReturnTests
         var copies = ir.Functions.SelectMany(fn => fn.Body).OfType<Copy>().ToList();
         Assert.Contains(copies, c =>
             c.Src is Variable { Name: "inline1.f.buf__0" }
-            && c.Dst is Variable { Name: "main.a__0" });
+            && c.Dst is Variable { Name: "a__0" });
         Assert.Contains(copies, c =>
             c.Src is Variable { Name: "inline1.f.buf__0" }
-            && c.Dst is Variable { Name: "main.b__0" });
+            && c.Dst is Variable { Name: "b__0" });
     }
 }
