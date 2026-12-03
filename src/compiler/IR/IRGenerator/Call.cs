@@ -2685,7 +2685,7 @@ public partial class IRGenerator
         // fold a rebind like `b = 0` to the stale value -- `pixels[i] =
         // wheel(...)` reached _parse_color carrying fill()'s constants. Clean
         // before the parameters bind.
-        CleanCtState(newPrefix[..^1]);
+        ForgetExpansionFrame(newPrefix[..^1]);
 
         Temporary? result = null;
         var tupleResultNames = new List<string>();
@@ -6102,7 +6102,7 @@ public partial class IRGenerator
 
         // Every expansion of this base method at this depth reuses the prefix: drop the
         // compile-time bindings the previous one left under it (see EmitDunderCall).
-        CleanCtState(newPrefix[..^1]);
+        ForgetExpansionFrame(newPrefix[..^1]);
 
         var selfAlias = selfAliasKey;
         if (variableAliases.TryGetValue(selfAlias, out var vAlias))

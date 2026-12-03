@@ -225,6 +225,14 @@ public static class Verifier
         }
     }
 
+    /// Names an instruction writes a run-time value to: CollectWrites minus a constant store,
+    /// which only fills a compile-time name's placeholder byte.
+    internal static void CollectRuntimeWrites(Instruction ins, HashSet<string> written)
+    {
+        if (ins is Copy { Src: Constant }) return;
+        CollectWrites(ins, written);
+    }
+
     private static void AddDst(HashSet<string> written, Val? v)
     {
         if (v is Variable vr) written.Add(vr.Name);

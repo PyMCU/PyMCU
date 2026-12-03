@@ -545,6 +545,43 @@ public partial class IRGenerator
         // address (`p = ptr(0x620)`) is still the same pointer.
     }
 
+    /// <summary>
+    /// Names a compile-time binding was ever live for, noted per frame: a frame's facts are
+    /// recorded when the frame is forgotten, so CompileTimeOnlyNames reads a decision made
+    /// while the frame was live, not whatever the last expansion happened to leave behind.
+    /// </summary>
+    private readonly HashSet<string> compileTimeRecorded = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Notes every name under <paramref name="prefix"/> (all names when null) that a positive
+    /// compile-time binding table holds right now. The tables are the ones CompileTimeOnlyNames
+    /// treats as bindings; FunctionObject names are program-wide registrations, not frame facts.
+    /// </summary>
+    private void RecordCompileTimeFacts(string? prefix)
+    {
+        bool Under(string k) => prefix == null
+            || (k.StartsWith(prefix, StringComparison.Ordinal) && k.Length > prefix.Length
+                && (k[prefix.Length] == '.' || k[prefix.Length] == '_'));
+        void Note(IEnumerable<string> keys)
+        {
+            foreach (var k in keys) if (Under(k)) compileTimeRecorded.Add(k);
+        }
+        Note(instanceClasses.Keys); Note(slotInstances.Keys); Note(constSequenceBindings.Keys);
+        Note(dictLiteralBindings.Keys); Note(setLiteralBindings.Keys); Note(listLiteralParams.Keys);
+        Note(arrayLiteralElements.Keys); Note(namedTupleElements.Keys); Note(instanceArrayClass.Keys);
+        Note(noneValuedNames); Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
+        Note(floatConstantVariables.Keys); Note(localConstantValues.Keys);
+        Note(strConstantVariables.Keys); Note(runtimeStrVars.Keys); Note(bufferLogicalLen.Keys);
+        Note(multiStrVariables.Keys); Note(multiStrCandidates.Keys);
+    }
+
+    /// <summary>An expansion's prefix is about to be reused: note what its frame knew, then forget it.</summary>
+    private void ForgetExpansionFrame(string prefix)
+    {
+        RecordCompileTimeFacts(prefix);
+        CleanCtState(prefix);
+    }
+
     private void CleanCtState(string dst)
     {
         instanceClasses.Remove(dst);
@@ -2310,27 +2347,22 @@ public partial class IRGenerator
         // constant tables count as compile-time bindings -- a Variable read
         // of a name whose value the generator already knows is a placeholder
         // read, never a demand for runtime storage.
+        // The binding tables are read through the record below, not directly: a frame's
+        // facts are noted when the frame is forgotten (ForgetExpansionFrame) and once more
+        // here, for whatever the program's last frames still hold.
+        // A name that some instruction stores a run-time value to owns storage, whatever
+        // fact a frame held about it: the frames that bound it to a constant and the ones
+        // that wrote it at run time are all in the IR, so the decision does not depend on
+        // which expansion came last.
+        RecordCompileTimeFacts(null);
+        var runtimeWritten = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var fnW in irProgram.Functions)
+            foreach (var insW in fnW.Body)
+                Verifier.CollectRuntimeWrites(insW, runtimeWritten);
+        foreach (var w in runtimeWritten.ToList())
+            if (w.StartsWith("main.")) runtimeWritten.Add(w[5..]);
         bool IsCompileTimeOnly(string n) =>
-            instanceClasses.ContainsKey(n)
-            || slotInstances.ContainsKey(n)
-            || constSequenceBindings.ContainsKey(n)
-            || dictLiteralBindings.ContainsKey(n)
-            || setLiteralBindings.ContainsKey(n)
-            || listLiteralParams.ContainsKey(n)
-            || arrayLiteralElements.ContainsKey(n)
-            || namedTupleElements.ContainsKey(n)
-            || instanceArrayClass.ContainsKey(n)
-            || noneValuedNames.Contains(n)
-            || constantVariables.ContainsKey(n)
-            || constantAddressVariables.ContainsKey(n)
-            || floatConstantVariables.ContainsKey(n)
-            || localConstantValues.ContainsKey(n)
-            || strConstantVariables.ContainsKey(n)
-            || runtimeStrVars.ContainsKey(n)
-            || bufferLogicalLen.ContainsKey(n)
-            || multiStrVariables.ContainsKey(n)
-            || multiStrCandidates.ContainsKey(n)
-            || FunctionObject(n);
+            (compileTimeRecorded.Contains(n) && !runtimeWritten.Contains(n)) || FunctionObject(n);
 
         // A name spelled "main.x" is the module global "x" -- the twin rule
         // one-storage-key already encodes. Bindings file under either spelling
