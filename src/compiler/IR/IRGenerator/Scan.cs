@@ -1251,8 +1251,82 @@ public partial class IRGenerator
             }
         }
 
+        RegisterNestedModuleBindings(ast, scope);
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
+    }
+
+    /// <summary>
+    /// A name the module binds only INSIDE a block of its top level (`while`, `if`, `for` with
+    /// its loop variable, `try`, `with`, `match`, `except ... as e`) is a module global in
+    /// Python, and a function that reads it gets that binding. The scan above registers only
+    /// the top-level statements, so such a name stayed keyed to `main.t` (or the module's init)
+    /// and the reader failed with "name 't' is not defined".
+    ///
+    /// Registered only when a function of this module reads the name as a free name: a name
+    /// nobody outside the top level reads keeps the function-scoped key it always had.
+    /// </summary>
+    private void RegisterNestedModuleBindings(ProgramNode ast, ModuleScope? scope)
+    {
+        var funcs = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
+        if (funcs.Count == 0) return;
+
+        var freeReads = new HashSet<string>();
+        foreach (var fn in funcs)
+        {
+            var local = new HashSet<string>(fn.Params.Select(p => p.Name));
+            CollectAssignedNames(fn.Body, local);
+            var declared = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declared);
+            freeReads.UnionWith(TypeInference.WalkExpressions(fn.Body.Statements)
+                .OfType<VariableExpr>().Select(r => r.Name)
+                .Where(n => declared.Contains(n) || !local.Contains(n)));
+        }
+
+        // The scan above already registered the statements written directly at the top level
+        // (arrays and buffers go through their own tables); only what they contain is new here.
+        var topLevel = ast.GlobalStatements.ToHashSet();
+        foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
+        {
+            if (topLevel.Contains(st) && st is not (ForStmt or WithStmt or TryStmt or MatchStmt)) continue;
+            var bound = new List<(string Name, string Type)>();
+            switch (st)
+            {
+                case VarDecl vd: bound.Add((vd.Name, vd.VarType)); break;
+                case AnnAssign an: bound.Add((an.Target, an.Annotation)); break;
+                case AssignStmt { Target: VariableExpr av }: bound.Add((av.Name, "")); break;
+                case TupleUnpackStmt tu: bound.AddRange(tu.Targets.Select(t => (t, ""))); break;
+                case ForStmt f:
+                    bound.Add((f.VarName, ""));
+                    if (!string.IsNullOrEmpty(f.Var2Name)) bound.Add((f.Var2Name, ""));
+                    break;
+                case WithStmt { AsName: { Length: > 0 } wn }: bound.Add((wn, "")); break;
+                case TryStmt tr:
+                    for (int h = 0; h < tr.Handlers.Count; h++)
+                        if (tr.BoundName(h) is { Length: > 0 } en) bound.Add((en, ""));
+                    break;
+                case MatchStmt m:
+                    foreach (var br in m.Branches)
+                        if (!string.IsNullOrEmpty(br.CaptureName)) bound.Add((br.CaptureName, ""));
+                    break;
+            }
+            foreach (var (name, type) in bound)
+            {
+                string key = currentModulePrefix + name;
+                // shortcut: only scalar-typed names; an array or list annotation keeps its own
+                // registration path, which nested blocks never had -- upgrade if one is needed.
+                if (!freeReads.Contains(name) || type.Contains('[')
+                    || mutableGlobals.ContainsKey(key) || globals.ContainsKey(key)
+                    || constantVariables.ContainsKey(key) || floatModuleConstants.ContainsKey(key)
+                    || dictLiteralBindings.ContainsKey(key) || setLiteralBindings.ContainsKey(key)
+                    || functionParams.ContainsKey(key))
+                    continue;
+                DataType dt = DataTypeExtensions.StringToDataType(type);
+                mutableGlobals[key] = dt;
+                if (scope != null) scope.MutableGlobals[name] = dt;
+                if (type.Length == 0) widenableGlobals.Add(key);
+            }
+        }
     }
 
     /// <summary>
