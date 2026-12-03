@@ -456,10 +456,30 @@ public partial class IRGenerator
                 .Any(w => w.VarName == name);
         }
         void Bind(string? n) { if (!done && n == name) done = true; }
+        // True once the path being walked has returned, raised, broken or continued: nothing
+        // after it on that path runs.
+        bool terminated = false;
+        // The arms of an if/try/match are alternatives: each is walked from the state before
+        // it, and a binding in one is no binding in another. After them the name is bound only
+        // when every way through (all of them, for a construct that must take one) bound it
+        // or left the path.
+        void Alternatives(bool exhaustive, IEnumerable<Action> arms)
+        {
+            if (found != null) return;
+            bool allEnded = exhaustive;
+            foreach (var arm in arms)
+            {
+                done = false; terminated = false;
+                arm();
+                if (found != null) return;
+                allEnded &= done || terminated;
+            }
+            done = allEnded; terminated = false;
+        }
         void Stmts(IEnumerable<Statement>? list)
         {
             if (list == null) return;
-            foreach (var st in list) { if (done) return; Stmt(st); }
+            foreach (var st in list) { if (done || terminated) return; Stmt(st); }
         }
         void Stmt(Statement? st)
         {
@@ -468,11 +488,12 @@ public partial class IRGenerator
             {
                 case Block b: Stmts(b.Statements); break;
                 case ExprStmt es: Expr(es.Expr); break;
-                case ReturnStmt r: Expr(r.Value); break;
+                case ReturnStmt r: Expr(r.Value); terminated = true; break;
                 case AssertStmt a: Expr(a.Condition); break;
                 case RaiseStmt rs:
                     Expr(rs.MessageExpr);
                     if (!done && (rs.MessageName == name || rs.ErrorType == name)) Mention(rs);
+                    terminated = true;
                     break;
                 case FunctionDef fd:
                     // The defaults run now; the body runs when called and reads this function's
@@ -487,7 +508,8 @@ public partial class IRGenerator
                     // The class body runs now, in a scope of its own.
                     if (FirstUseOfNameIfRead(cd.Body, name) is { } inClass) Found(inClass);
                     break;
-                case GlobalStmt or NonlocalStmt or PassStmt or BreakStmt or ContinueStmt or ImportStmt: break;
+                case BreakStmt or ContinueStmt: terminated = true; break;
+                case GlobalStmt or NonlocalStmt or PassStmt or ImportStmt: break;
                 case AssignStmt a:
                     Expr(a.Value);
                     if (a.Target is VariableExpr tv) Bind(tv.Name); else Expr(a.Target);
@@ -508,42 +530,63 @@ public partial class IRGenerator
                     }
                     break;
                 case IfStmt i:
+                {
                     Expr(i.Condition);
-                    Stmt(i.ThenBranch);
-                    foreach (var (c, eb) in i.ElifBranches) { Expr(c); Stmt(eb); }
-                    Stmt(i.ElseBranch);
+                    if (done) break;
+                    // An elif's condition runs only when the arms above it did not.
+                    var arms = new List<Action> { () => Stmt(i.ThenBranch) };
+                    foreach (var (c, eb) in i.ElifBranches) arms.Add(() => { Expr(c); Stmt(eb); });
+                    if (i.ElseBranch != null) arms.Add(() => Stmt(i.ElseBranch));
+                    Alternatives(i.ElseBranch != null, arms);
                     break;
+                }
                 case WhileStmt w:
                     Expr(w.Condition);
-                    { bool outer = loopBinds; loopBinds |= !done && Binds(w.Body); Stmt(w.Body); loopBinds = outer; }
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(w.Body); Stmt(w.Body); loopBinds = outer; terminated = false; }
                     break;
                 case ForStmt f:
                     Expr(f.RangeStart); Expr(f.RangeStop); Expr(f.RangeStep); Expr(f.Iterable);
                     Bind(f.VarName); Bind(f.Var2Name);
-                    { bool outer = loopBinds; loopBinds |= !done && Binds(f.Body); Stmt(f.Body); loopBinds = outer; }
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(f.Body); Stmt(f.Body); loopBinds = outer; terminated = false; }
                     break;
                 case WithStmt wi: Expr(wi.ContextExpr); Bind(wi.AsName); Stmt(wi.Body); break;
                 case TryStmt t:
-                    Stmts(t.Body);
+                {
+                    // The body (with its else) and each handler are alternatives: a handler runs
+                    // when the body stopped anywhere in it.
+                    var arms = new List<Action> { () => { Stmts(t.Body); Stmts(t.ElseBody); } };
                     for (int h = 0; h < t.Handlers.Count; h++)
                     {
-                        if (!done && t.Handlers[h].ExnType == name) Mention(t);
-                        Bind(t.BoundName(h));
-                        Stmts(t.Handlers[h].Handler);
+                        int hh = h;
+                        arms.Add(() =>
+                        {
+                            if (t.Handlers[hh].ExnType == name) Mention(t);
+                            Bind(t.BoundName(hh));
+                            Stmts(t.Handlers[hh].Handler);
+                        });
                     }
-                    Stmts(t.ElseBody);
+                    Alternatives(true, arms);
                     Stmts(t.Finally);
                     break;
+                }
                 case MatchStmt m:
+                {
                     Expr(m.Target);
+                    var arms = new List<Action>();
                     foreach (var br in m.Branches)
-                    {
-                        Pattern(br.Pattern);
-                        Bind(br.CaptureName);
-                        Expr(br.Guard);
-                        Stmt(br.Body);
-                    }
+                        arms.Add(() =>
+                        {
+                            Pattern(br.Pattern);
+                            Bind(br.CaptureName);
+                            Expr(br.Guard);
+                            Stmt(br.Body);
+                        });
+                    // No case matching is a way through unless a case takes anything.
+                    bool takesAll = m.Branches.Any(br => br.Guard == null
+                        && (br.Pattern == null || br.Pattern is VariableExpr { Name: "_" } || br.CaptureName.Length > 0));
+                    Alternatives(takesAll, arms);
                     break;
+                }
                 default: Mention(st); break;
             }
         }

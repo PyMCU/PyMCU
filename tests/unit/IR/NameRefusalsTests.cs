@@ -89,6 +89,40 @@ public class NameRefusalsTests
         Assert.Contains("'x' is assigned later in f()", ex.Message);
     }
 
+    // The arms of an if/try/match are alternatives: a binding in one arm is no binding on the
+    // path through another, so a read there is a read before the binding.
+    [Theory]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        return x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        return x")]
+    [InlineData(false, "if p:\n        x = 2\n    elif p == 3:\n        return x\n    else:\n        x = 4")]
+    [InlineData(true, "if p:\n        x = 2\n    elif p == 3:\n        return x\n    else:\n        x = 4")]
+    [InlineData(false, "try:\n        x = 2\n    except ValueError:\n        return x")]
+    [InlineData(true, "try:\n        x = 2\n    except ValueError:\n        return x")]
+    [InlineData(false, "match p:\n        case 1:\n            x = 2\n        case _:\n            return x")]
+    [InlineData(true, "match p:\n        case 1:\n            x = 2\n        case _:\n            return x")]
+    public void AReadInAnArmThatDoesNotBindTheName_IsRefused(bool cpython, string arms)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    " + arms + "\n    x = 3\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    // Every way through binds it, or leaves the path: the read after is of a bound local.
+    [Theory]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        x = 4\n    y = x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        x = 4\n    y = x")]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        return p\n    y = x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        return p\n    y = x")]
+    [InlineData(false, "try:\n        x = 2\n    except ValueError:\n        x = 4\n    y = x")]
+    [InlineData(true, "try:\n        x = 2\n    except ValueError:\n        x = 4\n    y = x")]
+    [InlineData(false, "match p:\n        case 1:\n            x = 2\n        case _:\n            x = 4\n    y = x")]
+    [InlineData(true, "match p:\n        case 1:\n            x = 2\n        case _:\n            x = 4\n    y = x")]
+    public void AReadAfterArmsThatAllBindTheName_IsNotARead(bool cpython, string arms)
+    {
+        Gen(cpython, X + "def f(p: uint8) -> uint8:\n    " + arms + "\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void AReadInANestedDefBeforeTheLocalBinding_IsRefused(bool cpython)
     {
