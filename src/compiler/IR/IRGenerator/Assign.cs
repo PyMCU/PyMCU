@@ -58,8 +58,8 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction)
                     ? currentFunction + "." + bindTgt.Name
                     : bindTgt.Name);
-            string bindBookKey = BookkeepingKey(bindTgt.Name, bindKey);
-            ObserveResolution("AssignTarget", bindTgt.Name, bindBookKey);
+            string bindBookKey = KeyDecidedByPass("AssignTarget", bindTgt.Name,
+                () => BookkeepingKey(bindTgt.Name, bindKey));
             MarkBound(bindKey, bindBookKey);
             // `r = <not a row>` ends a row alias bound earlier in the block --
             // the scan stopped at this statement, and what binds now is an

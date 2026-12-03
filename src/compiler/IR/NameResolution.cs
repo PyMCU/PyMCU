@@ -386,6 +386,9 @@ public sealed class NameResolution
         return key;
     }
 
+    /// <summary>The site kinds whose key names a slot an instruction is written against.</summary>
+    public static bool IsStorageSite(string site) => site is "ResolveBinding" or "QualifyBoundName";
+
     private string? ResolveCore(string modulePrefix, string function, string inlinePrefix, string bare)
     {
         // 1. The frame of the expansion being lowered. An @inline body is visited once per
@@ -512,8 +515,7 @@ public sealed class NameResolution
                         string bare, string ladderKey, string file, int line)
     {
         Count("observed");
-        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare,
-                               site is "ResolveBinding" or "QualifyBoundName");
+        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare, IsStorageSite(site));
         // Declines are counted per call site kind, and apart when under an inline prefix, so a
         // decline cannot hide a disagreement: the target is zero disagreements AND fewer declines.
         if (mine == null)

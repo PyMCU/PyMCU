@@ -2856,6 +2856,22 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// The key a key-only site uses: the name-resolution pass's answer when it gives one, the
+    /// ladder's when it declines. With the observer on, the ladder is also run and compared, so
+    /// a disagreement is still printed.
+    /// </summary>
+    private string KeyDecidedByPass(string site, string bare, Func<string> ladder)
+    {
+        if (nameResolution == null) return ladder();
+        string? decided = nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+            currentInlinePrefix, bare, NameResolution.IsStorageSite(site));
+        if (!NameResolution.Enabled) return decided ?? ladder();
+        string ladderKey = ladder();
+        ObserveResolution(site, bare, ladderKey);
+        return decided ?? ladderKey;
+    }
+
+    /// <summary>
     /// Hands one ladder decision to the observer, with the ambient scope it was taken in.
     /// A no-op unless PYMCU_RESOLVE_OBSERVE=1.
     /// </summary>
