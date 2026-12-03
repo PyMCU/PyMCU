@@ -186,4 +186,21 @@ public class NameResolutionObserverTests
         Assert.Equal("inline1.write.tmp", r.Resolve("", "main", "inline1.write.", "tmp"));
         Assert.Equal("inline2.write.data", r.Resolve("", "main", "inline2.write.", "data"));
     }
+
+    // A name bound only inside a block of the module level is a module global only when a
+    // function reads it or declares it global (the generator's ProgramFacts rule); otherwise
+    // it is a local of the module-level scope.
+    [Fact]
+    public void ANameBoundOnlyInABlock_IsAGlobalOnlyWhenTheFactsSayAFunctionReadsIt()
+    {
+        const string src = "def main():\n    t: uint8 = 1\n    if t:\n        h: uint8 = 2\n"
+                           + "        k: uint8 = 3\n";
+        var ast = new Parser(new Lexer(src).Tokenize()).ParseProgram();
+        var r = new NameResolution();
+        r.AddModuleLevel("", ast, new HashSet<string> { "k" });
+        r.Build(new[] { new FunctionEntry { Prefix = "", Func = ast.Functions[0], SourceFile = "main.py" } });
+        Assert.Equal("t", r.Resolve("", "main", "", "t"));
+        Assert.Equal("main.h", r.Resolve("", "main", "", "h"));
+        Assert.Equal("k", r.Resolve("", "main", "", "k"));
+    }
 }

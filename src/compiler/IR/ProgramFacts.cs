@@ -99,6 +99,21 @@ public sealed record ProgramFacts
     /// `from typing import Union`). The value is the rendered annotation text.
     public IReadOnlyDictionary<string, string> TypeAliases { get; init; } = new Dictionary<string, string>();
 
+    /// The names each module binds only INSIDE a block of its top level (or through a function's
+    /// `global`) that are module globals, with the annotation text of the binding, in the order
+    /// they register. A name nobody outside the top level reads keeps its function-scoped key.
+    /// Keyed by the module's tree. The generator registers these as mutable globals and the
+    /// name-resolution pass reads the same answer.
+    public IReadOnlyDictionary<ProgramNode, IReadOnlyList<(string Name, string Type)>> NestedModuleBindings { get; init; }
+        = new Dictionary<ProgramNode, IReadOnlyList<(string Name, string Type)>>(ReferenceEqualityComparer.Instance);
+
+    /// The names each module's top level binds as module globals: those bound by a statement
+    /// written directly at the top level (a for, with, try or match there binds like a block
+    /// does and is not counted here), plus <see cref="NestedModuleBindings"/>. Every other name
+    /// the top level binds is a local of main (or of the module's init function).
+    public IReadOnlyDictionary<ProgramNode, IReadOnlySet<string>> ModuleGlobalNames { get; init; }
+        = new Dictionary<ProgramNode, IReadOnlySet<string>>(ReferenceEqualityComparer.Instance);
+
     /// The scans that read the tree as the parser and the frontend left it, before the
     /// AST-to-AST transforms run.
     public static ProgramFacts ScanSyntax(ProgramNode main, IEnumerable<ProgramNode> imported)
@@ -139,6 +154,24 @@ public sealed record ProgramFacts
         foreach (var m in modules)
             foreach (var (alias, text) in m.TypeAliases) aliases[alias] = text;
 
-        return this with { WrittenClassAttributes = written, TypeAliases = aliases };
+        var nested = new Dictionary<ProgramNode, IReadOnlyList<(string Name, string Type)>>(
+            ReferenceEqualityComparer.Instance);
+        foreach (var m in modules.Prepend(main))
+            nested[m] = IRGenerator.NestedModuleBindingsOf(m);
+
+        var moduleGlobals = new Dictionary<ProgramNode, IReadOnlySet<string>>(
+            ReferenceEqualityComparer.Instance);
+        foreach (var m in modules.Prepend(main))
+        {
+            var names = nested[m].Select(b => b.Name).ToHashSet();
+            foreach (var st in m.GlobalStatements)
+                if (st is not (ForStmt or WithStmt or TryStmt or MatchStmt))
+                    foreach (var (name, _) in NameResolution.BoundNames(st))
+                        if (!string.IsNullOrEmpty(name) && name != "_") names.Add(name);
+            moduleGlobals[m] = names;
+        }
+
+        return this with { WrittenClassAttributes = written, TypeAliases = aliases,
+                           NestedModuleBindings = nested, ModuleGlobalNames = moduleGlobals };
     }
 }

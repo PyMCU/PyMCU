@@ -1252,6 +1252,8 @@ public partial class IRGenerator
         }
 
         RegisterNestedModuleBindings(ast, scope);
+        if (facts.ModuleGlobalNames.TryGetValue(ast, out var boundHere))
+            moduleGlobalNamesByPrefix[currentModulePrefix] = boundHere;
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
     }
@@ -1266,10 +1268,11 @@ public partial class IRGenerator
     /// Registered only when a function of this module reads the name as a free name: a name
     /// nobody outside the top level reads keeps the function-scoped key it always had.
     /// </summary>
-    private void RegisterNestedModuleBindings(ProgramNode ast, ModuleScope? scope)
+    internal static List<(string Name, string Type)> NestedModuleBindingsOf(ProgramNode ast)
     {
+        var result = new List<(string Name, string Type)>();
         var funcs = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
-        if (funcs.Count == 0) return;
+        if (funcs.Count == 0) return result;
 
         var freeReads = new HashSet<string>();
         foreach (var fn in funcs)
@@ -1311,7 +1314,7 @@ public partial class IRGenerator
                     break;
             }
             foreach (var (name, type) in bound)
-                if (freeReads.Contains(name)) Register(name, type);
+                if (freeReads.Contains(name)) result.Add((name, type));
         }
 
         // `global t` plus an assignment in a function makes `t` a module global even when the
@@ -1324,8 +1327,16 @@ public partial class IRGenerator
             var assigned = new HashSet<string>();
             CollectAssignedNames(fn.Body, assigned);
             foreach (var name in declared)
-                if (assigned.Contains(name) && !fn.Params.Any(q => q.Name == name)) Register(name, "");
+                if (assigned.Contains(name) && !fn.Params.Any(q => q.Name == name)) result.Add((name, ""));
         }
+        return result;
+    }
+
+    private void RegisterNestedModuleBindings(ProgramNode ast, ModuleScope? scope)
+    {
+        // Settled once before lowering (ProgramFacts); NameResolution reads the same answer.
+        if (!facts.NestedModuleBindings.TryGetValue(ast, out var bindings)) return;
+        foreach (var (name, type) in bindings) Register(name, type);
 
         void Register(string name, string type)
         {

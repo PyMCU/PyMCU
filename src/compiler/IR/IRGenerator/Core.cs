@@ -1832,10 +1832,14 @@ public partial class IRGenerator
             // The module GLOBALS come from each module's top-level statements, not from
             // functionsToCompile: a module whose top level needs no __module_init has no
             // entry there at all, and its globals would go unseen.
-            nameResolution.AddModuleLevel("", mainAst);
+            IReadOnlySet<string> NestedNames(ProgramNode m)
+                => facts.NestedModuleBindings.TryGetValue(m, out var l)
+                    ? l.Select(b => b.Name).ToHashSet() : new HashSet<string>();
+            nameResolution.AddModuleLevel("", mainAst, NestedNames(mainAst));
             foreach (var modAst in importedModules.Values)
                 nameResolution.AddModuleLevel(
-                    astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst);
+                    astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst,
+                    NestedNames(modAst));
             nameResolution.SetForwardedParam(k =>
                 variableAliases.TryGetValue(k, out var target) && target != null
                 && !valueTrackingAliases.Contains(k));
@@ -2779,14 +2783,14 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
             return frameKey;
         string modKey = currentModulePrefix + bareName;
-        // A module's init function IS its top level: every name it binds is the module's.
-        // (The constant tables are not asked: a constant is filed while its own statement
-        // lowers, after this key is taken.)
-        if (currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
-            return modKey;
-        // The entry file's top level: the synthesized main of a script, or the statements
-        // spliced into an explicit main (the user's own statements are main's scope).
-        if (currentFunction == "main" && (mainBody == null || !userMainStmt))
+        // The top level of a module: its init function, the synthesized main of a script, or the
+        // statements spliced into an explicit main (the user's own statements are main's scope).
+        // A name it binds is the module's only when the module's facts say so; a name bound
+        // only inside a block that no function reads stays a local of that top level.
+        bool topLevel = currentFunction.EndsWith("___module_init", StringComparison.Ordinal)
+            || (currentFunction == "main" && (mainBody == null || !userMainStmt));
+        if (topLevel && moduleGlobalNamesByPrefix.TryGetValue(currentModulePrefix ?? "", out var mod)
+            && mod.Contains(bareName))
             return modKey;
         return frameKey;
     }

@@ -128,18 +128,33 @@ public sealed class NameResolution
     /// not always a function: only a module that needs one gets a __module_init, and the
     /// globals of the rest would otherwise be invisible to the pass.
     /// </summary>
-    public void AddModuleLevel(string prefix, ProgramNode module)
+    public void AddModuleLevel(string prefix, ProgramNode module,
+                               IReadOnlySet<string>? nestedGlobals = null)
     {
-        var scope = new Scope { Name = prefix, ModulePrefix = prefix, IsModuleLevel = true };
-        var body = TypeInference.WalkStatements(module.GlobalStatements).ToList();
-        foreach (var st in body)
+        nestedGlobalsByPrefix[prefix] = nestedGlobals;
+        var top = module.GlobalStatements.ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var st in TypeInference.WalkStatements(module.GlobalStatements))
             foreach (var (name, line) in BoundNames(st))
             {
                 if (string.IsNullOrEmpty(name) || name == "_") continue;
+                if (IsNestedBinding(st, top.Contains(st)) && !IsNestedGlobal(prefix, name)) continue;
                 moduleGlobals.TryAdd(prefix + name,
                     new Binding(Kind.ModuleGlobal, prefix, name, "", line));
             }
     }
+
+    // The generator's rule (ProgramFacts.NestedModuleBindings): a name a module binds only
+    // inside a block of its top level, or by a for/with/try/match at the top level, is a
+    // module global only when a function reads it or declares it global. Otherwise it is a
+    // local of the module-level scope (main, or the module's init function).
+    private readonly Dictionary<string, IReadOnlySet<string>?> nestedGlobalsByPrefix = new();
+
+    private static bool IsNestedBinding(Statement st, bool isTopLevel)
+        => !isTopLevel || st is ForStmt or WithStmt or TryStmt or MatchStmt;
+
+    private bool IsNestedGlobal(string prefix, string name)
+        => !nestedGlobalsByPrefix.TryGetValue(prefix, out var set) || set == null
+           || set.Contains(name);
 
     public void Build(IEnumerable<FunctionEntry> functions)
     {
@@ -167,16 +182,31 @@ public sealed class NameResolution
             // still governs that assignment.
             // The statements spliced into an explicit main are the module's top level, whose
             // bindings AddModuleLevel already filed; only the user's own body binds main's.
-            var body = TypeInference.WalkStatements(
-                scope.IsUserMain
-                    ? entry.Func.Body.Statements.Where(x => !splicedMain.Contains(x)).ToList()
-                    : entry.Func.Body.Statements).ToList();
+            var allStmts = entry.Func.Body.Statements;
+            var body = TypeInference.WalkStatements(allStmts).ToList();
             foreach (var st in body)
                 if (st is GlobalStmt g)
                     foreach (var n in g.Names) scope.DeclaredGlobal.Add(n);
-            foreach (var st in body)
-                foreach (var (name, line) in BoundNames(st))
-                    Record(scope, name, Kind.Local, entry, line);
+            foreach (var top in allStmts)
+            {
+                bool spliced = scope.IsUserMain && splicedMain.Contains(top);
+                foreach (var st in TypeInference.WalkStatements(top))
+                    foreach (var (name, line) in BoundNames(st))
+                    {
+                        if (spliced)
+                        {
+                            // Module-level code spliced into an explicit main: a global
+                            // AddModuleLevel already filed, else a local of main.
+                            if (!moduleGlobals.ContainsKey(prefix + name))
+                                Record(scope, name, Kind.Local, entry, line);
+                            continue;
+                        }
+                        bool asGlobal = !scope.IsModuleLevel
+                            || !IsNestedBinding(st, ReferenceEquals(st, top))
+                            || IsNestedGlobal(prefix, name);
+                        Record(scope, name, Kind.Local, entry, line, asGlobal);
+                    }
+            }
 
             if (scopes.ContainsKey(scope.Name)) continue;   // an overload set shares one name
             scopes[scope.Name] = scope;
@@ -185,7 +215,8 @@ public sealed class NameResolution
         }
     }
 
-    private void Record(Scope scope, string name, Kind kind, FunctionEntry entry, int line)
+    private void Record(Scope scope, string name, Kind kind, FunctionEntry entry, int line,
+                        bool asGlobal = true)
     {
         if (string.IsNullOrEmpty(name) || name == "_") return;
         if (scope.DeclaredGlobal.Contains(name))
@@ -198,6 +229,11 @@ public sealed class NameResolution
             return;
         }
 
+        if (scope.IsModuleLevel && !asGlobal)
+        {
+            scope.Bound.TryAdd(name, new Binding(kind, scope.Name, name, entry.SourceFile, line));
+            return;
+        }
         if (scope.IsModuleLevel)
         {
             string key = scope.ModulePrefix + name;
@@ -211,7 +247,7 @@ public sealed class NameResolution
     }
 
     /// <summary>Every simple name a statement binds, with the line it binds it on.</summary>
-    private static IEnumerable<(string Name, int Line)> BoundNames(Statement st)
+    internal static IEnumerable<(string Name, int Line)> BoundNames(Statement st)
     {
         switch (st)
         {
@@ -322,6 +358,8 @@ public sealed class NameResolution
                 // "main" IS the module's top level, so a name bound there is the global.
                 if (moduleGlobals.ContainsKey(own.ModulePrefix + bare))
                     return own.ModulePrefix + bare;
+                // Bound only in a block nobody outside reads: a local of the module level.
+                if (own.Bound.ContainsKey(bare)) return function + "." + bare;
             }
             else if (own.Bound.TryGetValue(bare, out var ob))
             {
