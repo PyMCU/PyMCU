@@ -85,6 +85,7 @@ public sealed class NameResolution
         // The entry file's explicit `def main()`: a scope of its own whose body also carries
         // the statements spliced in from the module's top level.
         public bool IsUserMain;
+        public FunctionDef? Def;
     }
 
     // What the generator knows about an explicit `def main()` of the entry file: its body,
@@ -160,7 +161,31 @@ public sealed class NameResolution
     {
         foreach (var entry in functions)
         {
-            string prefix = entry.Prefix ?? "";
+            var scope = MakeScope(entry);
+            if (scopes.ContainsKey(scope.Name)) continue;   // an overload set shares one name
+            scopes[scope.Name] = scope;
+            scopesByBareName.TryAdd(entry.Func.Name, new List<Scope>());
+            scopesByBareName[entry.Func.Name].Add(scope);
+        }
+    }
+
+    /// <summary>
+    /// The frames of @inline callees, which are never compiled as functions of their own:
+    /// each is filed by its bare name only, which is how an inline prefix names its callee.
+    /// </summary>
+    public void BuildInline(IEnumerable<FunctionEntry> inlineFunctions)
+    {
+        foreach (var entry in inlineFunctions)
+        {
+            var scope = MakeScope(entry);
+            scopesByBareName.TryAdd(entry.Func.Name, new List<Scope>());
+            scopesByBareName[entry.Func.Name].Add(scope);
+        }
+    }
+
+    private Scope MakeScope(FunctionEntry entry)
+    {
+        string prefix = entry.Prefix ?? "";
             var scope = new Scope
             {
                 Name = prefix + entry.Func.Name,
@@ -208,11 +233,8 @@ public sealed class NameResolution
                     }
             }
 
-            if (scopes.ContainsKey(scope.Name)) continue;   // an overload set shares one name
-            scopes[scope.Name] = scope;
-            scopesByBareName.TryAdd(entry.Func.Name, new List<Scope>());
-            scopesByBareName[entry.Func.Name].Add(scope);
-        }
+        scope.Def = entry.Func;
+        return scope;
     }
 
     private void Record(Scope scope, string name, Kind kind, FunctionEntry entry, int line,
@@ -339,12 +361,18 @@ public sealed class NameResolution
         //    the pass declines rather than answer from the caller.
         if (inlinePrefix.Length > 0)
         {
-            if (CalleeScopeOf(inlinePrefix) is not { } callee) return null;
-            if (callee.Bound.TryGetValue(bare, out var cb))
-                return cb.Kind == Kind.Param && isForwardedParam(inlinePrefix + bare)
+            if (CalleeScopesOf(inlinePrefix, modulePrefix) is not { } callees) return null;
+            int binding = callees.Count(c => c.Bound.ContainsKey(bare));
+            int declaring = callees.Count(c => c.DeclaredGlobal.Contains(bare));
+            if ((binding != 0 && binding != callees.Count)
+                || (declaring != 0 && declaring != callees.Count))
+            { Count("prefix-callee-disagree"); return null; }
+            if (binding != 0)
+                return callees.Any(c => c.Bound[bare].Kind == Kind.Param
+                                        && isForwardedParam(inlinePrefix + bare))
                     ? null : inlinePrefix + bare;
             // `global x` in the callee is the module's binding, whatever the expansion.
-            if (callee.DeclaredGlobal.Contains(bare)) return callee.ModulePrefix + bare;
+            if (declaring != 0) return modulePrefix + bare;
         }
         else if (function.Length > 0)
         {
@@ -389,19 +417,40 @@ public sealed class NameResolution
     /// (the super-call form with underscores, the lambda form, the property-setter form) are
     /// counted and declined rather than guessed at.
     /// </summary>
-    private Scope? CalleeScopeOf(string inlinePrefix)
+    /// <summary>
+    /// The frames an inline prefix names. The generator builds the prefix (Call.cs, Expr.cs,
+    /// Assign.cs) with one of three grammars:
+    ///   inline{depth}.{scope.}{callee}.           the dominant form: depth of the expansion
+    ///                                              stack, the caller's function (omitted for
+    ///                                              main and the module level), the callee's
+    ///                                              FunctionDef.Name; dunder expansions too
+    ///   inline{depth}.{scope.}{setter}__setter.   a property setter; the callee is {setter}
+    ///   inline{depth}_{scope_}{callee}_           a super() call, joined by underscores,
+    ///                                              which cannot be split from a name that
+    ///                                              contains one: counted and declined
+    /// The prefix repeats for every expansion at one depth and scope, so it names the callee
+    /// and a copy of its frame, not a unique call site; the key is (binding, that prefix).
+    /// The callee is found by its bare name among the filed frames, preferring the ones of the
+    /// module being lowered. Several frames of one name (an overload set, same-named methods)
+    /// answer when they agree on whether the name is bound, and decline when they do not.
+    /// </summary>
+    private List<Scope>? CalleeScopesOf(string inlinePrefix, string modulePrefix)
     {
+        if (!inlinePrefix.StartsWith("inline", StringComparison.Ordinal)
+            || !inlinePrefix.TrimEnd('.').Contains('.'))
+        { Count(inlinePrefix.EndsWith('.') ? "prefix-unparsed" : "prefix-super-form"); return null; }
         string p = inlinePrefix.TrimEnd('.');
-        int dot = p.LastIndexOf('.');
-        if (dot < 0) { Count("prefix-unparsed"); return null; }
-        string bare = p[(dot + 1)..];
-        if (!scopesByBareName.TryGetValue(bare, out var candidates))
+        string bare = p[(p.LastIndexOf('.') + 1)..];
+        if (bare.EndsWith("__setter", StringComparison.Ordinal)) bare = bare[..^"__setter".Length];
+        if (!scopesByBareName.TryGetValue(bare, out var all))
         {
             Count("prefix-callee-unknown");
             return null;
         }
-        if (candidates.Count != 1) { Count("prefix-callee-ambiguous"); return null; }
-        return candidates[0];
+        var distinct = all.GroupBy(sc => (object?)sc.Def ?? sc, ReferenceEqualityComparer.Instance)
+                          .Select(g => g.First()).ToList();
+        var here = distinct.Where(sc => sc.ModulePrefix == modulePrefix).ToList();
+        return here.Count > 0 ? here : distinct;
     }
 
     // ---- observing ------------------------------------------------------------------------

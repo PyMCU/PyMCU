@@ -203,4 +203,25 @@ public class NameResolutionObserverTests
         Assert.Equal("main.h", r.Resolve("", "main", "", "h"));
         Assert.Equal("k", r.Resolve("", "main", "", "k"));
     }
+
+    // An @inline callee is never compiled as a function of its own, so its frame is filed
+    // by BuildInline and answered by the prefix's callee name; same-named frames agree or decline.
+    [Fact]
+    public void AnInlineCalleesFrame_AnswersTheExpansionsNames()
+    {
+        var r = new NameResolution();
+        r.BuildInline(new[] { Entry("m_", "def probe(a: uint8) -> uint8:\n    t: uint8 = a\n    return t\n") });
+        Assert.Equal("inline1.probe.a", r.Resolve("m_", "main", "inline1.probe.", "a"));
+        Assert.Equal("inline2.f.probe.t", r.Resolve("m_", "f", "inline2.f.probe.", "t"));
+        Assert.Null(r.Resolve("m_", "main", "inline1_probe_", "a"));   // the super() form declines
+    }
+
+    [Fact]
+    public void SameNamedInlineFrames_AnswerOnlyWhenTheyAgree()
+    {
+        var r = new NameResolution();
+        r.BuildInline(new[] { Entry("", "def get(a: uint8) -> uint8:\n    return a\n"),
+                              Entry("", "def get(b: uint8) -> uint8:\n    return b\n") });
+        Assert.Null(r.Resolve("", "main", "inline1.get.", "a"));
+    }
 }

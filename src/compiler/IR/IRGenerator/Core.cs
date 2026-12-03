@@ -1846,6 +1846,16 @@ public partial class IRGenerator
             if (mainBody != null)
                 nameResolution.SetUserMain(mainBody, splicedMainStmts, () => userMainStmt);
             nameResolution.Build(functionsToCompile);
+            // The frames of @inline callees: a prefix names its callee by FunctionDef.Name, and
+            // the key (module prefix + name) the callee was registered under carries its module.
+            nameResolution.BuildInline(inlineFunctions
+                .Where(kv => kv.Value != null)
+                .Select(kv => new FunctionEntry
+                {
+                    Func = kv.Value!,
+                    Prefix = kv.Key.EndsWith(kv.Value!.Name, StringComparison.Ordinal)
+                        ? kv.Key[..^kv.Value!.Name.Length] : "",
+                }));
         }
 
         var lowered = new Function?[functionsToCompile.Count];
