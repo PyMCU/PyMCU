@@ -615,4 +615,10 @@ def i2c_peripheral_write(data: uint8):
 def i2c_irq_setup(handler: Callable):
     TWCR[0] = 1                  # TWIE: enable TWI interrupt (SBI, safe on TWINT)
     SREG[7] = 1                  # SEI: enable global interrupts
-    compile_isr(handler, 0x0030) # TWI vector byte address
+    match __CHIP__.name:
+        case "atmega32u4":
+            compile_isr(handler, 0x0048)
+        case "atmega2560":
+            compile_isr(handler, 0x004E)
+        case _:
+            compile_isr(handler, 0x0030) # TWI vector byte address

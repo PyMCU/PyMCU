@@ -3,9 +3,147 @@ from pymcu.chips.atmega328p import TCCR1A, TCCR1B, OCR1AL, OCR1BL, OCR1AH, OCR1B
 from pymcu.chips.atmega328p import TCNT1L, TCNT1H
 from pymcu.chips.atmega328p import TCCR2A, TCCR2B, OCR2A, OCR2B
 from pymcu.chips.atmega328p import DDRD, DDRB, PORTD, PORTB
-from pymcu.chips import __TIMEBASE__, __FREQ__
+from pymcu.chips.atmega2560 import DDRG, PORTG, DDRH, PORTH
+from pymcu.chips import __CHIP__, __TIMEBASE__, __FREQ__
 from pymcu.exceptions import CompileError
 from pymcu.types import uint8, uint16, uint32, inline, ptr, const, claim
+
+
+# --------------------------------------------------------------------------- #
+# Which pin carries which timer channel
+# --------------------------------------------------------------------------- #
+#
+# The timer registers sit at the same addresses on the ATmega328P family, the ATmega32U4
+# and the ATmega2560, so the channel code above is one implementation. What the chip decides
+# is which pins are PWM pins and which port bit each one is. No pin name means two channels
+# on any of the three, so every `case` above lists the pin of each chip that carries that
+# channel (OC0A is PD6 or PB7; OC0B is PD5, PD0 or PG5; OC1A is PB1 or PB5; OC1B is PB2
+# or PB6; OC2A is PB3 or PB4; OC2B is PD3 or PH6) and pwm_check_pin refuses the ones the
+# chip being built for does not have.
+@inline
+def pwm_check_pin(pin: const):
+    match __CHIP__.name:
+        case "atmega32u4":
+            # Timer0 and Timer1 only: the part has no Timer2. OC1C, Timer3 and Timer4
+            # (PC6, PC7, PD7) are not supported yet.
+            match pin:
+                case "PB7" | "PD0" | "PB5" | "PB6":
+                    pass
+                case _:
+                    raise CompileError("PWM: unsupported pin -- on the ATmega32U4 use PB7 (OC0A), PD0 (OC0B), PB5 (OC1A) or PB6 (OC1B). PC6, PC7 and PD7 (OC1C, Timer3, Timer4) are not supported yet")
+        case "atmega2560":
+            # PWM on the Timer3, Timer4 and Timer5 pins (PE3 to PE5, PH3 to PH5, PL3 to PL5)
+            # and on OC1C (PB7 is shared with OC0A) is not supported yet.
+            match pin:
+                case "PB7" | "PG5" | "PB5" | "PB6" | "PB4" | "PH6":
+                    pass
+                case _:
+                    raise CompileError("PWM: unsupported pin -- on the ATmega2560 use PB7 (OC0A), PG5 (OC0B), PB5 (OC1A), PB6 (OC1B), PB4 (OC2A) or PH6 (OC2B). The Timer3, Timer4 and Timer5 pins are not supported yet")
+        case _:
+            match pin:
+                case "PD6" | "PD5" | "PB1" | "PB2" | "PB3" | "PD3":
+                    pass
+                case _:
+                    raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
+
+
+@inline
+def pwm_ddr_set(pin: const):
+    match pin:
+        case "PD6":
+            DDRD[6] = 1
+        case "PD5":
+            DDRD[5] = 1
+        case "PD0":
+            DDRD[0] = 1
+        case "PB1":
+            DDRB[1] = 1
+        case "PB2":
+            DDRB[2] = 1
+        case "PB3":
+            DDRB[3] = 1
+        case "PD3":
+            DDRD[3] = 1
+        case "PB4":
+            DDRB[4] = 1
+        case "PB5":
+            DDRB[5] = 1
+        case "PB6":
+            DDRB[6] = 1
+        case "PB7":
+            DDRB[7] = 1
+        case "PG5":
+            DDRG[5] = 1
+        case "PH6":
+            DDRH[6] = 1
+        case _:
+            raise CompileError("PWM: unsupported pin")
+
+
+@inline
+def pwm_ddr_clear(pin: const):
+    match pin:
+        case "PD6":
+            DDRD[6] = 0
+        case "PD5":
+            DDRD[5] = 0
+        case "PD0":
+            DDRD[0] = 0
+        case "PB1":
+            DDRB[1] = 0
+        case "PB2":
+            DDRB[2] = 0
+        case "PB3":
+            DDRB[3] = 0
+        case "PD3":
+            DDRD[3] = 0
+        case "PB4":
+            DDRB[4] = 0
+        case "PB5":
+            DDRB[5] = 0
+        case "PB6":
+            DDRB[6] = 0
+        case "PB7":
+            DDRB[7] = 0
+        case "PG5":
+            DDRG[5] = 0
+        case "PH6":
+            DDRH[6] = 0
+        case _:
+            raise CompileError("PWM: unsupported pin")
+
+
+@inline
+def pwm_port_clear(pin: const):
+    match pin:
+        case "PD6":
+            PORTD[6] = 0
+        case "PD5":
+            PORTD[5] = 0
+        case "PD0":
+            PORTD[0] = 0
+        case "PB1":
+            PORTB[1] = 0
+        case "PB2":
+            PORTB[2] = 0
+        case "PB3":
+            PORTB[3] = 0
+        case "PD3":
+            PORTD[3] = 0
+        case "PB4":
+            PORTB[4] = 0
+        case "PB5":
+            PORTB[5] = 0
+        case "PB6":
+            PORTB[6] = 0
+        case "PB7":
+            PORTB[7] = 0
+        case "PG5":
+            PORTG[5] = 0
+        case "PH6":
+            PORTH[6] = 0
+        case _:
+            raise CompileError("PWM: unsupported pin")
 
 
 # Compile-time (pin, freq) -> TCCRxB CS value.
@@ -20,7 +158,7 @@ from pymcu.types import uint8, uint16, uint32, inline, ptr, const, claim
 @inline
 def pwm_prescaler_for_freq(pin: const, freq: uint16) -> uint8:
     match pin:
-        case "PD6" | "PD5":
+        case "PD6" | "PB7" | "PD5" | "PD0" | "PG5":
             # Timer0 is also the millisecond time base (millis(), ticks_ms(),
             # monotonic(), asyncio), which runs it at prescaler 64 and counts its
             # overflows. Any other prescaler here runs that clock at the wrong rate:
@@ -54,7 +192,7 @@ def pwm_prescaler_for_freq(pin: const, freq: uint16) -> uint8:
             else:
                 pwm_claim_prescaler(pin, 0x05)
                 return 0x05
-        case "PB1" | "PB2":
+        case "PB1" | "PB5" | "PB2" | "PB6":
             # Timer1 Fast PWM 8-bit: WGM12 must stay set (bit3); CS in bits 2:0
             if freq > 22097:
                 pwm_claim_prescaler(pin, 0x09)
@@ -71,7 +209,7 @@ def pwm_prescaler_for_freq(pin: const, freq: uint16) -> uint8:
             else:
                 pwm_claim_prescaler(pin, 0x0D)
                 return 0x0D
-        case "PB3" | "PD3":
+        case "PB3" | "PB4" | "PD3" | "PH6":
             # Timer2: CS encoding 001(1) 010(8) 011(32) 100(64) 101(128) 110(256)
             # 111(1024) -- unlike Timer0/1 it also has /32 and /128, so it gets
             # 1953 Hz and 488 Hz buckets the other timers cannot reach.
@@ -118,9 +256,9 @@ def pwm_prescaler_for_freq(pin: const, freq: uint16) -> uint8:
 @inline
 def pwm_clear_ocr_high(pin: const):
     match pin:
-        case "PB1":
+        case "PB1" | "PB5":
             OCR1AH.value = 0
-        case "PB2":
+        case "PB2" | "PB6":
             OCR1BH.value = 0
 
 
@@ -129,17 +267,17 @@ def pwm_clear_ocr_high(pin: const):
 @inline
 def pwm_select_ocr(pin: const) -> ptr[uint8]:
     match pin:
-        case "PD6":
+        case "PD6" | "PB7":
             return OCR0A
-        case "PD5":
+        case "PD5" | "PD0" | "PG5":
             return OCR0B
-        case "PB1":
+        case "PB1" | "PB5":
             return OCR1AL
-        case "PB2":
+        case "PB2" | "PB6":
             return OCR1BL
-        case "PB3":
+        case "PB3" | "PB4":
             return OCR2A
-        case "PD3":
+        case "PD3" | "PH6":
             return OCR2B
         case _:
             raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
@@ -149,11 +287,11 @@ def pwm_select_ocr(pin: const) -> ptr[uint8]:
 @inline
 def pwm_select_tccr_b(pin: const) -> ptr[uint8]:
     match pin:
-        case "PD6" | "PD5":
+        case "PD6" | "PB7" | "PD5" | "PD0" | "PG5":
             return TCCR0B
-        case "PB1" | "PB2":
+        case "PB1" | "PB5" | "PB2" | "PB6":
             return TCCR1B
-        case "PB3" | "PD3":
+        case "PB3" | "PB4" | "PD3" | "PH6":
             return TCCR2B
         case _:
             raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
@@ -163,13 +301,13 @@ def pwm_select_tccr_b(pin: const) -> ptr[uint8]:
 @inline
 def pwm_select_start_val(pin: const) -> uint8:
     match pin:
-        case "PD6" | "PD5":
+        case "PD6" | "PB7" | "PD5" | "PD0" | "PG5":
             pwm_claim_prescaler(pin, 0x03)
             return 0x03
-        case "PB1" | "PB2":
+        case "PB1" | "PB5" | "PB2" | "PB6":
             pwm_claim_prescaler(pin, 0x0A)
             return 0x0A
-        case "PB3" | "PD3":
+        case "PB3" | "PB4" | "PD3" | "PH6":
             pwm_claim_prescaler(pin, 0x04)
             return 0x04
         case _:
@@ -183,41 +321,41 @@ def pwm_init_raw(pin: const, ocr: uint8, off: uint8, prescaler: uint8, invert: c
     # (Arduino's analogWrite on D9+D10 together froze D9 before this). The two
     # channels of one timer necessarily share WGM and prescaler.
     match pin:
-        case "PD6":
+        case "PD6" | "PB7":
             # Timer0 OC0A: Fast PWM non-inverting, WGM01:00=11 -> TCCR0A=0x83
-            DDRD[6] = 1
+            pwm_ddr_set(pin)
             OCR0A.value = ocr
             TCCR0A.value = TCCR0A.value | (0xC3 if invert else 0x83)
             TCCR0B.value = prescaler
-        case "PD5":
+        case "PD5" | "PD0" | "PG5":
             # Timer0 OC0B: Fast PWM non-inverting, WGM01:00=11 -> TCCR0A=0x23
-            DDRD[5] = 1
+            pwm_ddr_set(pin)
             OCR0B.value = ocr
             TCCR0A.value = TCCR0A.value | (0x33 if invert else 0x23)
             TCCR0B.value = prescaler
-        case "PB1":
+        case "PB1" | "PB5":
             # Timer1 OC1A: Fast PWM 8-bit (WGM=0101), COM1A1=1
-            DDRB[1] = 1
+            pwm_ddr_set(pin)
             OCR1AH.value = 0          # see pwm_clear_ocr_high: TEMP commits with the low byte
             OCR1AL.value = ocr
             TCCR1A.value = TCCR1A.value | (0xC1 if invert else 0x81)
             TCCR1B.value = prescaler
-        case "PB2":
+        case "PB2" | "PB6":
             # Timer1 OC1B: Fast PWM 8-bit, COM1B1=1
-            DDRB[2] = 1
+            pwm_ddr_set(pin)
             OCR1BH.value = 0          # see pwm_clear_ocr_high: TEMP commits with the low byte
             OCR1BL.value = ocr
             TCCR1A.value = TCCR1A.value | (0x31 if invert else 0x21)
             TCCR1B.value = prescaler
-        case "PB3":
+        case "PB3" | "PB4":
             # Timer2 OC2A: Fast PWM non-inverting, WGM21:20=11 -> TCCR2A=0x83
-            DDRB[3] = 1
+            pwm_ddr_set(pin)
             OCR2A.value = ocr
             TCCR2A.value = TCCR2A.value | (0xC3 if invert else 0x83)
             TCCR2B.value = prescaler
-        case "PD3":
+        case "PD3" | "PH6":
             # Timer2 OC2B: Fast PWM non-inverting, WGM21:20=11 -> TCCR2A=0x23
-            DDRD[3] = 1
+            pwm_ddr_set(pin)
             OCR2B.value = ocr
             TCCR2A.value = TCCR2A.value | (0x33 if invert else 0x23)
             TCCR2B.value = prescaler
@@ -239,41 +377,41 @@ def pwm_init(pin: const, duty: uint8, prescaler: uint8, invert: const[uint8] = 0
     # (Arduino's analogWrite on D9+D10 together froze D9 before this). The two
     # channels of one timer necessarily share WGM and prescaler.
     match pin:
-        case "PD6":
+        case "PD6" | "PB7":
             # Timer0 OC0A: Fast PWM non-inverting, WGM01:00=11 -> TCCR0A=0x83
-            DDRD[6] = 1
+            pwm_ddr_set(pin)
             OCR0A.value = duty
             TCCR0A.value = TCCR0A.value | (0xC3 if invert else 0x83)
             TCCR0B.value = prescaler
-        case "PD5":
+        case "PD5" | "PD0" | "PG5":
             # Timer0 OC0B: Fast PWM non-inverting, WGM01:00=11 -> TCCR0A=0x23
-            DDRD[5] = 1
+            pwm_ddr_set(pin)
             OCR0B.value = duty
             TCCR0A.value = TCCR0A.value | (0x33 if invert else 0x23)
             TCCR0B.value = prescaler
-        case "PB1":
+        case "PB1" | "PB5":
             # Timer1 OC1A: Fast PWM 8-bit (WGM=0101), COM1A1=1
-            DDRB[1] = 1
+            pwm_ddr_set(pin)
             OCR1AH.value = 0          # see pwm_clear_ocr_high: TEMP commits with the low byte
             OCR1AL.value = duty
             TCCR1A.value = TCCR1A.value | (0xC1 if invert else 0x81)
             TCCR1B.value = prescaler
-        case "PB2":
+        case "PB2" | "PB6":
             # Timer1 OC1B: Fast PWM 8-bit, COM1B1=1
-            DDRB[2] = 1
+            pwm_ddr_set(pin)
             OCR1BH.value = 0          # see pwm_clear_ocr_high: TEMP commits with the low byte
             OCR1BL.value = duty
             TCCR1A.value = TCCR1A.value | (0x31 if invert else 0x21)
             TCCR1B.value = prescaler
-        case "PB3":
+        case "PB3" | "PB4":
             # Timer2 OC2A: Fast PWM non-inverting, WGM21:20=11 -> TCCR2A=0x83
-            DDRB[3] = 1
+            pwm_ddr_set(pin)
             OCR2A.value = duty
             TCCR2A.value = TCCR2A.value | (0xC3 if invert else 0x83)
             TCCR2B.value = prescaler
-        case "PD3":
+        case "PD3" | "PH6":
             # Timer2 OC2B: Fast PWM non-inverting, WGM21:20=11 -> TCCR2A=0x23
-            DDRD[3] = 1
+            pwm_ddr_set(pin)
             OCR2B.value = duty
             TCCR2A.value = TCCR2A.value | (0x33 if invert else 0x23)
             TCCR2B.value = prescaler
@@ -310,24 +448,24 @@ def pwm_u16_steps(pin: const, duty_u16: uint16) -> uint16:
 @inline
 def pwm_disconnect(pin: const):
     match pin:
-        case "PD6":
+        case "PD6" | "PB7":
             TCCR0A.value = TCCR0A.value & 0x3F
-            PORTD[6] = 0
-        case "PD5":
+            pwm_port_clear(pin)
+        case "PD5" | "PD0" | "PG5":
             TCCR0A.value = TCCR0A.value & 0xCF
-            PORTD[5] = 0
-        case "PB1":
+            pwm_port_clear(pin)
+        case "PB1" | "PB5":
             TCCR1A.value = TCCR1A.value & 0x3F
-            PORTB[1] = 0
-        case "PB2":
+            pwm_port_clear(pin)
+        case "PB2" | "PB6":
             TCCR1A.value = TCCR1A.value & 0xCF
-            PORTB[2] = 0
-        case "PB3":
+            pwm_port_clear(pin)
+        case "PB3" | "PB4":
             TCCR2A.value = TCCR2A.value & 0x3F
-            PORTB[3] = 0
-        case "PD3":
+            pwm_port_clear(pin)
+        case "PD3" | "PH6":
             TCCR2A.value = TCCR2A.value & 0xCF
-            PORTD[3] = 0
+            pwm_port_clear(pin)
         case _:
             raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
 
@@ -337,17 +475,17 @@ def pwm_disconnect(pin: const):
 @inline
 def pwm_connect(pin: const, invert: const[uint8] = 0):
     match pin:
-        case "PD6":
+        case "PD6" | "PB7":
             TCCR0A.value = TCCR0A.value | (0xC0 if invert else 0x80)
-        case "PD5":
+        case "PD5" | "PD0" | "PG5":
             TCCR0A.value = TCCR0A.value | (0x30 if invert else 0x20)
-        case "PB1":
+        case "PB1" | "PB5":
             TCCR1A.value = TCCR1A.value | (0xC0 if invert else 0x80)
-        case "PB2":
+        case "PB2" | "PB6":
             TCCR1A.value = TCCR1A.value | (0x30 if invert else 0x20)
-        case "PB3":
+        case "PB3" | "PB4":
             TCCR2A.value = TCCR2A.value | (0xC0 if invert else 0x80)
-        case "PD3":
+        case "PD3" | "PH6":
             TCCR2A.value = TCCR2A.value | (0x30 if invert else 0x20)
         case _:
             raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
@@ -358,21 +496,7 @@ def pwm_connect(pin: const, invert: const[uint8] = 0):
 # all that is left; leaving it an output is how a released pin kept driving a load.
 @inline
 def pwm_release(pin: const):
-    match pin:
-        case "PD6":
-            DDRD[6] = 0
-        case "PD5":
-            DDRD[5] = 0
-        case "PB1":
-            DDRB[1] = 0
-        case "PB2":
-            DDRB[2] = 0
-        case "PB3":
-            DDRB[3] = 0
-        case "PD3":
-            DDRD[3] = 0
-        case _:
-            raise CompileError("PWM: unsupported pin -- use PD6, PD5 (Timer0), PB1, PB2 (Timer1) or PB3, PD3 (Timer2)")
+    pwm_ddr_clear(pin)
 
 
 
@@ -386,17 +510,17 @@ def pwm_release(pin: const):
 @inline
 def pwm_claim_prescaler(pin: const, code: uint8):
     match pin:
-        case "PD6" | "PD5":
+        case "PD6" | "PB7" | "PD5" | "PD0" | "PG5":
             claim("Timer0 prescaler (PD5 and PD6 share it)", code, pin,
                   "The two channels of one timer run at one frequency. Timer0 codes: 1 = 62500 Hz, "
                   "2 = 7812 Hz, 3 = 976 Hz, 4 = 244 Hz, 5 = 61 Hz. Ask both for the same "
                   "frequency, or move one to PB1/PB2 (Timer1) or PB3/PD3 (Timer2)")
-        case "PB1" | "PB2":
+        case "PB1" | "PB5" | "PB2" | "PB6":
             claim("Timer1 prescaler (PB1 and PB2 share it)", code, pin,
                   "The two channels of one timer run at one frequency. Timer1 codes: 9 = 62500 Hz, "
                   "10 = 7812 Hz, 11 = 976 Hz, 12 = 244 Hz, 13 = 61 Hz. Ask both for the same "
                   "frequency, or move one to PD5/PD6 (Timer0) or PB3/PD3 (Timer2)")
-        case "PB3" | "PD3":
+        case "PB3" | "PB4" | "PD3" | "PH6":
             claim("Timer2 prescaler (PB3 and PD3 share it)", code, pin,
                   "The two channels of one timer run at one frequency. Timer2 codes: 1 = 62500 Hz, "
                   "2 = 7812 Hz, 3 = 1953 Hz, 4 = 976 Hz, 5 = 488 Hz, 6 = 244 Hz, 7 = 61 Hz. Ask "
@@ -506,7 +630,7 @@ def pwm_t1_exact_frequency(freq: uint16) -> uint16:
 @inline
 def pwm_uses_exact_t1(pin: const, freq: uint16) -> uint8:
     match pin:
-        case "PB1" | "PB2":
+        case "PB1" | "PB5" | "PB2" | "PB6":
             if freq == 0 or freq == 62500 or freq == 7812 or freq == 976 or freq == 244 or freq == 61:
                 return 0
             return 1
@@ -526,10 +650,10 @@ def pwm_t1_exact_write_ocr(pin: const, value: uint16):
     # Every 16-bit register on this timer commits through one shared TEMP byte, so the high
     # byte goes first and the low byte commits the pair.
     match pin:
-        case "PB1":
+        case "PB1" | "PB5":
             OCR1AH.value = uint8(value >> 8)
             OCR1AL.value = uint8(value)
-        case "PB2":
+        case "PB2" | "PB6":
             OCR1BH.value = uint8(value >> 8)
             OCR1BL.value = uint8(value)
         case _:
@@ -554,10 +678,10 @@ def pwm_t1_exact_init(pin: const, freq: uint16, duty_u16: uint16, invert: const[
           "of the timer's channels, so they run at one frequency. Ask both for the same one, "
           "or move one to PD5/PD6 (Timer0) or PB3/PD3 (Timer2)")
     match pin:
-        case "PB1":
-            DDRB[1] = 1
-        case "PB2":
-            DDRB[2] = 1
+        case "PB1" | "PB5":
+            pwm_ddr_set(pin)
+        case "PB2" | "PB6":
+            pwm_ddr_set(pin)
         case _:
             raise CompileError("PWM: the exact-frequency path is Timer1 only -- PB1 or PB2")
     # Mode 14: WGM13 and WGM12 in TCCR1B, WGM11 in TCCR1A, WGM10 clear.
@@ -571,9 +695,9 @@ def pwm_t1_exact_init(pin: const, freq: uint16, duty_u16: uint16, invert: const[
         TCCR1A.value = TCCR1A.value | 0x02
     else:
         match pin:
-            case "PB1":
+            case "PB1" | "PB5":
                 TCCR1A.value = (TCCR1A.value | 0x02) | (0xC0 if invert else 0x80)
-            case "PB2":
+            case "PB2" | "PB6":
                 TCCR1A.value = (TCCR1A.value | 0x02) | (0x30 if invert else 0x20)
             case _:
                 raise CompileError("PWM: the exact-frequency path is Timer1 only -- PB1 or PB2")
@@ -583,11 +707,11 @@ def pwm_t1_exact_init(pin: const, freq: uint16, duty_u16: uint16, invert: const[
 @inline
 def pwm_t1_exact_read_ocr(pin: const) -> uint16:
     match pin:
-        case "PB1":
+        case "PB1" | "PB5":
             lo: uint8 = OCR1AL.value
             hi: uint8 = OCR1AH.value
             return uint16(hi) * 256 + lo
-        case "PB2":
+        case "PB2" | "PB6":
             lo: uint8 = OCR1BL.value
             hi: uint8 = OCR1BH.value
             return uint16(hi) * 256 + lo
@@ -669,11 +793,11 @@ def pwm_t1_exact_start_val(freq: uint16) -> uint8:
 @inline
 def pwm_t1_exact_is_off(pin: const) -> uint8:
     match pin:
-        case "PB1":
+        case "PB1" | "PB5":
             if OCR1AH.value == 0 and OCR1AL.value == 0:
                 return 1
             return 0
-        case "PB2":
+        case "PB2" | "PB6":
             if OCR1BH.value == 0 and OCR1BL.value == 0:
                 return 1
             return 0
@@ -692,7 +816,7 @@ def pwm_bucket_frequency(pin: const, freq: uint16) -> uint16:
     if freq == 0:
         return uint16(__FREQ__ // (64 * 256))
     match pin:
-        case "PD6" | "PD5" | "PB1" | "PB2":
+        case "PD6" | "PB7" | "PD5" | "PD0" | "PG5" | "PB1" | "PB5" | "PB2" | "PB6":
             if freq > 22097:
                 return uint16(__FREQ__ // 256)
             elif freq > 2762:
@@ -703,7 +827,7 @@ def pwm_bucket_frequency(pin: const, freq: uint16) -> uint16:
                 return uint16(__FREQ__ // (256 * 256))
             else:
                 return uint16(__FREQ__ // (1024 * 256))
-        case "PB3" | "PD3":
+        case "PB3" | "PB4" | "PD3" | "PH6":
             if freq > 22097:
                 return uint16(__FREQ__ // 256)
             elif freq > 3906:

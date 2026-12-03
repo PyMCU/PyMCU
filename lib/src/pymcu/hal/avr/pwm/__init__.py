@@ -24,14 +24,15 @@ if __CHIP__.name == "attiny85" or __CHIP__.name == "attiny45" or __CHIP__.name =
         pwm_t1_exact_write_ocr, pwm_t1_exact_start_val, pwm_t1_exact_frequency,
         pwm_t1_exact_is_off, pwm_bucket_frequency,
         pwm_t1_exact_period, pwm_t1_exact_retune, pwm_t1_exact_read_ocr,
+        pwm_check_pin,
     )
-elif (__CHIP__.name == "atmega32u4" or __CHIP__.name == "attiny13" or __CHIP__.name == "attiny13a"
+elif (__CHIP__.name == "attiny13" or __CHIP__.name == "attiny13a"
           or __CHIP__.name == "attiny2313" or __CHIP__.name == "attiny24"
           or __CHIP__.name == "attiny4313" or __CHIP__.name == "attiny44" or __CHIP__.name == "attiny84"):
     # Every one of these parts HAS timers, and none of them has the Timer2 this
-    # implementation programs -- OCR2A, OCR2B, TCCR2A, TCCR2B. atmega32u4 is on the list and
-    # is not an ATtiny: it has Timer0/1/3/4 and no Timer2, so reading this as an ATtiny
-    # problem would have missed it. Falling through wrote Timer2 registers that do not exist.
+    # implementation programs -- OCR2A, OCR2B, TCCR2A, TCCR2B. Falling through wrote Timer2
+    # registers that do not exist. (The ATmega32U4 has no Timer2 either, but its Timer0 and
+    # Timer1 are the 328P's, and no pin it accepts reaches a Timer2 register.)
     raise CompileError(
         "pymcu.hal.pwm has no implementation for this chip yet. The part HAS timers, but not "
         "the Timer2 this HAL programs, so there is no register map here that matches it. Use "
@@ -46,6 +47,7 @@ else:
         pwm_t1_exact_write_ocr, pwm_t1_exact_start_val, pwm_t1_exact_frequency,
         pwm_t1_exact_is_off, pwm_bucket_frequency,
         pwm_t1_exact_period, pwm_t1_exact_retune, pwm_t1_exact_read_ocr,
+        pwm_check_pin,
     )
 
 
@@ -60,6 +62,7 @@ class PWM:
         # module turns it into this channel's exact number of high counts.
         # invert selects the inverting compare output mode (COMxn0 set): the pin is
         # set on compare match and cleared at BOTTOM, so duty counts the LOW time.
+        pwm_check_pin(pin)
         self._pin = pin
         self._invert = invert
         self._freq: uint16 = freq

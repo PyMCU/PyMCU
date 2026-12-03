@@ -41,6 +41,14 @@ class Servo:
                         servo_init()
                     case _:
                         raise CompileError("Servo: unsupported pin -- use PB1 (OC1A) or PB2 (OC1B)")
+            case "atmega32u4":
+                raise CompileError(
+                    "Servo: no implementation for the ATmega32U4 yet. It drives Timer1 in Fast "
+                    "PWM mode 14 on the ATmega 48/88/168/328 only. Use one of those.")
+            case _:
+                raise CompileError(
+                    "Servo: no implementation for this chip yet. It drives Timer1 in Fast "
+                    "PWM mode 14 on the ATmega 48/88/168/328 only. Use one of those.")
 
     @inline
     def write(self, degrees: uint8):

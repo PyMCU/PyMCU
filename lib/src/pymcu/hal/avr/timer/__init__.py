@@ -13,6 +13,7 @@
 # -----------------------------------------------------------------------------
 from pymcu.chips import __CHIP__
 from pymcu.types import uint8, uint16, uint32, const, inline, Callable
+from pymcu.exceptions import CompileError
 
 if __CHIP__.name == "attiny85" or __CHIP__.name == "attiny45" or __CHIP__.name == "attiny25":
     from pymcu.hal.avr.timer.attiny85 import (
@@ -51,7 +52,13 @@ class Timer:
             case 1:
                 timer1_init(prescaler)
             case 2:
-                timer2_init(prescaler)
+                match __CHIP__.name:
+                    case "atmega32u4":
+                        raise CompileError(
+                            "the ATmega32U4 has no Timer2; use Timer 0 or 1. Its other timers "
+                            "(3 and 4) have no Timer HAL yet.")
+                    case _:
+                        timer2_init(prescaler)
 
     @inline
     def start(self):

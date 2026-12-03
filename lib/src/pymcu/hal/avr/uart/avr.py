@@ -29,7 +29,7 @@
 #   115200 -> 16 with U2X0 (0.64% error; plain UBRR=8 is -3.5% and breaks RX)
 # -----------------------------------------------------------------------------
 
-from pymcu.chips import __FREQ__
+from pymcu.chips import __CHIP__, __FREQ__
 from pymcu.chips.atmega328p import UBRR0H, UBRR0L, UCSR0A, UCSR0B, UCSR0C, UDR0, DDRD, SREG
 from pymcu.types import uint8, uint16, int16, uint32, int32, inline, const, compile_isr, Callable
 from pymcu.exceptions import CompileError
@@ -302,7 +302,11 @@ def uart_rx_irq_setup(size: const[uint16] = 0):
             "drain the ring more often -- a byte that arrives with the ring full is dropped.")
     UCSR0B[7] = 1        # receive-complete interrupt enable
     SREG[7] = 1          # SEI: enable global interrupts
-    compile_isr(uart_rx_isr, 0x0024)
+    match __CHIP__.name:
+        case "atmega2560":
+            compile_isr(uart_rx_isr, 0x0032)
+        case _:
+            compile_isr(uart_rx_isr, 0x0024)
 
 # How many bytes are waiting in the ring. uart_rx_available() answers "any at all" in one
 # bit; a caller that wants to size a read needs the count, and a compatibility layer

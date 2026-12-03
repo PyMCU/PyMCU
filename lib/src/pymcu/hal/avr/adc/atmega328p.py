@@ -1,5 +1,6 @@
 from pymcu.types import uint8, uint16, inline, compile_isr, Callable, const
 from pymcu.chips.atmega328p import ADMUX, ADCSRA, ADCL, ADCH, SREG
+from pymcu.chips import __CHIP__
 from pymcu.exceptions import CompileError
 
 
@@ -137,7 +138,11 @@ def adc_read_result() -> uint16:
 def adc_irq_setup(handler: Callable):
     ADCSRA[3] = 1        # ADIE: ADC interrupt enable
     SREG[7] = 1          # SEI: global interrupt enable
-    compile_isr(handler, 0x002A)   # ADC Complete vector byte address
+    match __CHIP__.name:
+        case "atmega32u4" | "atmega2560":
+            compile_isr(handler, 0x003A)
+        case _:
+            compile_isr(handler, 0x002A)   # ADC Complete vector byte address
 
 
 # Start conversion, poll ADSC until clear, return raw 10-bit result (0-1023).
