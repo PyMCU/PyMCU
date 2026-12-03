@@ -273,12 +273,28 @@ public partial class IRGenerator
     private GridRowAlias? ResolveRowRef(Expression e)
     {
         if (e is not VariableExpr v) return null;
+        // One key per binding: the one the alias was filed under. Only a name the pass declines
+        // (a synthesized pin) is searched under the spellings the ladder files it by.
+        if (RowAliasKeyOrNull(v.Name) is { } decided)
+            return gridRowAliases.TryGetValue(decided, out var dr) ? dr : null;
         if (gridRowAliases.TryGetValue(currentInlinePrefix + v.Name, out var rr)) return rr;
         if (!string.IsNullOrEmpty(currentFunction)
             && gridRowAliases.TryGetValue(currentFunction + "." + v.Name, out rr)) return rr;
         if (gridRowAliases.TryGetValue(v.Name, out rr)) return rr;
         return null;
     }
+
+    // The key a row alias is filed under: the storage key of the binding of `bareName` in this
+    // frame, which the name-resolution pass decides. A function local and a module global of the
+    // same name are different bindings and so different keys.
+    private string? RowAliasKeyOrNull(string bareName)
+        => nameResolution?.Decide("RowAlias", currentModulePrefix ?? "", currentFunction,
+                                  currentInlinePrefix, bareName);
+
+    // The store and the kill ask the same question as the read. A name the pass declines (the
+    // generator's own `__gr` pins) keeps the ladder's spelling.
+    private string RowAliasKey(string bareName)
+        => RowAliasKeyOrNull(bareName) ?? QualifyBoundNameCore(bareName);
 
     // ---------- emission --------------------------------------------------------
 
@@ -557,7 +573,7 @@ public partial class IRGenerator
             Emit(new Copy(rowV, new Variable(pinKey, pinType)));
             acc.RowIndexExpr = new VariableExpr(pin) { Line = rowIndexExpr.Line };
         }
-        gridRowAliases[QualifyLoopVar(target.Name)] = acc;
+        gridRowAliases[RowAliasKey(target.Name)] = acc;
         MarkBound(QualifyLoopVar(target.Name));
         return true;
     }
@@ -582,7 +598,7 @@ public partial class IRGenerator
         // the user's own index variable for enumerate().
         if (string.IsNullOrEmpty(stmt.Var2Name))
             variableTypes[QualifyLoopVar(counter)] = NarrowestTypeFor(0, Math.Max(h, 1));
-        string rowKey = QualifyLoopVar(rowName);
+        string rowKey = RowAliasKey(rowName);
         GridRowAlias? saved = gridRowAliases.TryGetValue(rowKey, out var prev) ? prev : null;
         gridRowAliases[rowKey] = acc;
         try
@@ -623,7 +639,7 @@ public partial class IRGenerator
             // refusal.
             pinned = new PreEvaluatedExpr(new Variable(pinKey, pinType), null) { Line = stmt.Line };
         }
-        string seqKey = QualifyLoopVar(pin);
+        string seqKey = RowAliasKey(pin);
         gridRowAliases[seqKey] = new GridRowAlias { GridKey = gridKey, RowIndexExpr = pinned, Uses = null };
         try
         {
@@ -638,7 +654,7 @@ public partial class IRGenerator
     // `name` is being bound to something that is not a row view -- any alias a
     // `name = g[y]` established earlier in the block ends here. Called wherever
     // a name binds: assignment, decl, unpack, loop variable, `with ... as`.
-    private void KillRowAlias(string bareName) => gridRowAliases.Remove(QualifyLoopVar(bareName));
+    private void KillRowAlias(string bareName) => gridRowAliases.Remove(RowAliasKey(bareName));
 
     // ---------- the block scan ----------------------------------------------------
 
