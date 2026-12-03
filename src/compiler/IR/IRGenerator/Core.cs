@@ -2791,8 +2791,9 @@ public partial class IRGenerator
     /// </summary>
     private string BookkeepingKey(string bareName, string frameKey)
     {
+        // `global x` in a method names the MODULE's x: the prefix a method carries holds its class.
         if (globalsDeclaredInFrame.Contains(currentFunction + "|" + currentInlinePrefix + "|" + bareName))
-            return currentModulePrefix + bareName;
+            return OwnModulePrefix() + bareName;
         if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
             return frameKey;
         string modKey = currentModulePrefix + bareName;

@@ -163,6 +163,16 @@ public sealed class NameResolution
     private static bool IsNestedBinding(Statement st, bool isTopLevel)
         => !isTopLevel || st is ForStmt or WithStmt or TryStmt or MatchStmt;
 
+    // The module a frame's prefix belongs to: a method's prefix carries its class (`mb_Dev_`),
+    // and a `global x` there names the MODULE's x, not a slot of the class.
+    private string OwnerPrefix(string prefix)
+    {
+        string best = nestedGlobalsByPrefix.ContainsKey("") ? "" : prefix;
+        foreach (var k in nestedGlobalsByPrefix.Keys)
+            if (k.Length > best.Length && prefix.StartsWith(k, StringComparison.Ordinal)) best = k;
+        return best;
+    }
+
     private bool IsNestedGlobal(string prefix, string name)
         => !nestedGlobalsByPrefix.TryGetValue(prefix, out var set) || set == null
            || set.Contains(name);
@@ -256,8 +266,8 @@ public sealed class NameResolution
             // `global x` plus a binding makes x the MODULE's even when no module-level
             // statement binds it (the generator registers it the same way).
             if (kind != Kind.Param)
-                moduleGlobals.TryAdd(scope.ModulePrefix + name,
-                    new Binding(Kind.ModuleGlobal, scope.ModulePrefix, name, entry.SourceFile, line));
+                moduleGlobals.TryAdd(OwnerPrefix(scope.ModulePrefix) + name,
+                    new Binding(Kind.ModuleGlobal, OwnerPrefix(scope.ModulePrefix), name, entry.SourceFile, line));
             return;
         }
 
@@ -383,7 +393,7 @@ public sealed class NameResolution
             if (binding != 0)
                 return isForwardedParam(inlinePrefix + bare) ? null : inlinePrefix + bare;
             // `global x` in the callee is the module's binding, whatever the expansion.
-            if (declaring != 0) return modulePrefix + bare;
+            if (declaring != 0) return OwnerPrefix(modulePrefix) + bare;
         }
         else if (function.Length > 0)
         {
@@ -411,7 +421,7 @@ public sealed class NameResolution
             }
             else if (own.DeclaredGlobal.Contains(bare))
             {
-                return own.ModulePrefix + bare;
+                return OwnerPrefix(own.ModulePrefix) + bare;
             }
         }
 

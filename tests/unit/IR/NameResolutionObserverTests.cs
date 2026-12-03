@@ -260,4 +260,20 @@ public class NameResolutionObserverTests
         r.Build(new[] { new FunctionEntry { Prefix = "pkg_", Func = ast.Functions[0], SourceFile = "m.py" } });
         Assert.Equal("pkg__buf", r.Resolve("pkg_", "pkg_f", "", "_buf"));
     }
+
+    // A method's prefix carries its class (`Counted_`), and `global ticks` there names the
+    // module's ticks, not a slot of the class.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGlobalDeclaredInAMethod_IsTheModulesNotTheClasss(bool cpython)
+    {
+        const string src = "ticks: uint8 = 0\ndef bump() -> None:\n    global ticks\n    ticks += 1\n";
+        var ast = cpython ? PythonAstReader.ParseSource(src, "main.py")
+                          : new Parser(new Lexer(src).Tokenize()).ParseProgram();
+        var r = new NameResolution();
+        r.AddModuleLevel("", ast);
+        r.Build(new[] { new FunctionEntry { Prefix = "Counted_", Func = ast.Functions[0], SourceFile = "main.py" } });
+        Assert.Equal("ticks", r.Resolve("Counted_", "Counted_bump", "", "ticks"));
+    }
 }
