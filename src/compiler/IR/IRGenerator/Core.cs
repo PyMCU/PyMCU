@@ -4302,7 +4302,10 @@ public partial class IRGenerator
                 return currentModulePrefix + name;
             if (multiStrCandidates.ContainsKey(currentFunction + "." + name))
                 return currentFunction + "." + name;
-            if (mutableGlobals.ContainsKey(currentModulePrefix + name)) return currentModulePrefix + name;
+            // A parameter or local of a plain function named like a module global is its own
+            // binding, not the global's str slot (`def f(state: uint8)` next to `state = ""`).
+            if (mutableGlobals.ContainsKey(currentModulePrefix + name)
+                && (AtModuleLevelScope || !LocalScopeBinds(name))) return currentModulePrefix + name;
             return currentFunction + "." + name;
         }
         return currentModulePrefix + name;
