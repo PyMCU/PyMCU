@@ -2837,7 +2837,10 @@ public partial class IRGenerator
                 return currentModulePrefix + bareName;
             return currentFunction + "." + bareName;
         }
-        return bareName;
+        // Every binding is lowered inside a function (main holds the module level), so a name
+        // the pass declines here has no frame at all.
+        throw new InvalidOperationException(
+            $"the name-resolution pass declined the binding '{bareName}' outside any function (QualifyBoundNameCore)");
     }
 
     /// <summary>
