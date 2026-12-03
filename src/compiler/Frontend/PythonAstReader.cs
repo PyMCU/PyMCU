@@ -34,9 +34,15 @@ public static class PythonAstReader
     private static string? _cachedScript;
 
     /// <summary>Parses a file into a ProgramNode. Throws SyntaxError like the C# parser does.</summary>
-    public static ProgramNode ParseFile(string path)
+    public static ProgramNode ParseFile(string path, ParseCache? cache = null)
     {
-        string json = RunTranslator(path);
+        string json = cache is null ? RunTranslator(path)
+            : cache.Translate("file:" + Path.GetFullPath(path), () => RunTranslator(path));
+        return ReadProgram(json);
+    }
+
+    private static ProgramNode ReadProgram(string json)
+    {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
@@ -65,7 +71,18 @@ public static class PythonAstReader
 
     /// <summary>Parses source text by writing it to a temporary file (the entry file is
     /// read into memory before this phase runs).</summary>
-    public static ProgramNode ParseSource(string source, string originalPath)
+    public static ProgramNode ParseSource(string source, string originalPath, ParseCache? cache = null)
+    {
+        if (cache is not null)
+        {
+            string json = cache.Translate("source:" + originalPath + "\0" + source,
+                () => TranslateSource(source, originalPath));
+            return ReadProgram(json);
+        }
+        return ReadProgram(TranslateSource(source, originalPath));
+    }
+
+    private static string TranslateSource(string source, string originalPath)
     {
         // Keep the original name so diagnostics and __name__ handling see the same file.
         string dir = Path.Combine(Path.GetTempPath(), "pymcu-pyparser", Guid.NewGuid().ToString("N")[..8]);
@@ -74,7 +91,7 @@ public static class PythonAstReader
         try
         {
             File.WriteAllText(temp, source);
-            return ParseFile(temp);
+            return RunTranslator(temp);
         }
         finally
         {

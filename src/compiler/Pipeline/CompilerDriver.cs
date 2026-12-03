@@ -49,10 +49,11 @@ public class CompilerDriver
         // link. WidthSeeds.Diverged is the bound on that progress, and IrGenerationPhase
         // refuses the program instead of keeping IR lowered at a width found too narrow.
         var seeds = new WidthSeeds();
+        var parseCache = new ParseCache();
         CompilationContext context = null!;
         for (int run = 1; ; run++)
         {
-            context = new CompilationContext(options) { WidthSeeds = seeds };
+            context = new CompilationContext(options) { WidthSeeds = seeds, ParseCache = parseCache };
             seeds.BeginRun();
             Diagnostic.HoldWarnings();
             bool rerun = false;
