@@ -15,9 +15,10 @@ namespace PyMCU.UnitTests;
 /// </summary>
 public class AndOrStaticOperandTests
 {
-    private static List<Instruction> Main(string src) =>
+    private static List<Instruction> Main(string src, bool python) =>
         new IRGenerator().Generate(
-            new Parser(new Lexer(src).Tokenize()).ParseProgram(),
+            python ? PythonAstReader.ParseSource(src, "main.py")
+                   : new Parser(new Lexer(src).Tokenize()).ParseProgram(),
             new Dictionary<string, ProgramNode>(),
             new DeviceConfig { Arch = "avr" }).Functions.Single(f => f.Name == "main").Body;
 
@@ -33,20 +34,24 @@ public class AndOrStaticOperandTests
                       && x.Name.EndsWith("x") && o.Name.EndsWith("one"));
 
     [Theory]
-    [InlineData("nn or one")]
-    [InlineData("s0 or one")]
-    public void AFalsyStaticLeftOfOrSelectsTheRightOperand(string expr)
+    [InlineData("nn or one", false)]
+    [InlineData("s0 or one", false)]
+    [InlineData("nn or one", true)]
+    [InlineData("s0 or one", true)]
+    public void AFalsyStaticLeftOfOrSelectsTheRightOperand(string expr, bool python)
     {
-        var body = Main(Pre + $"    x = {expr}\n");
+        var body = Main(Pre + $"    x = {expr}\n", python);
 
         XTakesOne(body).Should().BeTrue(because: "the left operand is falsy, so the value is `one`");
         body.Any(i => i is JumpIfNotZero).Should().BeFalse(because: "nothing is left to test");
     }
 
-    [Fact]
-    public void AFalsyStringLeftOfAndIsTheValue()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFalsyStringLeftOfAndIsTheValue(bool python)
     {
-        var body = Main(Pre + "    x = s0 and one\n");
+        var body = Main(Pre + "    x = s0 and one\n", python);
 
         XTakesOne(body).Should().BeFalse(because: "\"\" and 1 is \"\", not 1");
     }
