@@ -55,6 +55,10 @@ namespace PyMCU.IR;
 /// </summary>
 public sealed class NameResolution
 {
+    /// <summary>
+    /// True when the ladder-versus-pass comparison is printed. The pass itself is built on
+    /// every compilation, because the sites it already decides read it.
+    /// </summary>
     public static bool Enabled
         => Environment.GetEnvironmentVariable("PYMCU_RESOLVE_OBSERVE") is "1";
 
@@ -454,6 +458,21 @@ public sealed class NameResolution
     }
 
     // ---- observing ------------------------------------------------------------------------
+
+    /// <summary>
+    /// The key for a site the pass decides, or null when it declines and the site keeps its
+    /// own spelling. Answers and declines are counted per site kind, apart when under an
+    /// inline prefix, the same way the observer counts them.
+    /// </summary>
+    public string? Decide(string site, string modulePrefix, string function, string inlinePrefix,
+                          string bare)
+    {
+        string? key = Resolve(modulePrefix, function, inlinePrefix, bare);
+        if (key != null) { Count("decided." + site); return key; }
+        Count("declined." + site);
+        if (inlinePrefix.Length > 0) Count("declined-inline." + site);
+        return null;
+    }
 
     /// <summary>
     /// Compare one decision of the ladder against this pass's. Records nothing when the pass

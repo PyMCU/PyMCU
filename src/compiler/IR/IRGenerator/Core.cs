@@ -1821,12 +1821,12 @@ public partial class IRGenerator
         // with an init needs. A program without one lowers exactly as it always did.
         //
         // Only the ORDER OF LOWERING changes. Emission order is restored below.
-        // Observer-mode resolution. The last point at which every AST rewrite that BINDS a
+        // Name resolution. The last point at which every AST rewrite that BINDS a
         // name has happened (the async and namedtuple transforms, the loop-else desugar and
         // the module-level splice into main) and the first at which nothing has been lowered
         // yet. It decides each name's binding once and compares its key against the ladder's;
-        // nothing downstream reads it. Off unless PYMCU_RESOLVE_OBSERVE=1.
-        if (NameResolution.Enabled)
+        // the sites it decides read it, and PYMCU_RESOLVE_OBSERVE=1 prints where the ladder
+        // disagrees with it.
         {
             nameResolution = new NameResolution();
             // The module GLOBALS come from each module's top-level statements, not from
@@ -1899,7 +1899,7 @@ public partial class IRGenerator
             if (fn != null)
                 irProgram.Functions.Add(fn);
 
-        nameResolution?.ReportTotals();
+        if (NameResolution.Enabled) nameResolution?.ReportTotals();
 
         // The report flags are AST-level: a raise with a message inside an imported but
         // never-called function sets them even though nothing reachable can record one.
@@ -2851,7 +2851,7 @@ public partial class IRGenerator
     /// </summary>
     private void ObserveResolution(string site, string bare, string ladderKey)
     {
-        if (nameResolution == null) return;
+        if (nameResolution == null || !NameResolution.Enabled) return;
         nameResolution.Observe(site, currentModulePrefix ?? "", currentFunction,
                                currentInlinePrefix, bare, ladderKey,
                                currentSourceFile, currentStmtLine);
@@ -2861,7 +2861,7 @@ public partial class IRGenerator
     {
         // The observer watches the READ path too: whichever Variable the ladder answers with
         // is the key this read will load from.
-        if (nameResolution != null)
+        if (nameResolution != null && NameResolution.Enabled)
         {
             var observed = ResolveBindingLadder(name, at, probe);
             if (observed is Variable ov) ObserveResolution("ResolveBinding", name, ov.Name);
