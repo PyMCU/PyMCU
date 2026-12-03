@@ -4644,6 +4644,21 @@ public partial class IRGenerator
                 // truncate `r: uint16 = f.up(300)` at the copy. Multi-field instances have
                 // no scalar slot of their own; u8 is only a formality there.
                 var inst = distinctInsts[0]!;
+                // An instance held in the callee's own local (`s = P(a); return s`) lives in the
+                // expansion's frame, and the next expansion at this depth rewrites that frame:
+                // a name still bound to the first result would read the second call's object.
+                // Returned straight (`return P(a)`) the constructor mints a slot per call.
+                if (inst.StartsWith("inline", StringComparison.Ordinal) && instanceClasses.ContainsKey(inst)
+                    && variableAliases.Any(kv => kv.Value == inst && kv.Key != inst
+                        && !kv.Key.StartsWith("inline", StringComparison.Ordinal)
+                        && !kv.Key.StartsWith("tmp_", StringComparison.Ordinal)
+                        && !Temporary.IsScratchName(kv.Key)))
+                    throw UserError(
+                        $"'{callee}' returns an instance it built in a local, and a name still holds the "
+                        + "object an earlier call of it returned. An @inline function keeps one frame per "
+                        + "call depth, so this call would overwrite that object. Build the instance in "
+                        + "the return (`return Cls(...)`), which gives every call its own.",
+                        expr);
                 DataType instT = variableTypes.TryGetValue(inst, out var ivt) && ivt != DataType.UNKNOWN
                     ? ivt
                     : instanceClasses.TryGetValue(inst, out var icls) && icls != null
