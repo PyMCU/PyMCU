@@ -3003,6 +3003,20 @@ public partial class IRGenerator
             }
         }
         if (variableTypes.TryGetValue(key, out var vt)) return new Variable(key, vt);
+        // A binding the generator holds in a table of its own (an instance, a literal
+        // sequence, a dict or set, a value-tracking alias) has no scalar type filed under its
+        // key, and the ladder's last rung answers the key itself as an eight-bit variable.
+        // A name nothing files is a typo or a probe, and its diagnostic is the ladder's.
+        string slotKey = inline ? currentInlinePrefix + name : currentFunction + "." + name;
+        if (name != "self" && IsNameKnownSomewhere(key, name, builtinsCount: false))
+        {
+            bool atModuleLevel = !inline
+                && (currentFunction == "main" || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
+            if (key == slotKey && !(atModuleLevel && ArrayKey(name) != null))
+                return new Variable(key, DataType.UINT8);
+            if (!LocalScopeBinds(name) && ModuleGlobalKey(name) == key)
+                return new Variable(key, DataType.UINT8);
+        }
         declined = "key-unfiled";
         return null;
     }
