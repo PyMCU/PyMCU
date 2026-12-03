@@ -2951,7 +2951,30 @@ public partial class IRGenerator
         if (key != name && !mutableGlobals.ContainsKey(key)
             && (constantVariables.ContainsKey(name)
                 || constantVariables.ContainsKey((currentModulePrefix ?? "") + name)))
-        { declined = "constant-under-other-spelling"; return null; }
+        {
+            string ownFrameKey = currentFunction + "." + name;
+            bool ownFrame = !inline && key == ownFrameKey;
+            string modPrefix = currentModulePrefix ?? "";
+            if (ownFrame && mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name) && !IsUserMainLocal(name)
+                && !(ShadowingFrameKey(name) is { } sfk && bytearrayParams.Contains(sfk))
+                && !currentFunctionGlobals.Contains(name) && !constantVariables.ContainsKey(ownFrameKey)
+                && currentFunction != "main" && variableTypes.ContainsKey(ownFrameKey))
+            {
+                // A parameter or local of a plain function shadows the module global of its name
+                // (the ladder's mutable-global rung): the frame's own slot answers, constants
+                // filed under the global's spelling belong to the global.
+            }
+            else if (ownFrame && (currentFunction == "main" || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
+                     && !mutableGlobals.ContainsKey(name) && !mutableGlobals.ContainsKey(modPrefix + name))
+            {
+                // A module level has no frame of its own: a constant it binds is filed under the
+                // module's spelling of the name (the entry file's is the bare one).
+                if (constantVariables.TryGetValue(modPrefix + name, out int ownConst)) return new Constant(ownConst);
+                if (modPrefix.Length == 0 && constantVariables.TryGetValue(name, out int bareConst)) return new Constant(bareConst);
+                declined = "constant-under-other-spelling"; return null;
+            }
+            else { declined = "constant-under-other-spelling"; return null; }
+        }
         if (inline && key != currentInlinePrefix + name
             && (constantVariables.ContainsKey(currentInlinePrefix + name)
                 || variableTypes.ContainsKey(currentInlinePrefix + name)))
