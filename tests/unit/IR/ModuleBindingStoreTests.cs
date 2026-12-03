@@ -257,3 +257,42 @@ public class ModuleOwnedNameTests
         Assert.DoesNotContain("ma_last", reads);
     }
 }
+
+/// <summary>
+/// A str held at run time is its interned id, which is never zero, and every truth test (`or`,
+/// `and`, `not`, `if`, `while`, the ternary) used to read that id as a number: the empty
+/// string was true. The test compares the slot with the id of "" instead.
+/// </summary>
+public class EmptyStringTruthinessTests
+{
+    public static IEnumerable<object[]> Shapes()
+    {
+        foreach (var cpython in new[] { false, true })
+            foreach (var use in new[]
+            {
+                "y = s or \"b\"", "y = s and \"b\"", "y = \"b\" if s else \"c\"",
+                "if s:\n            y = \"b\"", "if not s:\n            y = \"b\"",
+                "while s:\n            n += 1",
+            })
+                yield return new object[] { cpython, use };
+    }
+
+    [Theory, MemberData(nameof(Shapes))]
+    public void ALoopCarriedStrThatStartsEmpty_IsTestedAgainstTheIdOfTheEmptyString(bool cpython, string use)
+    {
+        string src = "def main():\n    s = \"\"\n    n: uint8 = 0\n    while n < 2:\n        " + use +
+                     "\n        s = \"a\"\n        n += 1\n";
+        var ast = cpython ? PythonAstReader.ParseSource(src, "main.py")
+                          : new Parser(new Lexer(src).Tokenize()).ParseProgram();
+        var body = new IRGenerator().Generate(ast, new Dictionary<string, ProgramNode>(),
+            new DeviceConfig { Arch = "avr", Chip = "atmega328p" })
+            .Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).ToList();
+        int emptyId = body.OfType<Copy>().First(c => c.Dst is Variable { Name: "main.s" }).Src is Constant { Value: var id }
+            ? id : -1;
+        Assert.True(emptyId >= 256, "the empty string is stored as its interned id");
+        Assert.Contains(body, i => i is JumpIfEqual { Src1: Variable { Name: "main.s" }, Src2: Constant c } && c.Value == emptyId
+                                   || i is JumpIfNotEqual { Src1: Variable { Name: "main.s" }, Src2: Constant c2 } && c2.Value == emptyId);
+        Assert.DoesNotContain(body, i => i is JumpIfZero { Condition: Variable { Name: "main.s" } }
+                                         || i is JumpIfNotZero { Condition: Variable { Name: "main.s" } });
+    }
+}

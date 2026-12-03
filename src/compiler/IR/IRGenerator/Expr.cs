@@ -1982,6 +1982,21 @@ public partial class IRGenerator
             // a field, a romfs handle), so reading the operand again duplicates nothing.
             // `andOperand` below answers for the operand itself; `v1a` keeps answering
             // for its truth value.
+            // A str held at run time is its interned id and the id of "" is not zero: the
+            // operand is the value, and it is empty when it holds that id.
+            if (RuntimeStrCanBeEmpty(expr.Left))
+            {
+                Val strOperand = VisitExpression(expr.Left);
+                Val emptyStrId = VisitExpression(new StringLiteral("") { Line = expr.Line });
+                Temporary strResult = MakeTemp(GetValType(strOperand));
+                string strEnd = MakeLabel();
+                Emit(new Copy(strOperand, strResult));
+                Emit(new JumpIfEqual(strOperand, emptyStrId, strEnd));
+                Val strRight = VisitShortCircuitRight(expr.Left, expr.Right, true);
+                Emit(new Copy(strRight, strResult));
+                Emit(new Label(strEnd));
+                return strResult;
+            }
             Expression andLeft = LowerInstanceTruthiness(expr.Left);
             Val v1a = VisitExpression(andLeft);
             Val? andOperand = ReferenceEquals(andLeft, expr.Left) ? null : VisitExpression(expr.Left);
@@ -2010,6 +2025,21 @@ public partial class IRGenerator
             // Python `a or b`: truthy a -> a, otherwise b. Short-circuits b. Choosing between
             // them is a truth test, so an instance operand goes through its __bool__ -- the
             // operand/result rule is `and`'s twin.
+            // A str held at run time is its interned id and the id of "" is not zero: the
+            // operand is the value, and it is empty when it holds that id.
+            if (RuntimeStrCanBeEmpty(expr.Left))
+            {
+                Val strOperand = VisitExpression(expr.Left);
+                Val emptyStrId = VisitExpression(new StringLiteral("") { Line = expr.Line });
+                Temporary strResult = MakeTemp(GetValType(strOperand));
+                string strEnd = MakeLabel();
+                Emit(new Copy(strOperand, strResult));
+                Emit(new JumpIfNotEqual(strOperand, emptyStrId, strEnd));
+                Val strRight = VisitShortCircuitRight(expr.Left, expr.Right, false);
+                Emit(new Copy(strRight, strResult));
+                Emit(new Label(strEnd));
+                return strResult;
+            }
             Expression orLeft = LowerInstanceTruthiness(expr.Left);
             Val v1a = VisitExpression(orLeft);
             Val? orOperand = ReferenceEquals(orLeft, expr.Left) ? null : VisitExpression(expr.Left);
