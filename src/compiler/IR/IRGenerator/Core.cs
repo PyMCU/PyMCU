@@ -2801,16 +2801,17 @@ public partial class IRGenerator
             return OwnModulePrefix() + bareName;
         if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
             return frameKey;
-        string modKey = currentModulePrefix + bareName;
         // The top level of a module: its init function, the synthesized main of a script, or the
         // statements spliced into an explicit main (the user's own statements are main's scope).
-        // A name it binds is the module's only when the module's facts say so; a name bound
-        // only inside a block that no function reads stays a local of that top level.
+        // A name it binds is the module's only when the module's facts say so, and the pass
+        // reads the same facts: it answers every such name, so reaching here is a desync.
         bool topLevel = currentFunction.EndsWith("___module_init", StringComparison.Ordinal)
             || (currentFunction == "main" && (mainBody == null || !userMainStmt));
         if (topLevel && moduleGlobalNamesByPrefix.TryGetValue(currentModulePrefix ?? "", out var mod)
             && mod.Contains(bareName))
-            return modKey;
+            throw new InvalidOperationException(
+                $"the name-resolution pass declined the module-level binding '{bareName}' in "
+                + $"'{currentFunction}' (BookkeepingKey)");
         return frameKey;
     }
 
