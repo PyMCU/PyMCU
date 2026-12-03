@@ -20,6 +20,7 @@ namespace PyMCU.UnitTests;
 /// slot declared at that width (WidthSeeds). These tests drive the generator the way the
 /// pipeline does: run, and run again while a slot asked for more.
 /// </summary>
+[Collection(ConsoleCaptureCollection.Name)]
 public class InferredSlotWidthTests
 {
     private static (ProgramIR Ir, int Runs) GenSeeded(string src)

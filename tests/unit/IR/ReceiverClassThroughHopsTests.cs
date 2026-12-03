@@ -24,6 +24,7 @@ namespace PyMCU.UnitTests;
 /// run-time comparison chain over a byte of BSS, and the `raise CompileError` in its default
 /// arm degraded to a warning. A pin with no channel behind it read channel 0.
 /// </summary>
+[Collection(ConsoleCaptureCollection.Name)]
 public class ReceiverClassThroughHopsTests
 {
     private static ProgramIR Gen(string src) =>
