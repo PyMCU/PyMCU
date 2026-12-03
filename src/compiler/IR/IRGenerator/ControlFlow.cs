@@ -2756,7 +2756,7 @@ public partial class IRGenerator
     {
         if (!string.IsNullOrEmpty(currentInlinePrefix)) yield return currentInlinePrefix + name;
         if (!string.IsNullOrEmpty(currentFunction)) yield return currentFunction + "." + name;
-        if (!string.IsNullOrEmpty(currentModulePrefix)) yield return ModuleQualified(name);
+        if (!string.IsNullOrEmpty(currentModulePrefix)) yield return currentModulePrefix + name;
         yield return name;
     }
 

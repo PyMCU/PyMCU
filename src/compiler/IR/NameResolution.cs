@@ -494,7 +494,7 @@ public sealed class NameResolution
         bool inBody = inlinePrefix.Length > 0
             || (function.Length > 0 && scopes.TryGetValue(function, out var fnScope) && !fnScope.IsModuleLevel);
         string owner = OwnerPrefix(modulePrefix);
-        if (!inBody && moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
+        if ((!inBody || owner.Length == 0) && moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
         if (moduleGlobals.ContainsKey(owner + bare)) return owner + bare;
         if (moduleGlobals.ContainsKey(bare)) return bare;
 

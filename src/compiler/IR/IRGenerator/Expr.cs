@@ -1016,7 +1016,7 @@ public partial class IRGenerator
             || currentFunction == "main"
             || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
         {
-            if (!string.IsNullOrEmpty(currentModulePrefix)) yield return ModuleQualified(name);
+            if (!string.IsNullOrEmpty(currentModulePrefix)) yield return currentModulePrefix + name;
             yield return name;
         }
     }
@@ -1316,7 +1316,7 @@ public partial class IRGenerator
                  {
                      string.IsNullOrEmpty(currentInlinePrefix) ? null : currentInlinePrefix + name,
                      string.IsNullOrEmpty(currentFunction) ? null : currentFunction + "." + name,
-                     string.IsNullOrEmpty(currentModulePrefix) ? null : ModuleQualified(name),
+                     string.IsNullOrEmpty(currentModulePrefix) ? null : currentModulePrefix + name,
                      name,
                  })
         {

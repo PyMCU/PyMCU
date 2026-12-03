@@ -458,7 +458,7 @@ public partial class IRGenerator
         else if (!string.IsNullOrEmpty(currentFunction))
             yield return currentFunction + "." + name;
 
-        string moduleKey = ModuleQualified(name);
+        string moduleKey = currentModulePrefix + name;
         if ((string.IsNullOrEmpty(currentInlinePrefix)
              && (string.IsNullOrEmpty(currentFunction) || currentFunction == "main"
                  || currentFunction.EndsWith("___module_init", StringComparison.Ordinal)))
@@ -2984,7 +2984,8 @@ public partial class IRGenerator
         if (IsUserMainLocal(name)) { declined = "user-main-local"; return null; }
         // A constant filed under the bare or the module-qualified spelling beats the frame's
         // own slot in the ladder, and the pass's key names neither.
-        if (key != name && !mutableGlobals.ContainsKey(key) && !(constantVariables.ContainsKey(key) && key != currentFunction + "." + name)
+        if (key != name && !mutableGlobals.ContainsKey(key)
+            && !(OwnModulePrefix().Length > 0 && key == OwnModulePrefix() + name && constantVariables.ContainsKey(key))
             && (constantVariables.ContainsKey(name)
                 || constantVariables.ContainsKey((currentModulePrefix ?? "") + name)))
         {
@@ -3693,8 +3694,10 @@ public partial class IRGenerator
     {
         string cur = currentModulePrefix ?? "";
         string own = ModulePrefixOfKey(cur);
-        if (!InFrameBody) yield return cur + name;
-        if (InFrameBody || own != cur) yield return own + name;
+        // Only an imported module's methods have a prefix to leave: the entry file's own
+        // spelling stays the way it was.
+        if (!InFrameBody || own.Length == 0) yield return cur + name;
+        if (own != cur && own.Length > 0) yield return own + name;
     }
 
     /// True while a function or an expansion is being lowered, as opposed to a module's top
@@ -3713,7 +3716,7 @@ public partial class IRGenerator
     /// The module-level spelling of <paramref name="name"/> for the code being lowered: in a
     /// function body the module's own, never the class a method adds to the prefix.
     private string ModuleQualified(string name)
-        => (InFrameBody ? OwnModulePrefix() : currentModulePrefix ?? "") + name;
+        => (InFrameBody && OwnModulePrefix().Length > 0 ? OwnModulePrefix() : currentModulePrefix ?? "") + name;
 
     /// <summary>
     /// The module prefix a frame spelling (<c>ma_put</c>, <c>ma_Dev_</c>) starts with: the
@@ -3777,7 +3780,7 @@ public partial class IRGenerator
 
         var keys = new List<string> { qualified, name };
         if (!string.IsNullOrEmpty(currentFunction)) keys.Add(currentFunction + "." + name);
-        if (!string.IsNullOrEmpty(currentModulePrefix)) keys.Add(ModuleQualified(name));
+        if (!string.IsNullOrEmpty(currentModulePrefix)) keys.Add(currentModulePrefix + name);
         if (!string.IsNullOrEmpty(currentInlinePrefix)) keys.Add(currentInlinePrefix + name);
         foreach (var frame in inlineStack)
             if (!string.IsNullOrEmpty(frame.Prefix)) keys.Add(frame.Prefix + name);
@@ -3849,7 +3852,7 @@ public partial class IRGenerator
         // A name no frame binds is the module global, and that is the slot the assembly has
         // to load and store back: at module level `main.x` is a different variable from the
         // global `x`, and `asm("inc %0", x)` incremented it while `print(x)` read the global.
-        string moduleKey = ModuleQualified(name);
+        string moduleKey = currentModulePrefix + name;
         if (ShadowingFrameKey(name) == null && mutableGlobals.TryGetValue(moduleKey, out var globalDt))
         {
             localConstantValues.Remove(moduleKey);
@@ -4245,11 +4248,11 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentInlinePrefix)) return currentInlinePrefix + name;
         if (!string.IsNullOrEmpty(currentFunction))
         {
-            if (currentFunctionGlobals.Contains(name) && mutableGlobals.ContainsKey(ModuleQualified(name)))
-                return ModuleQualified(name);
+            if (currentFunctionGlobals.Contains(name) && mutableGlobals.ContainsKey(currentModulePrefix + name))
+                return currentModulePrefix + name;
             if (multiStrCandidates.ContainsKey(currentFunction + "." + name))
                 return currentFunction + "." + name;
-            if (mutableGlobals.ContainsKey(ModuleQualified(name))) return ModuleQualified(name);
+            if (mutableGlobals.ContainsKey(currentModulePrefix + name)) return currentModulePrefix + name;
             return currentFunction + "." + name;
         }
         return currentModulePrefix + name;
