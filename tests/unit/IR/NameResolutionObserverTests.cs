@@ -51,7 +51,8 @@ public class NameResolutionObserverTests
     [Fact]
     public void ANameBoundAtAModulesTopLevel_CarriesThatModulesPrefix()
     {
-        var r = Built(Entry("pymcu_hal_gpio_", "def __module_init():\n    port: uint8 = 3\n"));
+        var r = Built(Entry("pymcu_hal_gpio_", "def __module_init():\n    port: uint8 = 3\n"),
+                      Entry("pymcu_hal_gpio_", "def read() -> None:\n    pass\n"));
         Assert.Equal("pymcu_hal_gpio_port",
                      r.Resolve("pymcu_hal_gpio_", "pymcu_hal_gpio___module_init", "", "port"));
         // Read from another function of the same module, the module global still answers.
@@ -152,5 +153,13 @@ public class NameResolutionObserverTests
         var r = Built(Entry("", "def f(x: uint8) -> uint8:\n    return x\n"));
         Assert.Equal("f.x", r.Resolve("", "f", "", "x"));
         Assert.Null(r.Resolve("", "f", "inline3.sqrt.", "x"));
+    }
+
+    [Fact]
+    public void AFunctionWithNoScope_DeclinesInsteadOfResolvingAgainstTheEntryModule()
+    {
+        var r = Built(Entry("", "def main():\n    px: uint8 = 99\n"));
+        Assert.Equal("px", r.Resolve("", "main", "", "px"));
+        Assert.Null(r.Resolve("", "__pymcu_sqrtf", "", "px"));
     }
 }

@@ -293,8 +293,12 @@ public sealed class NameResolution
             if (CalleeScopeOf(inlinePrefix) is not { } callee) return null;
             if (callee.Bound.ContainsKey(bare)) return inlinePrefix + bare;
         }
-        else if (function.Length > 0 && scopes.TryGetValue(function, out var own))
+        else if (function.Length > 0)
         {
+            // A function with no scope here (an embedded runtime helper, a synthesized
+            // function) has no frame this pass knows; answering from the entry module would
+            // be a guess.
+            if (!scopes.TryGetValue(function, out var own)) return null;
             // 2. The enclosing function's own frame.
             if (own.IsModuleLevel)
             {
