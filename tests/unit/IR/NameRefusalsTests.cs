@@ -61,6 +61,60 @@ public class NameRefusalsTests
         Assert.Contains("'x' is assigned later in f()", ex.Message);
     }
 
+    // The read hides inside an expression the walk used to skip: every shape is the same
+    // UnboundLocalError in Python, and the refusal must name the read wherever it sits.
+    [Theory]
+    [InlineData(false, "a, b = x, p")]
+    [InlineData(true, "a, b = x, p")]
+    [InlineData(false, "a = [x, p]")]
+    [InlineData(true, "a = [x, p]")]
+    [InlineData(false, "a = f\"{x}\"")]
+    [InlineData(true, "a = f\"{x}\"")]
+    [InlineData(false, "a = lambda: x")]
+    [InlineData(true, "a = lambda: x")]
+    [InlineData(false, "a = {1: x}")]
+    [InlineData(true, "a = {1: x}")]
+    [InlineData(false, "a = p if x else 0")]
+    [InlineData(true, "a = p if x else 0")]
+    [InlineData(false, "a = [i + x for i in range(2)]")]
+    [InlineData(true, "a = [i + x for i in range(2)]")]
+    [InlineData(false, "a = p[x]")]
+    [InlineData(true, "a = p[x]")]
+    [InlineData(false, "raise ValueError(x)")]
+    [InlineData(true, "raise ValueError(x)")]
+    public void AReadBeforeTheLocalBindingInsideAnExpressionOrRaise_IsRefused(bool cpython, string read)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    " + read + "\n    x = 3\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadInANestedDefBeforeTheLocalBinding_IsRefused(bool cpython)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    @inline\n    def h() -> uint8:\n        return x\n" +
+            "    x = 3\n    return h()\ndef main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    // A comprehension's own target and a lambda's parameter are not the function's local.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AComprehensionTargetOrLambdaParameterSpelledLikeTheLocal_IsNotARead(bool cpython)
+    {
+        foreach (var shadow in new[] { "a = [x for x in range(2)]", "a = lambda x: x" })
+        {
+            try
+            {
+                Gen(cpython, X + "def f(p: uint8) -> uint8:\n    " + shadow + "\n    x = 3\n    return p\n" +
+                    "def main():\n    G.value = f(1)\n");
+            }
+            catch (CompilerError ex)
+            {
+                Assert.DoesNotContain("is assigned later", ex.Message);
+            }
+        }
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void MainThatReadsThenBindsTheNameWithAWalrus_IsRefused(bool cpython)
     {

@@ -347,8 +347,10 @@ public partial class IRGenerator
     /// that use is a READ (a binding that comes first answers null, and so does a name never used).
     /// A statement's own expressions are looked at before the binding it makes (`x = x + 1`
     /// reads first), an augmented assignment reads its target, and nested blocks follow in the
-    /// order they are written. Expressions are searched through TypeInference.WalkExpressionTree,
-    /// which does not enter tuples, lambdas or f-strings: a read hidden there is not seen.
+    /// order they are written. Every expression and statement node kind is walked; a kind the walk does not know counts
+    /// as a read, so the refusal errs toward refusing. A comprehension's own targets and a lambda's
+    /// parameters shadow the name, and a mention in a nested def, a lambda body or a class body
+    /// counts (a closure reads this function's local when it is called).
     /// <paramref name="inBindingLoop"/> says the read is inside a loop that binds the name further
     /// down, where Python may run it with the name already bound. A walrus counts as a binding
     /// and as a read of its own value.
@@ -365,19 +367,75 @@ public partial class IRGenerator
         bool foundInLoop = false;
         VariableExpr? found = null;
 
+        // A mention the walk cannot place (a node kind it does not know) counts as a read at
+        // the node's own position: refusing a program is the safe answer, compiling a read of
+        // an unbound local is not.
+        void Found(VariableExpr v) { found = v; foundInLoop = loopBinds; done = true; }
+        void Mention(ASTNode at) => Found(new VariableExpr(name) { Line = at.Line, Column = at.Column });
+
         void Expr(Expression? e)
         {
             if (done || e == null) return;
-            foreach (var x in TypeInference.WalkExpressionTree(e))
+            switch (e)
             {
-                if (x is VariableExpr v && v.Name == name) { found = v; foundInLoop = loopBinds; done = true; return; }
-                // The walk does not enter a walrus: `(n := n + 1)` reads n, then binds it.
-                if (x is WalrusExpr w)
-                {
-                    Expr(w.Value);
-                    if (done) return;
-                    if (w.VarName == name) { done = true; return; }
-                }
+                case VariableExpr v: if (v.Name == name) Found(v); break;
+                // `(n := n + 1)` reads n, then binds it. In a comprehension the target binds in
+                // the enclosing scope all the same.
+                case WalrusExpr w: Expr(w.Value); if (!done && w.VarName == name) done = true; break;
+                case BinaryExpr b: Expr(b.Left); Expr(b.Right); break;
+                case UnaryExpr u: Expr(u.Operand); break;
+                case TernaryExpr t: Expr(t.Condition); Expr(t.TrueVal); Expr(t.FalseVal); break;
+                case CallExpr c: Expr(c.Callee); foreach (var a in c.Args) Expr(a); break;
+                case KeywordArgExpr k: Expr(k.Value); break;
+                case StarArgExpr sa: Expr(sa.Value); break;
+                case DoubleStarArgExpr da: Expr(da.Value); break;
+                case IndexExpr ix: Expr(ix.Target); Expr(ix.Index); break;
+                case SliceExpr sl: Expr(sl.Start); Expr(sl.Stop); Expr(sl.Step); break;
+                case MemberAccessExpr m: Expr(m.Object); break;
+                case TupleExpr tp: foreach (var x in tp.Elements) Expr(x); break;
+                case ListExpr l: foreach (var x in l.Elements) Expr(x); break;
+                case SetExpr se: foreach (var x in se.Elements) Expr(x); break;
+                case DictExpr d: foreach (var (key, val) in d.Entries) { Expr(key); Expr(val); } break;
+                case FStringExpr fs: foreach (var part in fs.Parts) if (part.IsExpr) Expr(part.Expr); break;
+                case YieldExpr y: Expr(y.Value); break;
+                case AwaitExpr aw: Expr(aw.Operand); break;
+                case ListCompExpr lc: Comprehension(lc.VarName, lc.Var2Name, lc.Iterable, lc.Iterable2, lc.Filter, lc.Element); break;
+                case GeneratorExpr ge: Comprehension(ge.VarName, ge.Var2Name, ge.Iterable, ge.Iterable2, ge.Filter, ge.Element); break;
+                case LambdaExpr lam:
+                    // Defaults run now. The body runs when the lambda is called, and a mention
+                    // there is a closure over this function's local: counted, unless a parameter
+                    // of the lambda is the name.
+                    foreach (var prm in lam.Params) Expr(prm.DefaultValue);
+                    if (!done && !lam.Params.Any(prm => prm.Name == name)) Expr(lam.Body);
+                    break;
+                case IntegerLiteral or FloatLiteral or BooleanLiteral or NoneLiteral or StringLiteral: break;
+                default: Mention(e); break;
+            }
+        }
+        // The first iterable runs in the enclosing scope; the targets shadow the name for the
+        // rest, which is why a comprehension over `g` does not read an outer `g`.
+        void Comprehension(string var1, string var2, Expression iterable, Expression? iterable2,
+                           Expression? filter, Expression element)
+        {
+            Expr(iterable);
+            if (done || var1 == name || var2 == name) return;
+            Expr(iterable2); Expr(filter); Expr(element);
+        }
+        // What a `case` pattern reads: the base of a dotted value (`case g.X`) and the class of
+        // a class pattern. A bare name in a pattern captures, which is a binding.
+        void Pattern(Expression? p)
+        {
+            switch (p)
+            {
+                case MemberAccessExpr m: Expr(m.Object); break;
+                case CallExpr c:
+                    Pattern(c.Callee);
+                    if (c.Callee is VariableExpr cv && cv.Name == name) Found(cv);
+                    foreach (var a in c.Args) Pattern(a is KeywordArgExpr k ? k.Value : a);
+                    break;
+                case BinaryExpr b: Pattern(b.Left); Pattern(b.Right); break;
+                case TupleExpr t: foreach (var x in t.Elements) Pattern(x); break;
+                case ListExpr l: foreach (var x in l.Elements) Pattern(x); break;
             }
         }
         // A loop whose body binds the name can reach a read above that binding on a later
@@ -412,6 +470,24 @@ public partial class IRGenerator
                 case ExprStmt es: Expr(es.Expr); break;
                 case ReturnStmt r: Expr(r.Value); break;
                 case AssertStmt a: Expr(a.Condition); break;
+                case RaiseStmt rs:
+                    Expr(rs.MessageExpr);
+                    if (!done && (rs.MessageName == name || rs.ErrorType == name)) Mention(rs);
+                    break;
+                case FunctionDef fd:
+                    // The defaults run now; the body runs when called and reads this function's
+                    // locals as a closure, so a mention in it counts unless the nested def has
+                    // the name for its own.
+                    foreach (var prm in fd.Params) Expr(prm.DefaultValue);
+                    if (!done && !fd.Params.Any(prm => prm.Name == name)
+                        && FirstUseOfNameIfRead(fd.Body, name) is { } inner)
+                        Found(inner);
+                    break;
+                case ClassDef cd:
+                    // The class body runs now, in a scope of its own.
+                    if (FirstUseOfNameIfRead(cd.Body, name) is { } inClass) Found(inClass);
+                    break;
+                case GlobalStmt or NonlocalStmt or PassStmt or BreakStmt or ContinueStmt or ImportStmt: break;
                 case AssignStmt a:
                     Expr(a.Value);
                     if (a.Target is VariableExpr tv) Bind(tv.Name); else Expr(a.Target);
@@ -424,7 +500,12 @@ public partial class IRGenerator
                 case VarDecl vd: Expr(vd.Init); Bind(vd.Name); break;
                 case TupleUnpackStmt tu:
                     Expr(tu.Value);
-                    foreach (var t in tu.Targets) Bind(t);
+                    // A dotted target (`g.x, y = ...`) stores into what `g` names: a read of it.
+                    foreach (var t in tu.Targets)
+                    {
+                        if (t.Contains('.')) { if (!done && t.Split('.')[0] == name) Mention(tu); }
+                        else Bind(t);
+                    }
                     break;
                 case IfStmt i:
                     Expr(i.Condition);
@@ -446,6 +527,7 @@ public partial class IRGenerator
                     Stmts(t.Body);
                     for (int h = 0; h < t.Handlers.Count; h++)
                     {
+                        if (!done && t.Handlers[h].ExnType == name) Mention(t);
                         Bind(t.BoundName(h));
                         Stmts(t.Handlers[h].Handler);
                     }
@@ -456,11 +538,13 @@ public partial class IRGenerator
                     Expr(m.Target);
                     foreach (var br in m.Branches)
                     {
+                        Pattern(br.Pattern);
                         Bind(br.CaptureName);
                         Expr(br.Guard);
                         Stmt(br.Body);
                     }
                     break;
+                default: Mention(st); break;
             }
         }
 
