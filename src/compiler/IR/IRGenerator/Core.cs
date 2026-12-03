@@ -2861,7 +2861,7 @@ public partial class IRGenerator
             currentInlinePrefix, bare);
         if (!NameResolution.Enabled) return decided ?? ladder();
         string ladderKey = ladder();
-        ObserveResolution(site, bare, ladderKey);
+        ObserveResolution(site, bare, ladderKey, decided);
         return decided ?? ladderKey;
     }
 
