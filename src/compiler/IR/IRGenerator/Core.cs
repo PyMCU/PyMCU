@@ -752,7 +752,12 @@ public partial class IRGenerator
         }
     }
 
-    private ProgramIR GenerateCore(
+    /// The passes that must see the tree as the parser and the frontend left it, run before any
+    /// lowering: the whole-program scans that read pre-transform syntax, then the AST-to-AST
+    /// transforms. The driver runs this as its own phase (AstTransformPhase); a caller that
+    /// hands <see cref="Generate"/> an unprepared tree gets it run there. Either way it runs
+    /// exactly once per generator.
+    public void PrepareProgram(
         ProgramNode mainAst,
         Dictionary<string, ProgramNode> importedModules,
         DeviceConfig config,
@@ -775,6 +780,70 @@ public partial class IRGenerator
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
         ScanNameWrites(mainAst, importedModules.Values);
+
+        // Does ANY handler in the program bind a name with `as`? A raise records the address
+        // of its message only when one does, so a program without the form compiles to the
+        // bytes it always did. The answer is whole-program and has to be settled before the
+        // first raise is lowered, which is why it is taken here and not at each raise (#369).
+        programBindsExceptionObject = ProgramBindsExceptionObject(mainAst, importedModules.Values);
+        (boundHandlersCatchAll, boundHandlerTypes) =
+            BoundHandlerTypes(mainAst, importedModules.Values);
+        ComputeIsrReachableFunctions(mainAst, importedModules.Values);
+
+        // Desugar `async def` coroutines into ZCA state-machine classes before any
+        // scanning, so the rest of the pipeline sees ordinary classes. Imported modules
+        // transform first into a SHARED catalog of machine classes: a generator method
+        // defined in a library (`Decoder.read` -> class `Decoder_read`) is consumed in
+        // the entry file's `for v in d.read()`, which rewrites to `Decoder_read(d)` only
+        // if the method-to-machine map and the class names reach the entry transform.
+        var genUse = new PyMCU.Frontend.AsyncTransform.GenUse(
+            new HashSet<string>(), new Dictionary<string, string>(),
+            new HashSet<string>(), new HashSet<string>());
+        // RFC 0014 family 7: an `async def` in the program's own files is the coroutine
+        // machinery the ATmega software time base serves (asyncio.ticks() reads the same
+        // counter). Report it before the transform below erases the syntax -- the driver
+        // used to learn this by scanning source text.
+        if ((deviceConfig.TargetChip.StartsWith("atmega", StringComparison.OrdinalIgnoreCase)
+                || deviceConfig.TargetChip.StartsWith("ch32v003", StringComparison.OrdinalIgnoreCase))
+            && (mainAst.Functions.Any(f => f.IsAsync)
+                || importedModules.Any(m => projectModules.Contains(m.Key)
+                                            && m.Value.Functions.Any(f => f.IsAsync))))
+            Logger.NeedsTimebase();
+
+        foreach (var m in importedModules)
+        {
+            string modPrefix = m.Key.Replace('.', '_') + "_";
+            TransformModule(m.Key, m.Value,
+                ast => PyMCU.Frontend.AsyncTransform.TransformProgram(ast, genUse, modPrefix));
+        }
+        PyMCU.Frontend.AsyncTransform.TransformProgram(mainAst, genUse);
+
+        // `Name = namedtuple("Name", ("a", "b"))` is a ZCA class, not a heap type. Rewrite
+        // every module before TypeInference / scan see the assignment as a call.
+        PyMCU.Frontend.NamedtupleTransform.TransformProgram(mainAst);
+        foreach (var m in importedModules)
+            TransformModule(m.Key, m.Value, PyMCU.Frontend.NamedtupleTransform.TransformProgram);
+
+        prepared = true;
+    }
+
+    private bool prepared;
+
+    private ProgramIR GenerateCore(
+        ProgramNode mainAst,
+        Dictionary<string, ProgramNode> importedModules,
+        DeviceConfig config,
+        List<string>? sourceLines = null,
+        Dictionary<string, List<string>>? moduleSourceLines = null,
+        HashSet<string>? projectModules = null,
+        Dictionary<string, string>? modulePaths = null)
+    {
+        if (!prepared)
+            PrepareProgram(mainAst, importedModules, config, sourceLines, moduleSourceLines,
+                           projectModules, modulePaths);
+        prepared = false;
+        // The parameter shadows the field below; PrepareProgram settled the non-null one.
+        projectModules = this.projectModules;
 
         // Join the two maps the caller already provides, so a debug listing can be looked up
         // by the path a compiled function carries rather than by a module name reconstructed
@@ -851,49 +920,6 @@ public partial class IRGenerator
         // ambient constants. They answer through `from pymcu.chips import ...` in
         // ResolveBindingLadder, where the module that asks is the module whose own
         // import table is consulted.
-
-        // Does ANY handler in the program bind a name with `as`? A raise records the address
-        // of its message only when one does, so a program without the form compiles to the
-        // bytes it always did. The answer is whole-program and has to be settled before the
-        // first raise is lowered, which is why it is taken here and not at each raise (#369).
-        programBindsExceptionObject = ProgramBindsExceptionObject(mainAst, importedModules.Values);
-        (boundHandlersCatchAll, boundHandlerTypes) =
-            BoundHandlerTypes(mainAst, importedModules.Values);
-        ComputeIsrReachableFunctions(mainAst, importedModules.Values);
-
-        // Desugar `async def` coroutines into ZCA state-machine classes before any
-        // scanning, so the rest of the pipeline sees ordinary classes. Imported modules
-        // transform first into a SHARED catalog of machine classes: a generator method
-        // defined in a library (`Decoder.read` -> class `Decoder_read`) is consumed in
-        // the entry file's `for v in d.read()`, which rewrites to `Decoder_read(d)` only
-        // if the method-to-machine map and the class names reach the entry transform.
-        var genUse = new PyMCU.Frontend.AsyncTransform.GenUse(
-            new HashSet<string>(), new Dictionary<string, string>(),
-            new HashSet<string>(), new HashSet<string>());
-        // RFC 0014 family 7: an `async def` in the program's own files is the coroutine
-        // machinery the ATmega software time base serves (asyncio.ticks() reads the same
-        // counter). Report it before the transform below erases the syntax -- the driver
-        // used to learn this by scanning source text.
-        if ((deviceConfig.TargetChip.StartsWith("atmega", StringComparison.OrdinalIgnoreCase)
-                || deviceConfig.TargetChip.StartsWith("ch32v003", StringComparison.OrdinalIgnoreCase))
-            && (mainAst.Functions.Any(f => f.IsAsync)
-                || importedModules.Any(m => projectModules.Contains(m.Key)
-                                            && m.Value.Functions.Any(f => f.IsAsync))))
-            Logger.NeedsTimebase();
-
-        foreach (var m in importedModules)
-        {
-            string modPrefix = m.Key.Replace('.', '_') + "_";
-            TransformModule(m.Key, m.Value,
-                ast => PyMCU.Frontend.AsyncTransform.TransformProgram(ast, genUse, modPrefix));
-        }
-        PyMCU.Frontend.AsyncTransform.TransformProgram(mainAst, genUse);
-
-        // `Name = namedtuple("Name", ("a", "b"))` is a ZCA class, not a heap type. Rewrite
-        // every module before TypeInference / scan see the assignment as a call.
-        PyMCU.Frontend.NamedtupleTransform.TransformProgram(mainAst);
-        foreach (var m in importedModules)
-            TransformModule(m.Key, m.Value, PyMCU.Frontend.NamedtupleTransform.TransformProgram);
 
         // Fill unannotated params/returns of outlined functions from call-site evidence
         // (safe integer-widening join) BEFORE scanning, so an unannotated helper no longer

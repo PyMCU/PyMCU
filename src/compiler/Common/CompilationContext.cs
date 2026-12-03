@@ -51,6 +51,9 @@ public class CompilationContext(CompilerOptions options)
     public HashSet<string> LoadingModules { get; } = [];
     public ProgramNode? RootAst { get; set; }
 
+    // The generator the AST transform phase prepared; IR generation lowers with the same instance.
+    public PyMCU.IR.IRGenerator.IRGenerator? IrGenerator { get; set; }
+
     // IR State
     public ProgramIR? IntermediateRepresentation { get; set; }
 
