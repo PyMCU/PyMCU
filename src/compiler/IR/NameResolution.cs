@@ -108,8 +108,6 @@ public sealed class NameResolution
     // True when the generator keeps an array or buffer under this key. A module's arrays are
     // filed under the bare name, not the module-qualified one, so the global's key is the one
     // the storage has.
-    private Func<string, bool> hasGlobalStorage = _ => true;
-    public void SetGlobalStorage(Func<string, bool> has) => hasGlobalStorage = has;
     private Func<string, bool> hasArrayStorage = _ => false;
     public void SetArrayKey(Func<string, bool> has) => hasArrayStorage = has;
     // When the entry module has a global of the bare name too, the bare array may be its own and
@@ -373,21 +371,8 @@ public sealed class NameResolution
     /// The key <paramref name="bare"/> resolves to, or null when this pass does not claim the
     /// name (a field, a class, a function, a builtin, a compile-time binding).
     /// </summary>
-    public string? Resolve(string modulePrefix, string function, string inlinePrefix, string bare,
-                           bool storage = false)
-    {
-        string? key = ResolveCore(modulePrefix, function, inlinePrefix, bare);
-        // A site that names STORAGE needs a global the generator holds storage for. A module
-        // global it never registered (a tuple-unpack target, a buffer it keeps nowhere under
-        // the module's key) is spelled as a local of the module level there, so the pass
-        // declines instead of naming a slot that does not exist.
-        if (storage && key != null && !key.Contains('.') && !hasGlobalStorage(key))
-        { Count("global-without-storage"); return null; }
-        return key;
-    }
-
-    /// <summary>The site kinds whose key names a slot an instruction is written against.</summary>
-    public static bool IsStorageSite(string site) => site is "ResolveBinding" or "QualifyBoundName";
+    public string? Resolve(string modulePrefix, string function, string inlinePrefix, string bare)
+        => ResolveCore(modulePrefix, function, inlinePrefix, bare);
 
     private string? ResolveCore(string modulePrefix, string function, string inlinePrefix, string bare)
     {
@@ -498,9 +483,9 @@ public sealed class NameResolution
     /// inline prefix, the same way the observer counts them.
     /// </summary>
     public string? Decide(string site, string modulePrefix, string function, string inlinePrefix,
-                          string bare, bool storage = false)
+                          string bare)
     {
-        string? key = Resolve(modulePrefix, function, inlinePrefix, bare, storage);
+        string? key = Resolve(modulePrefix, function, inlinePrefix, bare);
         if (key != null) { Count("decided." + site); return key; }
         Count("declined." + site);
         if (inlinePrefix.Length > 0) Count("declined-inline." + site);
@@ -515,7 +500,7 @@ public sealed class NameResolution
                         string bare, string ladderKey, string file, int line)
     {
         Count("observed");
-        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare, IsStorageSite(site));
+        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare);
         // Declines are counted per call site kind, and apart when under an inline prefix, so a
         // decline cannot hide a disagreement: the target is zero disagreements AND fewer declines.
         if (mine == null)

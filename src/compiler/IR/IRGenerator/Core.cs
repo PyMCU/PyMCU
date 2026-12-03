@@ -1846,10 +1846,6 @@ public partial class IRGenerator
                     astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst,
                     NestedNames(modAst), SlotNames(modAst));
             nameResolution.SetArrayKey(n => arraySizes.ContainsKey(n));
-            nameResolution.SetGlobalStorage(k => mutableGlobals.ContainsKey(k) || globals.ContainsKey(k)
-                || constantVariables.ContainsKey(k) || constantAddressVariables.ContainsKey(k)
-                || floatConstantVariables.ContainsKey(k) || arraySizes.ContainsKey(k)
-                || moduleSramArrays.Contains(k) || variableTypes.ContainsKey(k));
             nameResolution.SetForwardedParam(k =>
                 variableAliases.TryGetValue(k, out var target) && target != null
                 && !valueTrackingAliases.Contains(k));
@@ -2862,7 +2858,7 @@ public partial class IRGenerator
     {
         if (nameResolution == null) return ladder();
         string? decided = nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
-            currentInlinePrefix, bare, NameResolution.IsStorageSite(site));
+            currentInlinePrefix, bare);
         if (!NameResolution.Enabled) return decided ?? ladder();
         string ladderKey = ladder();
         ObserveResolution(site, bare, ladderKey);

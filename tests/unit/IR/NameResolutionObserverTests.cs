@@ -261,17 +261,4 @@ public class NameResolutionObserverTests
         r.Build(new[] { new FunctionEntry { Prefix = "pkg_", Func = ast.Functions[0], SourceFile = "m.py" } });
         Assert.Equal("_buf", r.Resolve("pkg_", "pkg_f", "", "_buf"));
     }
-
-    // A site that names storage does not take a module global the generator holds no storage
-    // for (a tuple-unpack target it never registered): it is spelled as the module level's
-    // own local there, and the pass declines. A bookkeeping site still answers the global.
-    [Fact]
-    public void AGlobalWithoutStorage_IsDeclinedAtAStorageSiteOnly()
-    {
-        var r = Built(Entry("", "def main():\n    px: uint8 = 99\n"));
-        r.SetGlobalStorage(_ => false);
-        Assert.Null(r.Resolve("", "main", "", "px", storage: true));
-        Assert.Equal("px", r.Resolve("", "main", "", "px", storage: false));
-        Assert.Equal("px", r.Decide("AssignTarget", "", "main", "", "px"));
-    }
 }
