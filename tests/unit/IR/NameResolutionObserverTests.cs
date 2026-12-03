@@ -143,4 +143,14 @@ public class NameResolutionObserverTests
         user = false;   // a spliced module-level statement is being lowered
         Assert.Equal("px", r.Resolve("", "main", "", "px"));
     }
+
+    // Under an inline prefix the caller's frame is never consulted: a callee the pass has no
+    // scope for could bind any name, so it declines instead of answering from the caller.
+    [Fact]
+    public void AnExpansionOfAnUnknownCallee_NeverAnswersFromTheCallersFrame()
+    {
+        var r = Built(Entry("", "def f(x: uint8) -> uint8:\n    return x\n"));
+        Assert.Equal("f.x", r.Resolve("", "f", "", "x"));
+        Assert.Null(r.Resolve("", "f", "inline3.sqrt.", "x"));
+    }
 }

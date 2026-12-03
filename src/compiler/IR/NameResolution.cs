@@ -284,14 +284,18 @@ public sealed class NameResolution
         // 1. The frame of the expansion being lowered. An @inline body is visited once per
         //    call site over the SAME AST nodes, so the binding is the callee's and the key
         //    is that binding plus this expansion instance.
-        if (inlinePrefix.Length > 0 && CalleeScopeOf(inlinePrefix) is { } callee)
+        //    Under a prefix the CALLER's frame is never consulted: an expansion reads its own
+        //    callee's frame, then globals. A callee this pass has no scope for (an @inline
+        //    function has none yet, an ambiguous or unparsed prefix) could bind any name, so
+        //    the pass declines rather than answer from the caller.
+        if (inlinePrefix.Length > 0)
         {
+            if (CalleeScopeOf(inlinePrefix) is not { } callee) return null;
             if (callee.Bound.ContainsKey(bare)) return inlinePrefix + bare;
         }
-
-        // 2. The enclosing function's own frame.
-        if (function.Length > 0 && scopes.TryGetValue(function, out var own))
+        else if (function.Length > 0 && scopes.TryGetValue(function, out var own))
         {
+            // 2. The enclosing function's own frame.
             if (own.IsModuleLevel)
             {
                 // "main" IS the module's top level, so a name bound there is the global.
