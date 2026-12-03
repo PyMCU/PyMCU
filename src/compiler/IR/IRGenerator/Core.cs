@@ -1444,6 +1444,23 @@ public partial class IRGenerator
                         selfCall);
                 }
 
+                // What the body the user wrote binds is main's own scope, not the module's: a
+                // name assigned there without `global` is a local for the WHOLE body, even
+                // when the module has a global of that name. Recorded before the splice puts
+                // the module's statements, which do bind the global, in the same body.
+                var userBound = new HashSet<string>();
+                CollectAssignedNames(mainFuncDef.Body, userBound, intoNestedDefs: false);
+                foreach (var tr in TypeInference.WalkStatements(mainFuncDef.Body).OfType<TryStmt>())
+                    for (int h = 0; h < tr.Handlers.Count; h++)
+                        if (tr.BoundName(h) is { Length: > 0 } excName) userBound.Add(excName);
+                var userGlobalDecls = new HashSet<string>();
+                CollectGlobalDeclarations(mainFuncDef.Body, userGlobalDecls);
+                userMainLocals = userBound
+                    .Where(n => !userGlobalDecls.Contains(n) && mutableGlobals.ContainsKey(n)).ToHashSet();
+                mainBody = mainFuncDef.Body;
+                foreach (var s in moduleInit) splicedMainStmts.Add(s);
+                foreach (var s in moduleTail) splicedMainStmts.Add(s);
+
                 // Insert AFTER the build's auto-injected `_pymcu_*` preamble (clock_init,
                 // millis_init, stdout) so module-level peripheral setup sees the final clocks
                 // and stdout, but BEFORE the user's own main body.
@@ -2717,6 +2734,15 @@ public partial class IRGenerator
         return key;
     }
 
+    /// <summary>
+    /// True while a statement the user wrote in the body of the entry file's explicit
+    /// `def main()` is being lowered and <paramref name="name"/> is one that body binds
+    /// without `global`: main's own local, whatever module global shares the spelling.
+    /// </summary>
+    private bool IsUserMainLocal(string name) =>
+        userMainStmt && currentFunction == "main" && string.IsNullOrEmpty(currentInlinePrefix)
+        && userMainLocals.Contains(name);
+
     private string QualifyBoundNameCore(string bareName)
     {
         if (!string.IsNullOrEmpty(currentInlinePrefix))
@@ -2725,7 +2751,8 @@ public partial class IRGenerator
         {
             if ((currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
-                && mutableGlobals.ContainsKey(currentModulePrefix + bareName))
+                && mutableGlobals.ContainsKey(currentModulePrefix + bareName)
+                && !IsUserMainLocal(bareName))
                 return currentModulePrefix + bareName;
             return currentFunction + "." + bareName;
         }
@@ -2842,7 +2869,7 @@ public partial class IRGenerator
         // A real function's buffer parameter is the same case: it lives in bytearrayParams,
         // not variableTypes, so the parameter check below never saw it and `hlp(buf)` inside
         // `def f(buf: bytearray)` handed hlp the module's `buf`.
-        if (mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name)
+        if (mutableGlobals.ContainsKey(name) && !InlineScopeShadows(name) && !IsUserMainLocal(name)
             && !(ShadowingFrameKey(name) is { } fk && bytearrayParams.Contains(fk)))
         {
             if (!string.IsNullOrEmpty(currentFunction))

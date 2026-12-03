@@ -2523,7 +2523,7 @@ public partial class IRGenerator
                     // e.g. _millis_count defined at module scope should be accessed
                     // as a global even when assigned inside a non-inline function.
                     string moduleGlobalName = currentModulePrefix + varExpr.Name;
-                    if (mutableGlobals.ContainsKey(moduleGlobalName))
+                    if (mutableGlobals.ContainsKey(moduleGlobalName) && !IsUserMainLocal(varExpr.Name))
                     {
                         // Assigning to a module-level global inside a regular function
                         // without a `global` declaration is the silent-divergence trap:
@@ -9160,7 +9160,7 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentFunction) && string.IsNullOrEmpty(currentInlinePrefix))
         {
             string mutableGlobalKey = currentModulePrefix + stmt.Target;
-            if (mutableGlobals.ContainsKey(mutableGlobalKey))
+            if (mutableGlobals.ContainsKey(mutableGlobalKey) && !IsUserMainLocal(stmt.Target))
                 qualified2 = mutableGlobalKey;
         }
         // A str global another function rebinds keeps its interned id at run time. As a uint8

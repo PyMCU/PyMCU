@@ -149,6 +149,16 @@ public partial class IRGenerator
 
     private string currentFunction = "";
     private HashSet<string> currentFunctionGlobals = new();
+    // The entry file's explicit `def main()` is two things at once: the module's top level,
+    // whose statements are spliced into its body, and a function whose own body is a Python
+    // scope. mainBody and spliced tell which statements are which; userMainLocals are the
+    // module globals' names the body the user wrote binds without `global`, which are LOCALS
+    // of main for the whole body. userMainStmt is true while one of the user's own top-level
+    // statements of main is being lowered.
+    private Block? mainBody;
+    private readonly HashSet<Statement> splicedMainStmts = new(ReferenceEqualityComparer.Instance);
+    private HashSet<string> userMainLocals = new();
+    private bool userMainStmt;
     // docs/rfcs/0004-arena-allocator.md: nonzero while lowering the body of a WhileStmt or
     // ForStmt, compile-time-unrolled or not (ControlFlow.cs VisitWhile / Iteration.cs
     // VisitFor increment/decrement it around the body). The once rule an arena allocation

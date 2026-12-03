@@ -93,9 +93,8 @@ public class EnumerateHeapListTests
         var ir = Gen(
             "p: list[uint16] = [562, 1687]\n" +
             "j: uint8 = 0\n" +
-            "def main():\n" +
-            "    for j, v in enumerate(p):\n" +
-            "        p[j] = v\n");
+            "for j, v in enumerate(p):\n" +
+            "    p[j] = v\n");
 
         var bodies = ir.Functions.SelectMany(f => f.Body).ToList();
         // The counter init/increment and the compare must all name the global
@@ -114,9 +113,8 @@ public class EnumerateHeapListTests
         var ir = Gen(
             "p: list[uint16] = [562, 1687]\n" +
             "v: uint16 = 0\n" +
-            "def main():\n" +
-            "    for v in p:\n" +
-            "        p[0] = v\n");
+            "for v in p:\n" +
+            "    p[0] = v\n");
 
         var bodies = ir.Functions.SelectMany(f => f.Body).ToList();
         Assert.DoesNotContain(bodies, i => i is Copy c && c.Dst is Variable x && x.Name == "main.v");

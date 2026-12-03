@@ -311,7 +311,7 @@ public partial class IRGenerator
     /// and telling a `global x` write apart from a same-named local is not worth the risk here --
     /// a name dropped by coincidence keeps the width it had.
     /// </summary>
-    private static void CollectAssignedNames(Statement? st, HashSet<string> into)
+    private static void CollectAssignedNames(Statement? st, HashSet<string> into, bool intoNestedDefs = true)
     {
         foreach (var s2 in TypeInference.WalkStatements(st))
         {
@@ -336,7 +336,7 @@ public partial class IRGenerator
                 case FunctionDef nested:
                     // The shared walk does not descend into a nested def; its bindings
                     // disqualify the same outer names they always did.
-                    CollectAssignedNames(nested.Body, into);
+                    if (intoNestedDefs) CollectAssignedNames(nested.Body, into);
                     break;
             }
         }
@@ -961,9 +961,11 @@ public partial class IRGenerator
                 && ResolveGridKey(aix.Target) is { } aliasGridKey
                 && TryBindRowAlias(av, aix.Index, aliasGridKey, stmts, i))
                 continue;
+            if (ReferenceEquals(block, mainBody)) userMainStmt = !splicedMainStmts.Contains(stmt);
             VisitStatement(stmt);
             if (AlwaysLeaves(stmt)) _seqTerminated = true;
         }
+        if (ReferenceEquals(block, mainBody)) userMainStmt = false;
     }
 
     private void VisitStatement(Statement stmt)
