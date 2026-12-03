@@ -21,26 +21,6 @@ namespace PyMCU.IR.IRGenerator;
 
 public partial class IRGenerator
 {
-    /// <summary>
-    /// A module's arrays and buffers are filed under the BARE name (every table the array
-    /// machinery keeps is keyed by it), so two modules, or a module and the entry file, that
-    /// bind an array of one name would share a single storage and each read the other's
-    /// writes. Python gives each its own. Namespacing them is a change to every one of those
-    /// tables; until then the second binding is refused instead of compiled to wrong code.
-    /// </summary>
-    private void ClaimModuleArrayName(string name, PyMCU.Frontend.ASTNode? at)
-    {
-        string owner = currentModulePrefix ?? "";
-        if (!moduleArrayOwners.TryAdd(name, owner) && moduleArrayOwners[name] != owner)
-        {
-            string Show(string p) => p.Length == 0 ? "the entry file" : $"module '{p.TrimEnd('_')}'";
-            throw UserError(
-                $"module-level array '{name}' is bound by both {Show(moduleArrayOwners[name])} and "
-                + $"{Show(owner)}: arrays are kept under their bare name, so the two would share "
-                + "one storage. Rename one of them.", at);
-        }
-    }
-
     // Registers a module-level fixed buffer for `name = bytearray(N)` or
     // `bytearray([...])`. N may be an integer literal or any compile-time constant
     // expression already registered by this scan (e.g. `WINDOW = 8` earlier in the
@@ -59,10 +39,10 @@ public partial class IRGenerator
         };
         if (count <= 0) return;
 
-        ClaimModuleArrayName(name, initializer);
-        KeepGrownArraySize(name, count);
-        arrayElemTypes[name] = DataType.UINT8;
-        moduleSramArrays.Add(name);
+        string key = currentModulePrefix + name;
+        KeepGrownArraySize(key, count);
+        arrayElemTypes[key] = DataType.UINT8;
+        moduleSramArrays.Add(key);
     }
 
     /// <summary>
@@ -76,11 +56,11 @@ public partial class IRGenerator
     {
         if (initializer is not ListCompExpr comp || !IsGridComprehension(comp)) return;
         if (!TryFoldGridDims(comp, out var dims)) return;
-        ClaimModuleArrayName(name, initializer);
-        arraySizes[name] = dims.W * dims.H;
-        arrayElemTypes[name] = GridElemTypeOf(comp);
-        gridDims[name] = dims;
-        moduleSramArrays.Add(name);
+        string key = currentModulePrefix + name;
+        arraySizes[key] = dims.W * dims.H;
+        arrayElemTypes[key] = GridElemTypeOf(comp);
+        gridDims[key] = dims;
+        moduleSramArrays.Add(key);
     }
 
     /// <summary>
@@ -988,11 +968,11 @@ public partial class IRGenerator
                                 // makes every target that already reads a const[uint8[N]] table
                                 // read a wide one too.
                                 int elemSize = elemDt.SizeOf();
-                                ClaimModuleArrayName(name, annAssign);
-                                arraySizes[name] = count;
-                                bufferLogicalLen[name] = count;
-                                arrayElemTypes[name] = elemDt;
-                                flashArrays.Add(name);
+                                string flashKey = currentModulePrefix + name;
+                                arraySizes[flashKey] = count;
+                                bufferLogicalLen[flashKey] = count;
+                                arrayElemTypes[flashKey] = elemDt;
+                                flashArrays.Add(flashKey);
 
                                 // Collect FlashData so Generate() can inject it into the
                                 // main function body; ScanGlobals runs before VisitFunction.
@@ -1009,7 +989,7 @@ public partial class IRGenerator
                                             for (int b = 0; b < elemSize; b++)
                                                 bytes[k * elemSize + b] = (v >> (8 * b)) & 0xFF;
                                 }
-                                pendingFlashData.Add(new FlashData(name, bytes));
+                                pendingFlashData.Add(new FlashData(flashKey, bytes));
                             }
                         }
                     }
@@ -1034,18 +1014,18 @@ public partial class IRGenerator
                         {
                             int count = int.Parse(inner);
                             DataType elemDt = DataTypeExtensions.StringToDataType(type.Substring(0, bracket));
-                            ClaimModuleArrayName(name, annAssign);
-                            arraySizes[name] = count;
-                            bufferLogicalLen[name] = count;
-                            arrayElemTypes[name] = elemDt;
-                            moduleSramArrays.Add(name);
+                            string arrKey = currentModulePrefix + name;
+                            arraySizes[arrKey] = count;
+                            bufferLogicalLen[arrKey] = count;
+                            arrayElemTypes[arrKey] = elemDt;
+                            moduleSramArrays.Add(arrKey);
                             // `g: uint8[W*H] = <grid comp>`: the dims ride along
                             // so a read before the replay still sees the grid.
                             if (initializer is ListCompExpr annGridComp
                                 && IsGridComprehension(annGridComp)
                                 && TryFoldGridDims(annGridComp, out var annDims)
                                 && annDims.W * annDims.H == count)
-                                gridDims[name] = annDims;
+                                gridDims[arrKey] = annDims;
                         }
                     }
                 }
@@ -1232,7 +1212,7 @@ public partial class IRGenerator
                     // instructions in the StackAllocator, which uses count * elemSize.
                     // Adding them with StringToDataType("T[N]") → UNKNOWN (1 byte) would
                     // under-allocate SRAM and cause layout corruption.
-                    if (moduleSramArrays.Contains(name)) continue;
+                    if (moduleSramArrays.Contains(currentModulePrefix + name)) continue;
                     DataType t = DataTypeExtensions.StringToDataType(type);
                     mutableGlobals[currentModulePrefix + name] = t;
                     if (scope != null) scope.MutableGlobals[name] = t;

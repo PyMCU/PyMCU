@@ -1147,9 +1147,6 @@ public partial class IRGenerator
         _ => null
     };
 
-    // Which module (by prefix; "" is the entry file) bound each bare-keyed module array.
-    private readonly Dictionary<string, string> moduleArrayOwners = new();
-
     // Builds a located user-facing compile error from inside IR generation. Using this
     // instead of `throw new Exception(...)` means the message is reported as a clean
     // `file:line: error: CompileError: ...` diagnostic (with the current source line and

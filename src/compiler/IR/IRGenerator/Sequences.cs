@@ -884,9 +884,9 @@ public partial class IRGenerator
             src = sk;
             return true;
         }
-        if (arraySizes.ContainsKey(name))
+        if (ArrayKey(name) is { } moduleArray)
         {
-            src = name;
+            src = moduleArray;
             return true;
         }
         if (TryResolveArrayStorageKey(name, out sk) && arraySizes.ContainsKey(sk))

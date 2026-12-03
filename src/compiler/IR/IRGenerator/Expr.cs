@@ -4459,9 +4459,10 @@ public partial class IRGenerator
             // which is what a struct.unpack field expression holds) -- is used verbatim:
             // prefixing it again produces a name nothing registered. A BARE name filed in
             // arraySizes is the module array, which the local binding just checked shadows.
-            string qualified = (arraySizes.ContainsKey(ve.Name) || bytearrayParams.Contains(ve.Name))
+            string? subscriptArray = ArrayKey(ve.Name);
+            string qualified = (subscriptArray != null || bytearrayParams.Contains(ve.Name))
                 && !localShadowsModule
-                ? ve.Name
+                ? subscriptArray ?? ve.Name
                 : (string.IsNullOrEmpty(currentFunction) ? ve.Name : currentFunction + "." + ve.Name);
             string localSpelling = qualified;
             // Same module-scope rule as the store path: the module array's canonical
@@ -4511,7 +4512,9 @@ public partial class IRGenerator
                 if (lastDot >= 0)
                 {
                     string bare = qualified[(lastDot + 1)..];
-                    if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                    if (ArrayKeyIn(qualified[..lastDot], bare) is { } bareArray)
+                        qualified = bareArray;
+                    else if (bytearrayParams.Contains(bare))
                         qualified = bare;
                 }
             }

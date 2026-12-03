@@ -114,10 +114,10 @@ public class ArenaAllocatorTests
         // The MemoryError guard (arena.alloc's own bounds check) is present, proving the
         // call was actually inlined rather than silently dropped.
         Assert.Contains(main.Body, i => i is SignalError);
-        // buf[0] = 42 and x = buf[0] both go through the SAME array ("_arena", write8/read8
+        // buf[0] = 42 and x = buf[0] both go through the SAME array ("pymcu_arena__arena", write8/read8
         // inlined), not a per-buffer array -- the offset is what makes them the same buffer.
-        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "_arena");
-        Assert.Contains(main.Body, i => i is ArrayLoad rd && rd.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "pymcu_arena__arena");
+        Assert.Contains(main.Body, i => i is ArrayLoad rd && rd.ArrayName == "pymcu_arena__arena");
     }
 
     [Fact]
@@ -374,8 +374,8 @@ public class ArenaAllocatorTests
             "sz: uint16 = d.size()\n");
 
         var main = Assert.Single(program.Functions, f => f.Name == "main");
-        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "_arena");
-        Assert.Contains(main.Body, i => i is ArrayLoad ld && ld.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "pymcu_arena__arena");
+        Assert.Contains(main.Body, i => i is ArrayLoad ld && ld.ArrayName == "pymcu_arena__arena");
     }
 
     [Theory]
@@ -402,8 +402,8 @@ public class ArenaAllocatorTests
             statement);
 
         var main = Assert.Single(program.Functions, f => f.Name == "main");
-        Assert.Contains(main.Body, i => i is ArrayLoad ld && ld.ArrayName == "_arena");
-        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayLoad ld && ld.ArrayName == "pymcu_arena__arena");
+        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "pymcu_arena__arena");
     }
 
     [Theory]
@@ -459,7 +459,7 @@ public class ArenaAllocatorTests
             "buf[0] = Mode.LOW\n");
 
         var main = Assert.Single(program.Functions, f => f.Name == "main");
-        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayStore st && st.ArrayName == "pymcu_arena__arena");
     }
 
     // ------------------------------------------------------------------
@@ -487,7 +487,7 @@ public class ArenaAllocatorTests
 
         var main = Assert.Single(program.Functions, f => f.Name == "main");
         Assert.DoesNotContain(main.Body, i => i is ArrayStore st && st.ArrayName == "buf");
-        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "pymcu_arena__arena");
     }
 
     [Fact]
@@ -501,7 +501,7 @@ public class ArenaAllocatorTests
 
         var main = Assert.Single(program.Functions, f => f.Name == "main");
         Assert.DoesNotContain(main.Body, i => i is ArrayStore st && st.ArrayName == "buf");
-        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "_arena");
+        Assert.Contains(main.Body, i => i is ArrayStore ws && ws.ArrayName == "pymcu_arena__arena");
     }
 
     [Fact]

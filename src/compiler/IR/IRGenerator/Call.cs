@@ -1916,7 +1916,7 @@ public partial class IRGenerator
                     // Fall back to unqualified / module-level name
                     string altQ = currentModulePrefix + argVe.Name;
                     if (arraySizes.ContainsKey(altQ)) argQualified = altQ;
-                    else if (arraySizes.ContainsKey(argVe.Name)) argQualified = argVe.Name;
+                    else if (ArrayKey(argVe.Name) is { } argModuleArray) argQualified = argModuleArray;
                 }
                 if (arraySizes.ContainsKey(argQualified))
                 {
@@ -1975,7 +1975,7 @@ public partial class IRGenerator
             {
                 var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
                     ? DataType.UINT32 : DataType.UINT16);
-                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                Emit(new Binary(BinaryOp.Add, new ArrayBase(ArenaArrayKey),
                     new Variable(arenaArgQ, DataTypeExtensions.PointerWidth >= 4
                         ? DataType.UINT32 : DataType.UINT16), arenaPtr));
                 argEvaluated = arenaPtr;
@@ -1986,7 +1986,7 @@ public partial class IRGenerator
             {
                 var arenaPtr = MakeTemp(DataTypeExtensions.PointerWidth >= 4
                     ? DataType.UINT32 : DataType.UINT16);
-                Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"),
+                Emit(new Binary(BinaryOp.Add, new ArrayBase(ArenaArrayKey),
                     new Variable(arenaFieldQ, DataTypeExtensions.PointerWidth >= 4
                         ? DataType.UINT32 : DataType.UINT16), arenaPtr));
                 argEvaluated = arenaPtr;
@@ -7154,8 +7154,8 @@ public partial class IRGenerator
         string arrKey = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + idxArr.Name
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + idxArr.Name : idxArr.Name);
-        if (!arraySizes.ContainsKey(arrKey) && arraySizes.ContainsKey(idxArr.Name))
-            arrKey = idxArr.Name;
+        if (!arraySizes.ContainsKey(arrKey) && ArrayKey(idxArr.Name) is { } callableArray)
+            arrKey = callableArray;
         if (arraySizes.TryGetValue(arrKey, out int arrSz)
             && arrayElemTypes.TryGetValue(arrKey, out DataType arrElemDt)
             && arrElemDt == DataType.FUNCREF)
@@ -7610,8 +7610,9 @@ public partial class IRGenerator
                     return new Constant(LogicalArrayLen(lenStored, arraySizes[lenStored]));
             }
 
-            if (!lenFrameBinds && arraySizes.TryGetValue(vLen.Name, out int s3))
-                return new Constant(LogicalArrayLen(vLen.Name, s3));
+            if (!lenFrameBinds && ArrayKey(vLen.Name) is { } lenModuleKey
+                && arraySizes.TryGetValue(lenModuleKey, out int s3))
+                return new Constant(LogicalArrayLen(lenModuleKey, s3));
 
             string lenStrKey = !string.IsNullOrEmpty(currentInlinePrefix)
                 ? currentInlinePrefix + vLen.Name
@@ -8301,7 +8302,7 @@ public partial class IRGenerator
                 string key = !string.IsNullOrEmpty(currentInlinePrefix)
                     ? currentInlinePrefix + ve.Name
                     : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + ve.Name : ve.Name);
-                if (!arraySizes.ContainsKey(key) && arraySizes.ContainsKey(ve.Name)) key = ve.Name;
+                if (!arraySizes.ContainsKey(key) && ArrayKey(ve.Name) is { } seqModuleKey) key = seqModuleKey;
                 if (!arraySizes.TryGetValue(key, out int n) || n <= 0) return null;
 
                 var elems = new List<Expression>(n);
@@ -8616,7 +8617,8 @@ public partial class IRGenerator
                 if (arrSize < 0 && !string.IsNullOrEmpty(currentFunction)
                     && arraySizes.TryGetValue(currentFunction + "." + sumVar.Name, out int s1))
                     arrSize = s1;
-                if (arrSize < 0 && arraySizes.TryGetValue(sumVar.Name, out int s2))
+                if (arrSize < 0 && ArrayKey(sumVar.Name) is { } sumModuleKey
+                    && arraySizes.TryGetValue(sumModuleKey, out int s2))
                     arrSize = s2;
 
                 if (arrSize <= 0) throw UserError("sum() requires a list literal or fixed-size array", ArgAt(expr, 0));
@@ -9231,7 +9233,7 @@ public partial class IRGenerator
             string q = ResolveNameKey(ve.Name);
             if (TryResolveArrayStorageKey(q, out var sk)) storage = sk;
             else if (arraySizes.ContainsKey(q)) storage = q;
-            else if (arraySizes.ContainsKey(ve.Name)) storage = ve.Name;
+            else if (ArrayKey(ve.Name) is { } viewModuleKey) storage = viewModuleKey;
         }
         else if (inner is MemberAccessExpr mem && ResolveMemberArrayName(mem) is { } flat)
             storage = flat;
@@ -14639,7 +14641,7 @@ public partial class IRGenerator
         if (!string.IsNullOrEmpty(currentFunction)
             && arraySizes.ContainsKey(currentFunction + "." + ve.Name))
             return currentFunction + "." + ve.Name;
-        if (arraySizes.ContainsKey(ve.Name)) return ve.Name;
+        if (ArrayKey(ve.Name) is { } bufferModuleKey) return bufferModuleKey;
 
         string key = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name

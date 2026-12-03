@@ -249,16 +249,15 @@ public class NameResolutionObserverTests
         Assert.Equal("Box_value", r.Resolve("", "main", "", "Box_value"));
     }
 
-    // A module's arrays are kept under the bare name, and the global's key is the storage's.
+    // A module's arrays are kept under the module's key, which is the global's key too.
     [Fact]
-    public void AModuleGlobalArray_IsKeyedByItsStorage()
+    public void AModuleGlobalArray_IsKeyedByItsModule()
     {
         var ast = new Parser(new Lexer("_buf: uint8[4] = bytearray(4)\ndef f() -> None:\n    pass\n")
             .Tokenize()).ParseProgram();
         var r = new NameResolution();
         r.AddModuleLevel("pkg_", ast);
-        r.SetArrayKey(k => k == "_buf");
         r.Build(new[] { new FunctionEntry { Prefix = "pkg_", Func = ast.Functions[0], SourceFile = "m.py" } });
-        Assert.Equal("_buf", r.Resolve("pkg_", "pkg_f", "", "_buf"));
+        Assert.Equal("pkg__buf", r.Resolve("pkg_", "pkg_f", "", "_buf"));
     }
 }

@@ -1845,7 +1845,6 @@ public partial class IRGenerator
                 nameResolution.AddModuleLevel(
                     astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst,
                     NestedNames(modAst), SlotNames(modAst));
-            nameResolution.SetArrayKey(n => arraySizes.ContainsKey(n));
             nameResolution.SetForwardedParam(k =>
                 variableAliases.TryGetValue(k, out var target) && target != null
                 && !valueTrackingAliases.Contains(k));
@@ -3469,7 +3468,51 @@ public partial class IRGenerator
     {
         string prefix = currentModulePrefix ?? "";
         if (arraySizes.ContainsKey(prefix + name)) return prefix + name;
+        string own = OwnModulePrefix();
+        if (own.Length > 0 && arraySizes.ContainsKey(own + name)) return own + name;
+        // `from ma import _buf` names the array ma filed under its own key.
+        if (TryImportedAlias(name, out var imported) && imported != null)
+        {
+            string viaImport = imported.Replace('.', '_') + "_" + AliasOriginal(name);
+            if (arraySizes.ContainsKey(viaImport)) return viaImport;
+        }
         return arraySizes.ContainsKey(name) ? name : null;
+    }
+
+    /// <summary>The storage `pymcu.arena` keeps its bytes in: that module's own `_arena`.</summary>
+    private string ArenaArrayKey => arraySizes.ContainsKey("pymcu_arena__arena") ? "pymcu_arena__arena" : "_arena";
+
+    /// <summary>
+    /// The prefix of the module whose code is being lowered, without the class a method adds
+    /// (<c>ma_Dev_</c> is a method of <c>ma</c>); the entry file's is empty. A module's arrays
+    /// are filed under it, as its scalars are.
+    /// </summary>
+    private string OwnModulePrefix() => ModulePrefixOfKey(currentModulePrefix ?? "");
+
+    /// <summary>
+    /// The module prefix a frame spelling (<c>ma_put</c>, <c>ma_Dev_</c>) starts with: the
+    /// longest registered module's, or empty for the entry file.
+    /// </summary>
+    private string ModulePrefixOfKey(string cur)
+    {
+        string best = "";
+        foreach (var m in modules.Keys)
+        {
+            string mp = m.Replace('.', '_') + "_";
+            if (mp.Length > best.Length && cur.StartsWith(mp, StringComparison.Ordinal)) best = mp;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// The array a bare name written in <paramref name="frame"/> (a function-qualified spelling
+    /// such as <c>ma_put</c>) names: the frame's module's own, else the frame being lowered's.
+    /// </summary>
+    private string? ArrayKeyIn(string frame, string bare)
+    {
+        string own = ModulePrefixOfKey(frame);
+        if (own.Length > 0 && arraySizes.ContainsKey(own + bare)) return own + bare;
+        return ArrayKey(bare);
     }
 
     private string? ModuleGlobalKey(string name)
@@ -4810,7 +4853,7 @@ public partial class IRGenerator
             if (IsTopLevelPureDeclaration(st)) continue;
             if (IsCompileTimeOrBufferInit(type, init)) continue;
             string key = prefix + name;
-            if (globals.ContainsKey(key) || moduleSramArrays.Contains(name)) continue;
+            if (globals.ContainsKey(key) || moduleSramArrays.Contains(key)) continue;
             // An instance holds state only through the fields its constructor sets: one whose
             // __init__ sets none (`machine.mem8`, `__CHIP__`, whose attributes are class-level
             // compile-time facts) has nothing to write, and constructing it anyway added a call
@@ -4838,7 +4881,7 @@ public partial class IRGenerator
             var (name, type, init) = BindingOf(st);
             if (name == null || init == null || IsCompileTimeOrBufferInit(type, init)) continue;
             string key = prefix + name;
-            if (globals.ContainsKey(key) || moduleSramArrays.Contains(name)) continue;
+            if (globals.ContainsKey(key) || moduleSramArrays.Contains(key)) continue;
             bool holdsState = instanceClasses.TryGetValue(key, out var nestedCls)
                 ? ConstructorSetsFields(nestedCls)
                 : mutableGlobals.ContainsKey(key);

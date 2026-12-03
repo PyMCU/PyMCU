@@ -4891,7 +4891,8 @@ public partial class IRGenerator
         // `data[i] = v` must not write the global's storage through the local's name either.
         if (LocalScopeBinds(name)) return null;
 
-        if (arraySizes.TryGetValue(name, out int bareSz)) return (name, LogicalArrayLen(name, bareSz));
+        if (ArrayKey(name) is { } moduleKey && arraySizes.TryGetValue(moduleKey, out int bareSz))
+            return (moduleKey, LogicalArrayLen(moduleKey, bareSz));
 
         // A module-level tuple/array (`fill = 17, 34, 51`) is filed as `main.fill`.
         // Slice assign from another function (`buf[i:i+3] = bytes(fill)` in blit)
@@ -5555,7 +5556,9 @@ public partial class IRGenerator
                 if (lastDot >= 0)
                 {
                     string bare = qualified[(lastDot + 1)..];
-                    if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                    if (ArrayKeyIn(qualified[..lastDot], bare) is { } bareArray)
+                        qualified = bareArray;
+                    else if (bytearrayParams.Contains(bare))
                         qualified = bare;
                 }
             }
@@ -7443,7 +7446,7 @@ public partial class IRGenerator
                 && (currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
             if (replayingModuleLevel && !arraySizes.ContainsKey(qualified)
-                && (arraySizes.ContainsKey(stmt.Name)
+                && (ArrayKey(stmt.Name) != null
                     || (count <= 0 && mutableGlobals.ContainsKey(currentModulePrefix + stmt.Name))))
             {
                 // Slice assign (and anything else that starts from TerminalAliasOf)
@@ -7457,7 +7460,7 @@ public partial class IRGenerator
                 // value into two storages, one written and one read.
                 // The scan filed a fixed array under the bare name; only the runtime-sized
                 // binding (a mutable global the scan put no array under) is prefixed.
-                string gname = arraySizes.ContainsKey(stmt.Name) ? stmt.Name : currentModulePrefix + stmt.Name;
+                string gname = ArrayKey(stmt.Name) ?? currentModulePrefix + stmt.Name;
                 variableAliases[qualified] = gname;
                 qualified = gname;
             }
@@ -8988,8 +8991,9 @@ public partial class IRGenerator
                             ? stmt.Target
                             : currentFunction + "." + stmt.Target;
                         // Synthesized main: fall back to the module-level name registered by ScanGlobals.
-                        if (!flashArrays.Contains(qualified) && flashArrays.Contains(stmt.Target))
-                            qualified = stmt.Target;
+                        if (!flashArrays.Contains(qualified)
+                            && ArrayKey(stmt.Target) is { } replayFlash && flashArrays.Contains(replayFlash))
+                            qualified = replayFlash;
                         arraySizes[qualified] = count;
                         bufferLogicalLen[qualified] = count;
                         arrayElemTypes[qualified] = elemDt;
@@ -9080,8 +9084,8 @@ public partial class IRGenerator
                 || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
                 && string.IsNullOrEmpty(currentInlinePrefix);
             if (replayingModuleLevel
-                && !arraySizes.ContainsKey(qualified) && arraySizes.ContainsKey(stmt.Target))
-                qualified = stmt.Target;
+                && !arraySizes.ContainsKey(qualified) && ArrayKey(stmt.Target) is { } replayKey)
+                qualified = replayKey;
             // An inlined expansion is never the module-init replay this flag names
             // (the flag above predates the distinction and skips the prefix check);
             // inside one the declaration is a fresh local buffer each expansion.
@@ -9995,8 +9999,8 @@ public partial class IRGenerator
                 && (currentFunction == "main"
                     || currentFunction.EndsWith("___module_init", StringComparison.Ordinal));
             if (replayingModuleLevel
-                && !arraySizes.ContainsKey(qualified) && arraySizes.ContainsKey(stmt.Target))
-                qualified = stmt.Target;
+                && !arraySizes.ContainsKey(qualified) && ArrayKey(stmt.Target) is { } replayKey)
+                qualified = replayKey;
             arraySizes[qualified] = count;
             bufferLogicalLen[qualified] = count;
             arrayElemTypes[qualified] = elemDt;
@@ -10501,7 +10505,7 @@ public partial class IRGenerator
                         out var named)
                     && arraySizes.TryGetValue(named, out n) && n > 0)
                     return true;
-                if (arraySizes.TryGetValue(ve.Name, out n) && n > 0) return true;
+                if (ArrayKey(ve.Name) is { } fixedModuleKey && arraySizes.TryGetValue(fixedModuleKey, out n) && n > 0) return true;
                 if (InstanceClassOfName(ve.Name) is not { } cls) return false;
                 if (DunderConstLen(cls) is not { } len || len <= 0) return false;
                 n = len;
@@ -11144,7 +11148,9 @@ public partial class IRGenerator
                     if (lastDot >= 0)
                     {
                         string bare = qualified[(lastDot + 1)..];
-                        if (arraySizes.ContainsKey(bare) || bytearrayParams.Contains(bare))
+                        if (ArrayKeyIn(qualified[..lastDot], bare) is { } augBare)
+                            qualified = augBare;
+                        else if (bytearrayParams.Contains(bare))
                             qualified = bare;
                     }
                 }

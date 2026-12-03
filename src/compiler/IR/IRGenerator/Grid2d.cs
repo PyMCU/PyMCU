@@ -509,7 +509,8 @@ public partial class IRGenerator
         // follows. The detection asks the array tables under the OLD binding, so
         // it is captured before the rebind sweep retires them.
         bool hadQualifiedArray = arraySizes.ContainsKey(qualified);
-        bool hadBareArray = arraySizes.ContainsKey(name);
+        string? bareArrayKey = ArrayKey(name);
+        bool hadBareArray = bareArrayKey != null;
         ForgetBindingFacts(name);
         bool replayingModuleLevel = string.IsNullOrEmpty(currentInlinePrefix)
             && (currentFunction == "main"
@@ -517,8 +518,8 @@ public partial class IRGenerator
         bool moduleLevel = false;
         if (replayingModuleLevel && !hadQualifiedArray && hadBareArray)
         {
-            variableAliases[qualified] = name;
-            qualified = name;
+            variableAliases[qualified] = bareArrayKey!;
+            qualified = bareArrayKey!;
             moduleLevel = true;
         }
         else if (string.IsNullOrEmpty(currentFunction) && string.IsNullOrEmpty(currentInlinePrefix))

@@ -106,7 +106,8 @@ public partial class IRGenerator
             bool frameBound = owner != "main"
                 && !owner.EndsWith("___module_init", StringComparison.Ordinal)
                 && FrameKeyBinds(key);
-            if (!frameBound && arraySizes.ContainsKey(bareSuffix)) { storageKey = bareSuffix; return true; }
+            if (!frameBound && ArrayKeyIn(owner, bareSuffix) is { } ownerArray)
+            { storageKey = ownerArray; return true; }
             // The bare suffix may not be the array itself but an ALIAS of one, minted
             // under its bare spelling: a plain local buffer alias inside an explicit
             // `def main():` (not the synthesized module entry -- ScanGlobals never
@@ -120,7 +121,7 @@ public partial class IRGenerator
             // probe 729 read back argEvaluated=Variable("main.alias"), unresolved,
             // and the call site fell back to copying the name's own unbacked
             // scalar slot (a silent 0 for CPython's 10) before this chase existed.
-            if (!frameBound && !arraySizes.ContainsKey(bareSuffix)
+            if (!frameBound && ArrayKeyIn(owner, bareSuffix) == null
                 && variableAliases.ContainsKey(bareSuffix))
                 return TryResolveArrayStorageKey(bareSuffix, out storageKey);
         }
@@ -196,7 +197,7 @@ public partial class IRGenerator
             string initKey = mp + "__module_init." + suffix;
             if (arraySizes.ContainsKey(initKey)) return initKey;
         }
-        if (arraySizes.ContainsKey(suffix)) return suffix;
+        if (ArrayKeyIn(fnQualified, suffix) is { } moduleArray) return moduleArray;
         if (arraySizes.ContainsKey("main." + suffix)) return "main." + suffix;
         return fnQualified;
     }
@@ -1456,7 +1457,8 @@ public partial class IRGenerator
             string key = currentFunction + "." + name;
             if (arraySizes.TryGetValue(key, out int s)) { size = LogicalArrayLen(key, s); baseKey = key; }
         }
-        if (size < 0 && arraySizes.TryGetValue(name, out int s2)) { size = LogicalArrayLen(name, s2); baseKey = name; }
+        if (size < 0 && ArrayKey(name) is { } sizedModuleKey && arraySizes.TryGetValue(sizedModuleKey, out int s2))
+        { size = LogicalArrayLen(sizedModuleKey, s2); baseKey = sizedModuleKey; }
         if (size < 0)
         {
             int s3 = ResolveAliasedArraySize(name, out var b3);

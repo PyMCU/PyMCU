@@ -105,17 +105,6 @@ public sealed class NameResolution
     private Func<string, bool> isForwardedParam = _ => false;
     public void SetForwardedParam(Func<string, bool> forwarded) => isForwardedParam = forwarded;
 
-    // True when the generator keeps an array or buffer under this key. A module's arrays are
-    // filed under the bare name, not the module-qualified one, so the global's key is the one
-    // the storage has.
-    private Func<string, bool> hasArrayStorage = _ => false;
-    public void SetArrayKey(Func<string, bool> has) => hasArrayStorage = has;
-    // When the entry module has a global of the bare name too, the bare array may be its own and
-    // not this module's: the pass declines rather than guess which.
-    private string? GlobalKey(string moduleKey, string bare)
-        => !hasArrayStorage(moduleKey) && moduleKey != bare && hasArrayStorage(bare)
-            ? (moduleGlobals.ContainsKey(bare) ? null : bare) : moduleKey;
-
     public void SetUserMain(Block body, IReadOnlySet<Statement> spliced, Func<bool> inUserStmt)
     {
         userMainBody = body;
@@ -394,7 +383,7 @@ public sealed class NameResolution
             if (binding != 0)
                 return isForwardedParam(inlinePrefix + bare) ? null : inlinePrefix + bare;
             // `global x` in the callee is the module's binding, whatever the expansion.
-            if (declaring != 0) return GlobalKey(modulePrefix + bare, bare);
+            if (declaring != 0) return modulePrefix + bare;
         }
         else if (function.Length > 0)
         {
@@ -407,7 +396,7 @@ public sealed class NameResolution
             {
                 // "main" IS the module's top level, so a name bound there is the global.
                 if (moduleGlobals.ContainsKey(own.ModulePrefix + bare))
-                    return GlobalKey(own.ModulePrefix + bare, bare);
+                    return own.ModulePrefix + bare;
                 // Bound only in a block nobody outside reads: a local of the module level.
                 if (own.Bound.ContainsKey(bare)) return function + "." + bare;
             }
@@ -417,17 +406,17 @@ public sealed class NameResolution
                 // A spliced module-level statement of an explicit main keeps the global; the
                 // user's own statements bind main's local.
                 if (own.IsUserMain && !inUserMainStmt() && moduleGlobals.ContainsKey(own.ModulePrefix + bare))
-                    return GlobalKey(own.ModulePrefix + bare, bare);
+                    return own.ModulePrefix + bare;
                 return function + "." + bare;
             }
             else if (own.DeclaredGlobal.Contains(bare))
             {
-                return GlobalKey(own.ModulePrefix + bare, bare);
+                return own.ModulePrefix + bare;
             }
         }
 
         // 3. A global of the module being lowered, then of the entry file.
-        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return GlobalKey(modulePrefix + bare, bare);
+        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
         if (moduleGlobals.ContainsKey(bare)) return bare;
 
         return null;

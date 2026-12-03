@@ -171,7 +171,7 @@ public partial class IRGenerator
         if (ptr is Variable arenaVar && arenaBufferNames.Contains(arenaVar.Name))
         {
             Temporary abs = MakeTemp(DataType.UINT16);
-            Emit(new Binary(BinaryOp.Add, new ArrayBase("_arena"), arenaVar, abs));
+            Emit(new Binary(BinaryOp.Add, new ArrayBase(ArenaArrayKey), arenaVar, abs));
             return abs;
         }
         return ptr;
