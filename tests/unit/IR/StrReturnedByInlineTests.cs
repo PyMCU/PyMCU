@@ -51,4 +51,14 @@ public class StrReturnedByInlineTests
         Assert.Contains(5, Stored(ir, "main", "main.n"));
     }
 
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AWalrusBoundToACallResult_KeepsItsText(bool cpython)
+    {
+        var ir = Gen(Helpers + "def main():\n    a: uint8 = 0\n    if (t := f_helper()) == \"hello\":\n"
+                     + "        a = 1\n    else:\n        a = 2\n    n: uint8 = len(t)\n", cpython);
+        Assert.Contains(1, Stored(ir, "main", "main.a"));
+        Assert.DoesNotContain(2, Stored(ir, "main", "main.a"));
+        Assert.Contains(5, Stored(ir, "main", "main.n"));
+    }
+
 }

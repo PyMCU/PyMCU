@@ -153,6 +153,16 @@ public partial class IRGenerator
             // bound name and the result temp carry it into whatever position the walrus
             // occupies (a tuple element must refuse it). A scalar view rides the other
             // way: `(x := c.n)` binds the field's byte, never the object.
+            // A text the compiler holds for the value is the binding's own fact, the way `t = "hi"`
+            // files it: the slot only holds the interned id, which `print(t)` and `t == "hi"`
+            // cannot read as text. The expression is that text too, so it is handed back as the
+            // literal rather than a temp the next label forgets.
+            string? walrusText = CompileTimeTextOf(rhs);
+            if (walrusText != null)
+            {
+                strConstantVariables[key] = walrusText;
+                return VisitExpression(new StringLiteral(walrusText) { Line = walrus.Line });
+            }
             Temporary stored = MakeTemp(dt);
             Emit(new Copy(vr, stored));
             if (ProducedInstanceClassOf(rhs) is { } walrusCls)
