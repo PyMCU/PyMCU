@@ -122,4 +122,25 @@ public class NameResolutionObserverTests
                                                "board___module_init", ""));
         Assert.Equal("sequence-element", NameResolution.SpellingOf("base__3", "", "", ""));
     }
+
+    // An explicit `def main()` is a scope of its own: a name its body binds without `global` is
+    // main's local even when the module has a global of that name, and a statement spliced in
+    // from the module level still binds the global.
+    [Fact]
+    public void AnExplicitMain_BindsItsOwnLocals_AndKeepsTheModuleGlobalsOfSplicedStatements()
+    {
+        var ast = new Parser(new Lexer(
+            "px: uint8 = 5\ndef main():\n    px = 2\n    loc: uint8 = 1\n").Tokenize()).ParseProgram();
+        var main = ast.Functions[0];
+        var spliced = new HashSet<Statement>(ReferenceEqualityComparer.Instance);
+        bool user = true;
+        var r = new NameResolution();
+        r.AddModuleLevel("", ast);
+        r.SetUserMain(main.Body, spliced, () => user);
+        r.Build(new[] { new FunctionEntry { Prefix = "", Func = main, SourceFile = "main.py" } });
+        Assert.Equal("main.px", r.Resolve("", "main", "", "px"));
+        Assert.Equal("main.loc", r.Resolve("", "main", "", "loc"));
+        user = false;   // a spliced module-level statement is being lowered
+        Assert.Equal("px", r.Resolve("", "main", "", "px"));
+    }
 }

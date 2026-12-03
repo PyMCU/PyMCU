@@ -82,6 +82,23 @@ public sealed class NameResolution
         public bool IsModuleLevel;
         public readonly Dictionary<string, Binding> Bound = new();
         public readonly HashSet<string> DeclaredGlobal = new();
+        // The entry file's explicit `def main()`: a scope of its own whose body also carries
+        // the statements spliced in from the module's top level.
+        public bool IsUserMain;
+    }
+
+    // What the generator knows about an explicit `def main()` of the entry file: its body,
+    // which statements of that body were spliced in from module level, and whether the
+    // statement being lowered right now is one the user wrote there.
+    private Block? userMainBody;
+    private IReadOnlySet<Statement> splicedMain = new HashSet<Statement>();
+    private Func<bool> inUserMainStmt = () => false;
+
+    public void SetUserMain(Block body, IReadOnlySet<Statement> spliced, Func<bool> inUserStmt)
+    {
+        userMainBody = body;
+        splicedMain = spliced;
+        inUserMainStmt = inUserStmt;
     }
 
     // Keyed the way the IR generator spells currentFunction: modulePrefix + funcName.
@@ -132,7 +149,9 @@ public sealed class NameResolution
                 // module-level statements in its body, and every read of a name bound there
                 // resolves the bare global. The same is true of a module's __module_init.
                 IsModuleLevel = entry.Func.Name == "__module_init"
-                    || (prefix.Length == 0 && entry.Func.Name == "main"),
+                    || (prefix.Length == 0 && entry.Func.Name == "main" && userMainBody == null),
+                IsUserMain = prefix.Length == 0 && entry.Func.Name == "main" && userMainBody != null
+                    && ReferenceEquals(entry.Func.Body, userMainBody),
             };
 
             foreach (var p in entry.Func.Params)
@@ -141,7 +160,12 @@ public sealed class NameResolution
             // `global x` in a body makes every write to x the MODULE's binding, so the
             // whole body is scanned for those first: a global declared below an assignment
             // still governs that assignment.
-            var body = TypeInference.WalkStatements(entry.Func.Body.Statements).ToList();
+            // The statements spliced into an explicit main are the module's top level, whose
+            // bindings AddModuleLevel already filed; only the user's own body binds main's.
+            var body = TypeInference.WalkStatements(
+                scope.IsUserMain
+                    ? entry.Func.Body.Statements.Where(x => !splicedMain.Contains(x)).ToList()
+                    : entry.Func.Body.Statements).ToList();
             foreach (var st in body)
                 if (st is GlobalStmt g)
                     foreach (var n in g.Names) scope.DeclaredGlobal.Add(n);
@@ -276,6 +300,10 @@ public sealed class NameResolution
             }
             else if (own.Bound.ContainsKey(bare))
             {
+                // A spliced module-level statement of an explicit main keeps the global; the
+                // user's own statements bind main's local.
+                if (own.IsUserMain && !inUserMainStmt() && moduleGlobals.ContainsKey(own.ModulePrefix + bare))
+                    return own.ModulePrefix + bare;
                 return function + "." + bare;
             }
             else if (own.DeclaredGlobal.Contains(bare))
