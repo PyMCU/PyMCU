@@ -43,10 +43,13 @@ public class AstTransformPhase : CompilerPhaseBase
     {
         DataTypeExtensions.SetPointerWidth(context.DeviceConfig.PointerWidth);
 
+        // Read before the transforms below erase the syntax they scan.
+        context.ProgramFacts = ProgramFacts.ScanSyntax(context.RootAst!, context.NamedModules.Values);
+
         var irGen = new IRGenerator();
         irGen.PrepareProgram(context.RootAst!, context.NamedModules, context.DeviceConfig,
             context.SourceLines, context.ModuleSourceLines, context.ProjectModules,
-            context.ModulePaths);
+            context.ModulePaths, context.ProgramFacts);
         context.IrGenerator = irGen;
     }
 }

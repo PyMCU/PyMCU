@@ -764,7 +764,8 @@ public partial class IRGenerator
         List<string>? sourceLines = null,
         Dictionary<string, List<string>>? moduleSourceLines = null,
         HashSet<string>? projectModules = null,
-        Dictionary<string, string>? modulePaths = null)
+        Dictionary<string, string>? modulePaths = null,
+        ProgramFacts? facts = null)
     {
         // Assign the PARAMETER, not only the field: inside this method the parameter shadows
         // the field, so every later use of the bare name saw the caller's null.
@@ -785,9 +786,8 @@ public partial class IRGenerator
         // of its message only when one does, so a program without the form compiles to the
         // bytes it always did. The answer is whole-program and has to be settled before the
         // first raise is lowered, which is why it is taken here and not at each raise (#369).
-        programBindsExceptionObject = ProgramBindsExceptionObject(mainAst, importedModules.Values);
-        (boundHandlersCatchAll, boundHandlerTypes) =
-            BoundHandlerTypes(mainAst, importedModules.Values);
+        // It lives in ProgramFacts.ScanSyntax, taken from the same pre-transform tree.
+        this.facts = facts ?? ProgramFacts.ScanSyntax(mainAst, importedModules.Values);
         ComputeIsrReachableFunctions(mainAst, importedModules.Values);
 
         // Desugar `async def` coroutines into ZCA state-machine classes before any
@@ -1764,7 +1764,7 @@ public partial class IRGenerator
         // handler's `except X as e` reads, so every raise in a library records its message (or
         // clears the word when it has none), and so does the divide-by-zero guard. A library that
         // raises nothing and divides nothing emits none of it: the stores sit at the raise sites.
-        programRecordsRaiseMessages = programBindsExceptionObject || programReportsRaiseMessage
+        programRecordsRaiseMessages = facts.BindsExceptionObject || programReportsRaiseMessage
             || LibraryMode;
         programHasDynamicRaiseMessage = programRecordsRaiseMessages
             && ProgramHasDynamicRaiseMessage(mainAst, importedModules.Values);
@@ -3961,7 +3961,7 @@ public partial class IRGenerator
     /// import alike. A handler in a library the program never calls still counts: the decision
     /// is taken before dead code is eliminated, so it errs towards emitting the store rather
     /// than towards a read of a word nothing ever wrote.
-    private static (bool CatchAll, HashSet<string> Types) BoundHandlerTypes(
+    internal static (bool CatchAll, HashSet<string> Types) BoundHandlerTypes(
         PyMCU.Frontend.ProgramNode main,
         IEnumerable<PyMCU.Frontend.ProgramNode> imported)
     {
@@ -4003,7 +4003,7 @@ public partial class IRGenerator
         return (all, types);
     }
 
-    private static bool ProgramBindsExceptionObject(
+    internal static bool ProgramBindsExceptionObject(
         PyMCU.Frontend.ProgramNode main,
         IEnumerable<PyMCU.Frontend.ProgramNode> imported)
     {

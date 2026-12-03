@@ -4943,8 +4943,8 @@ public partial class IRGenerator
     // counting it would put the string and a store at every guard.
     private bool RuntimeExceptionTextIsRead(string exceptionType)
         => LibraryMode   // the generated adapter of a native module reads the word after every call
-           || (programBindsExceptionObject
-               && (boundHandlersCatchAll || boundHandlerTypes.Contains(exceptionType)));
+           || (facts.BindsExceptionObject
+               && (facts.BoundHandlersCatchAll || facts.BoundHandlerTypes.Contains(exceptionType)));
 
     // A run-time failure the compiler raises on its own -- a zero divisor, a missing dict key --
     // is a raise with no message statement, so the message word was never written and print(e)

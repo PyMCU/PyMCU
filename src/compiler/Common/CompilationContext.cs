@@ -51,6 +51,10 @@ public class CompilationContext(CompilerOptions options)
     public HashSet<string> LoadingModules { get; } = [];
     public ProgramNode? RootAst { get; set; }
 
+    // What the whole-program scans learned from the tree before the transforms ran; the
+    // generator finishes it once they have.
+    public PyMCU.IR.IRGenerator.ProgramFacts? ProgramFacts { get; set; }
+
     // The generator the AST transform phase prepared; IR generation lowers with the same instance.
     public PyMCU.IR.IRGenerator.IRGenerator? IrGenerator { get; set; }
 

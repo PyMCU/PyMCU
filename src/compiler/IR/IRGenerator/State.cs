@@ -820,16 +820,8 @@ public partial class IRGenerator
     // an object without allocating one. The object is two static facts: the type code the
     // dispatcher already holds, and the flash address of a string-literal message.
 
-    /// Whether ANY handler in the program binds a name. Kept as one input to
-    /// <see cref="programRecordsRaiseMessages"/> -- the store itself is gated on that.
-    private bool programBindsExceptionObject;
-
-    // The exception types a handler that binds `as e` can catch, and whether one of them catches
-    // everything (a bare `except`, `Exception`, `BaseException`). A runtime-raised exception
-    // records the text CPython gives it only when something can read it: this set, or the
-    // unhandled-exception report.
-    private bool boundHandlersCatchAll;
-    private HashSet<string> boundHandlerTypes = new();
+    // What the scans settled before lowering began (see ProgramFacts). Read-only here.
+    private ProgramFacts facts = new();
 
     /// Whether raises record their message for a later read: a handler that binds
     /// `except X as e` (#369), or an unhandled-exception report that can carry it to
