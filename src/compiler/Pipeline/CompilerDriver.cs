@@ -44,14 +44,15 @@ public class CompilerDriver
         // the whole compilation again with that slot widened (WidthSeeds). Each run starts from
         // the source: the phases rewrite the tree as they go, so it cannot be lowered twice.
         // Warnings wait until a run is known to be the last one, or each would print once per
-        // run. Widths only grow and are capped at 32 bits, so a handful of runs is the most a
-        // program can ask for; the last one is kept whatever it recorded.
-        const int maxRuns = 5;
+        // run. A seed only ever widens, so the runs end when a run grows none; a chain of
+        // slots that each learn of their width through the one before it takes one run per
+        // link. WidthSeeds.Diverged is the bound on that progress, and IrGenerationPhase
+        // refuses the program instead of keeping IR lowered at a width found too narrow.
         var seeds = new WidthSeeds();
         CompilationContext context = null!;
         for (int run = 1; ; run++)
         {
-            context = new CompilationContext(options) { WidthSeeds = seeds, RerunAllowed = run < maxRuns };
+            context = new CompilationContext(options) { WidthSeeds = seeds };
             seeds.BeginRun();
             Diagnostic.HoldWarnings();
             bool rerun = false;

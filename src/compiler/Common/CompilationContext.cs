@@ -79,5 +79,5 @@ public class CompilationContext(CompilerOptions options)
     // wider one, and the driver then starts the compilation over instead of going on.
     public WidthSeeds WidthSeeds { get; set; } = new();
     public bool RerunWithWiderSlots { get; set; }
-    public bool RerunAllowed { get; set; } = true;
+    public bool RerunAllowed => !WidthSeeds.Diverged;
 }
