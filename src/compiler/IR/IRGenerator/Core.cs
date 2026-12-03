@@ -3868,6 +3868,16 @@ public partial class IRGenerator
         return new Variable(localName, type);
     }
 
+    /// <summary>The compile-time text a value stands for: a str constant's own, or the text a
+    /// name or result temporary holds. Null for anything else.</summary>
+    private string? CompileTimeTextOf(Val v) => v switch
+    {
+        Constant { Text: { } ct } => ct,
+        Temporary t => ResolveStrConstant(t.Name),
+        Variable vr => ResolveStrConstant(vr.Name),
+        _ => null,
+    };
+
     private string? ResolveStrConstant(string name)
     {
         string bare = name.Contains('.') ? name[(name.LastIndexOf('.') + 1)..] : name;

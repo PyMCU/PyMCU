@@ -2920,6 +2920,11 @@ public partial class IRGenerator
                 // stop (Temporary.IsScratchName ends the walk), so `s = <call>` would
                 // flatten `s.field` to a slot the constructor never wrote.
                 variableAliases[tDst.Name] = instAnchor ?? tSrc.Name;
+                // The text a call result holds is filed under the result temp, and this alias is
+                // value-tracking: the next label (the exit of any later @inline expansion) drops
+                // it, and `print(t)` then streamed the interned id. The binding owns the text.
+                if (instAnchor == null && CompileTimeTextOf(tSrc) is { } retText)
+                    strConstantVariables[tDst.Name] = retText;
                 // The temp stands for a scalar view of shared storage (`y = make().n`):
                 // the byte aliases across, the class does not.
                 if (ValIsScalarView(value)) scalarMaskedNames.Add(tDst.Name);
