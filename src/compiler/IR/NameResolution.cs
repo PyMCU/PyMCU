@@ -377,7 +377,16 @@ public sealed class NameResolution
     {
         Count("observed");
         string? mine = Resolve(modulePrefix, function, inlinePrefix, bare);
-        if (mine == null) { Count("unclaimed"); return; }
+        // Declines are counted per call site kind, and apart when under an inline prefix, so a
+        // decline cannot hide a disagreement: the target is zero disagreements AND fewer declines.
+        if (mine == null)
+        {
+            Count("unclaimed");
+            Count("declined." + site);
+            if (inlinePrefix.Length > 0) Count("declined-inline." + site);
+            return;
+        }
+        Count("answered." + site);
         if (mine == ladderKey) { Count("agreed"); return; }
 
         Count("discrepancy");
