@@ -34,6 +34,8 @@ public class AndOrStaticOperandTests
                       && x.Name.EndsWith("x") && o.Name.EndsWith("one"));
 
     [Theory]
+    [InlineData("None or one", false)]
+    [InlineData("None or one", true)]
     [InlineData("nn or one", false)]
     [InlineData("s0 or one", false)]
     [InlineData("nn or one", true)]
@@ -54,5 +56,15 @@ public class AndOrStaticOperandTests
         var body = Main(Pre + "    x = s0 and one\n", python);
 
         XTakesOne(body).Should().BeFalse(because: "\"\" and 1 is \"\", not 1");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALiteralNoneLeftOfAndIsAcceptedAndNeverRunsTheRight(bool python)
+    {
+        var body = Main(Pre + "    x = None and one\n", python);
+
+        XTakesOne(body).Should().BeFalse(because: "None and 1 is None, not 1");
     }
 }

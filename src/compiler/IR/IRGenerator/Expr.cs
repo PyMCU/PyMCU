@@ -1597,7 +1597,10 @@ public partial class IRGenerator
             // reach this in code that is already dead -- the `if x is None:` fold above has
             // taken its branch, and what is left lowers but never runs (`gain(3)`'s
             // `return a + b`). Treating the name like a literal would refuse the dead half.
-            if (expr.Left is NoneLiteral || expr.Right is NoneLiteral)
+            // `and` / `or` are not arithmetic: a None LEFT operand is decided at compile time below
+            // (TryStaticOperandTruth), as it is in a condition.
+            if ((expr.Left is NoneLiteral || expr.Right is NoneLiteral)
+                && !(expr.Op is AstBinOp.And or AstBinOp.Or && expr.Right is not NoneLiteral))
                 throw new TypeError(
                     "None supports only ==, !=, is and is not comparisons",
                     expr.Line > 0 ? expr.Line : lastLine, expr.Column);
