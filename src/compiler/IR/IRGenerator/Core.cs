@@ -780,7 +780,7 @@ public partial class IRGenerator
         this.modulePaths = modulePaths ?? new Dictionary<string, string>();
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
-        ScanNameWrites(mainAst, importedModules.Values);
+        ScanModuleConstLists(mainAst, importedModules.Values);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
         // of its message only when one does, so a program without the form compiles to the
@@ -788,7 +788,6 @@ public partial class IRGenerator
         // first raise is lowered, which is why it is taken here and not at each raise (#369).
         // It lives in ProgramFacts.ScanSyntax, taken from the same pre-transform tree.
         this.facts = facts ?? ProgramFacts.ScanSyntax(mainAst, importedModules.Values);
-        ComputeIsrReachableFunctions(mainAst, importedModules.Values);
 
         // Desugar `async def` coroutines into ZCA state-machine classes before any
         // scanning, so the rest of the pipeline sees ordinary classes. Imported modules

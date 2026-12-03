@@ -857,7 +857,7 @@ public partial class IRGenerator
         bool savedSeqTerminated = _seqTerminated;
         _seqTerminated = false;
         bool savedSuppressIndexChecks = suppressIndexChecks;
-        suppressIndexChecks = isrReachableFunctions.Contains(funcNode);
+        suppressIndexChecks = facts.IsrReachableFunctions.Contains(funcNode);
         var savedIndexFailTails = sharedIndexFailTails;
         sharedIndexFailTails = new();
         VisitBlock(funcNode.Body);

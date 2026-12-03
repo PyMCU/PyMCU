@@ -943,8 +943,8 @@ public partial class IRGenerator
         string bare = dot >= 0 ? @base[(dot + 1)..] : @base;
         // Same veto the flash-table materialisation applies: no writes beyond the
         // annotated declaration that created the values.
-        return nameWriteCounts.GetValueOrDefault(bare)
-            <= (annAssignValueNames.Contains(bare) ? 1 : 0);
+        return facts.NameWriteCounts.GetValueOrDefault(bare)
+            <= (facts.AnnAssignValueNames.Contains(bare) ? 1 : 0);
     }
 
     /// <summary>
@@ -1013,7 +1013,7 @@ public partial class IRGenerator
         if (reverse) vals.Reverse();
         // writtenName tolerates the one annotated declaration that created the
         // sequence, the same veto the array materialisation applies.
-        int decls = annAssignValueNames.Contains(writtenName) ? 1 : 0;
+        int decls = facts.AnnAssignValueNames.Contains(writtenName) ? 1 : 0;
         if (TryMaterialiseConstTableFromValues("__forseq_" + (++sliceLoopId), writtenName,
                 vals, bindings: decls) is not { } tab) return false;
         EmitIndexedCounterLoop(stmt, new VariableExpr(tab), 0, vals.Count, 1);

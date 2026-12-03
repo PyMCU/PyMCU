@@ -4398,8 +4398,8 @@ public partial class IRGenerator
                 // falls through to the register-bit path and emits a bit check on a slot
                 // nothing ever wrote.
                 if (seqIdxVal is Constant seqIdxConst
-                    && nameWriteCounts.GetValueOrDefault(ve.Name)
-                        <= (forLoopVarNames.Contains(ve.Name) ? 1 : 0))
+                    && facts.NameWriteCounts.GetValueOrDefault(ve.Name)
+                        <= (facts.ForLoopVarNames.Contains(ve.Name) ? 1 : 0))
                 {
                     int ni = seqIdxConst.Value;
                     if (ni < 0) ni += nameSeq.Count;
@@ -4433,9 +4433,9 @@ public partial class IRGenerator
                 bool seqAliased = seqWritten != ve.Name;
                 if (seqIdxVal is not Constant
                     && (seqAliased
-                        ? nameStoreCounts.GetValueOrDefault(seqWritten) == 0
+                        ? facts.NameStoreCounts.GetValueOrDefault(seqWritten) == 0
                           && !ActiveExpansionsStoreThroughParams()
-                        : nameStoreCounts.GetValueOrDefault(ve.Name) == 0))
+                        : facts.NameStoreCounts.GetValueOrDefault(ve.Name) == 0))
                 {
                     if (ConstValuesOf(nameSeq) is { } seqValues
                         && TryMaterialiseConstTableFromValues("seq:" + seqWritten, seqWritten,

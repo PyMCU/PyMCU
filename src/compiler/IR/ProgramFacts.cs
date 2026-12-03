@@ -40,17 +40,62 @@ public sealed record ProgramFacts
     /// The exception types a handler that binds `as e` can catch.
     public IReadOnlySet<string> BoundHandlerTypes { get; init; } = new HashSet<string>();
 
+    /// The functions an interrupt service routine can reach: the ones decorated as interrupts,
+    /// the handlers registered with `compile_isr`, and everything they call. An ISR has no
+    /// caller to receive an exception, and neither has anything it calls: CanFailAnalyzer
+    /// rejects an ISR that can raise. The standard library's ring buffers are indexed in ISRs,
+    /// so code reachable from an ISR is not index-checked -- the contract it already had. The
+    /// set is computed from the call names in the source, so it errs on the side of leaving a
+    /// function unchecked rather than refusing the build.
+    public IReadOnlySet<FunctionDef> IsrReachableFunctions { get; init; } = new HashSet<FunctionDef>();
+
+    /// How many times each bare name is WRITTEN anywhere in the program: a subscript store, a
+    /// slice store, a rebinding to something that is not a table literal, a loop variable, or
+    /// being handed to a call that could store through it. Counted once over the whole program
+    /// and deliberately unscoped, because a table that is written anywhere must not become flash
+    /// anywhere. The assignment that creates the table is not one of these: it is a definition,
+    /// and two classes may each define a field of the same name.
+    public IReadOnlyDictionary<string, int> NameWriteCounts { get; init; } = new Dictionary<string, int>();
+
+    /// Stores INTO a name's storage -- `t[i] = v`, `t[i] += v` -- counted apart from
+    /// <see cref="NameWriteCounts"/>, which also counts handing the name to a call. A table passed read-only
+    /// to a helper (`pulse.send(signal, n)` sending a sequence that lives nowhere but this
+    /// scan) is "written" by the broad count and not by this one, and a run-time subscript's
+    /// flash read needs the narrow answer: the sequence has no SRAM slot to keep fresh, so only
+    /// a real element store could contradict the table (PyMCU#258).
+    public IReadOnlyDictionary<string, int> NameStoreCounts { get; init; } = new Dictionary<string, int>();
+
+    /// Names whose declaration is an annotated binding with a value -- `t: uint8[16] = [...]`.
+    /// That one AnnAssign is counted in <see cref="NameWriteCounts"/> like every other write, but it is the
+    /// binding that CREATES the constant elements, so a name in this set may show one more
+    /// "write" than a table veto allows.
+    public IReadOnlySet<string> AnnAssignValueNames { get; init; } = new HashSet<string>();
+
+    /// Names that appear as a `for` loop's target somewhere in the program. The target is
+    /// counted in <see cref="NameWriteCounts"/> like every other write, but for a compile-time-unrolled
+    /// loop that "write" IS the binding the const-sequence fold resolves through -- `for p in
+    /// [(1, 2), (3, 4)]` binds `p` to each pair in turn, so `p[0]` in the body must read the
+    /// binding, not be vetoed by it. A real store or a second counted use still pushes the
+    /// name past its allowance and keeps the veto.
+    public IReadOnlySet<string> ForLoopVarNames { get; init; } = new HashSet<string>();
+
     /// The scans that read the tree as the parser and the frontend left it, before the
     /// AST-to-AST transforms run.
     public static ProgramFacts ScanSyntax(ProgramNode main, IEnumerable<ProgramNode> imported)
     {
         var modules = imported.ToList();
         var (catchAll, types) = IRGenerator.BoundHandlerTypes(main, modules);
+        var (writes, stores, annAssigned, forVars) = IRGenerator.ScanNameWrites(main, modules);
         return new ProgramFacts
         {
             BindsExceptionObject = IRGenerator.ProgramBindsExceptionObject(main, modules),
             BoundHandlersCatchAll = catchAll,
             BoundHandlerTypes = types,
+            NameWriteCounts = writes,
+            NameStoreCounts = stores,
+            AnnAssignValueNames = annAssigned,
+            ForLoopVarNames = forVars,
+            IsrReachableFunctions = IRGenerator.ComputeIsrReachableFunctions(main, modules),
         };
     }
 }
