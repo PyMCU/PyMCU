@@ -3912,11 +3912,10 @@ public partial class IRGenerator
     /// so a name bound in one @inline expansion is not the name bound in another.
     private string QualifyExceptionBinding(string name)
     {
-        string key = !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
+        return KeyDecidedByPass("QualifyExceptionBinding", name, () =>
+            !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
             : !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name
-            : name;
-        ObserveResolution("QualifyExceptionBinding", name, key);
-        return key;
+            : name);
     }
 
     /// The binding an `except ... as` name is currently in scope under, if any. The lookup
