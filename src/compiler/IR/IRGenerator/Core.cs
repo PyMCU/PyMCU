@@ -2869,19 +2869,31 @@ public partial class IRGenerator
     /// Hands one ladder decision to the observer, with the ambient scope it was taken in.
     /// A no-op unless PYMCU_RESOLVE_OBSERVE=1.
     /// </summary>
-    private void ObserveResolution(string site, string bare, string ladderKey)
+    private void ObserveResolution(string site, string bare, string ladderKey, string? decided = null)
     {
         if (nameResolution == null || !NameResolution.Enabled) return;
+        // A read the ladder forwards through a value-tracking alias (`v = a.base`, then `v`
+        // reads `a_base`) lands on the copy's source: the binding is the one the pass names.
+        decided ??= nameResolution.Resolve(currentModulePrefix ?? "", currentFunction,
+                                           currentInlinePrefix, bare);
+        if (decided != null && decided != ladderKey && valueTrackingAliases.Contains(decided)
+            && FollowAliases(decided) == ladderKey)
+            ladderKey = decided;
         nameResolution.Observe(site, currentModulePrefix ?? "", currentFunction,
                                currentInlinePrefix, bare, ladderKey,
                                currentSourceFile, currentStmtLine);
     }
 
+    // True while a STORE asks the read path whether the target is a write-through alias. The
+    // answer is kept only when it is the expansion's own slot or such an alias, so a read-path
+    // key that differs from the store's is not a disagreement about where the store lands.
+    private bool storeTargetProbe;
+
     private Val? ResolveBindingCore(string name, PyMCU.Frontend.ASTNode? at, bool probe)
     {
         // The observer watches the READ path too: whichever Variable the ladder answers with
         // is the key this read will load from.
-        if (nameResolution != null && NameResolution.Enabled)
+        if (nameResolution != null && NameResolution.Enabled && !storeTargetProbe)
         {
             var observed = ResolveBindingLadder(name, at, probe);
             if (observed is Variable ov) ObserveResolution("ResolveBinding", name, ov.Name);

@@ -2490,7 +2490,9 @@ public partial class IRGenerator
             {
                 if (!string.IsNullOrEmpty(currentInlinePrefix))
                 {
-                    target = ResolveBinding(varExpr.Name, varExpr);
+                    storeTargetProbe = true;
+                    try { target = ResolveBinding(varExpr.Name, varExpr); }
+                    finally { storeTargetProbe = false; }
                     // A store binds THIS expansion's local, but ResolveBinding is a READ
                     // path: for a name the expansion has not written yet its
                     // closure-capture walk can answer with an enclosing scope's
