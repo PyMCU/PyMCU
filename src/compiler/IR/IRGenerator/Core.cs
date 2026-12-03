@@ -2940,7 +2940,6 @@ public partial class IRGenerator
     {
         declined = null;
         bool inline = !string.IsNullOrEmpty(currentInlinePrefix);
-        if (arraySizes.ContainsKey(key)) { declined = "array-or-buffer"; return null; }
         if (IsAmbientFactName(name)) { declined = "chip-fact"; return null; }
         if (loopFunctionAliases.ContainsKey(name)) { declined = "loop-function-alias"; return null; }
         if (globals.ContainsKey(name) && key != name) { declined = "symbol-under-bare-spelling"; return null; }
