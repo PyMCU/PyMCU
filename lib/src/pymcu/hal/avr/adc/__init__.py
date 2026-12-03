@@ -30,6 +30,10 @@ elif __CHIP__.name == "atmega32u4":
     # Which input is converted is not: twelve channels behind a six-bit mux.
     from pymcu.hal.avr.adc.atmega328p import adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts
     from pymcu.hal.avr.adc.atmega32u4 import adc_channel_admux, adc_init, adc_select, adc_measure_vcc_mv
+elif __CHIP__.name == "atmega2560":
+    # As on the ATmega32U4: the conversion is the 328P's, the choice of input is not.
+    from pymcu.hal.avr.adc.atmega328p import adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts
+    from pymcu.hal.avr.adc.atmega2560 import adc_channel_admux, adc_init, adc_select, adc_measure_vcc_mv
 else:
     from pymcu.hal.avr.adc.atmega328p import adc_channel_admux, adc_init, adc_select, adc_start, adc_read, adc_start_int, adc_read_result, adc_irq_setup, adc_read_u16, adc_reference_millivolts, adc_reference_volts, adc_measure_vcc_mv
 
