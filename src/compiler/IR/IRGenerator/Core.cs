@@ -1835,11 +1835,21 @@ public partial class IRGenerator
             IReadOnlySet<string> NestedNames(ProgramNode m)
                 => facts.NestedModuleBindings.TryGetValue(m, out var l)
                     ? l.Select(b => b.Name).ToHashSet() : new HashSet<string>();
-            nameResolution.AddModuleLevel("", mainAst, NestedNames(mainAst));
+            IEnumerable<string> SlotNames(ProgramNode m)
+                => classAttrInits.TryGetValue(m, out var inits)
+                    ? inits.OfType<AssignStmt>().Select(a => a.Target).OfType<VariableExpr>()
+                        .Select(v => v.Name)
+                    : Enumerable.Empty<string>();
+            nameResolution.AddModuleLevel("", mainAst, NestedNames(mainAst), SlotNames(mainAst));
             foreach (var modAst in importedModules.Values)
                 nameResolution.AddModuleLevel(
                     astToCanonicalPrefix.TryGetValue(modAst, out var p) ? p : "", modAst,
-                    NestedNames(modAst));
+                    NestedNames(modAst), SlotNames(modAst));
+            nameResolution.SetArrayKey(n => arraySizes.ContainsKey(n));
+            nameResolution.SetGlobalStorage(k => mutableGlobals.ContainsKey(k) || globals.ContainsKey(k)
+                || constantVariables.ContainsKey(k) || constantAddressVariables.ContainsKey(k)
+                || floatConstantVariables.ContainsKey(k) || arraySizes.ContainsKey(k)
+                || moduleSramArrays.Contains(k) || variableTypes.ContainsKey(k));
             nameResolution.SetForwardedParam(k =>
                 variableAliases.TryGetValue(k, out var target) && target != null
                 && !valueTrackingAliases.Contains(k));
@@ -3421,15 +3431,43 @@ public partial class IRGenerator
             return new Variable(chased, type);
         }
 
-        // A global array or buffer the frame does not bind has its storage under the module's
-        // own key. The frame-qualified spelling below names nothing: no instruction is ever
-        // written against it, and the name-resolution pass spells the global.
-        if (!LocalScopeBinds(name) && !variableTypes.ContainsKey(finalLocalName))
-            foreach (string arrayKey in new[] { currentModulePrefix + name, name })
-                if (arraySizes.ContainsKey(arrayKey))
-                    return new Variable(arrayKey, type);
+        // A module global the frame does not bind (an array, a buffer, a literal sequence or
+        // set the module holds) has its storage under the module's own key. The
+        // frame-qualified spelling below names nothing: no instruction is written against it,
+        // and the name-resolution pass spells the global.
+        // The module level (`main`, a module's init) has no frame of its own: the buffer it
+        // binds IS the global, whatever the frame-qualified spelling says.
+        bool atModuleLevel = string.IsNullOrEmpty(currentInlinePrefix)
+            && (currentFunction == "main"
+                || currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
+            && !IsUserMainLocal(name);
+        if (atModuleLevel && ArrayKey(name) is { } moduleArrayKey)
+            return new Variable(moduleArrayKey, type);
+        if (!LocalScopeBinds(name) && !variableTypes.ContainsKey(finalLocalName)
+            && ModuleGlobalKey(name) is { } globalKey)
+            return new Variable(globalKey, type);
 
         return new Variable(finalLocalName, type);
+    }
+
+    /// <summary>
+    /// The key of the global of the module being lowered that <paramref name="name"/> names
+    /// without a scalar slot of its own: an array or buffer, wherever it was filed (a module's
+    /// arrays are kept under the bare name), or any other name the module's top level binds.
+    /// </summary>
+    private string? ArrayKey(string name)
+    {
+        string prefix = currentModulePrefix ?? "";
+        if (arraySizes.ContainsKey(prefix + name)) return prefix + name;
+        return arraySizes.ContainsKey(name) ? name : null;
+    }
+
+    private string? ModuleGlobalKey(string name)
+    {
+        string prefix = currentModulePrefix ?? "";
+        if (ArrayKey(name) is { } arrayKey) return arrayKey;
+        return moduleGlobalNamesByPrefix.TryGetValue(prefix, out var bound) && bound.Contains(name)
+            ? prefix + name : null;
     }
 
     /// <summary>

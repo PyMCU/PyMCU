@@ -1253,7 +1253,15 @@ public partial class IRGenerator
 
         RegisterNestedModuleBindings(ast, scope);
         if (facts.ModuleGlobalNames.TryGetValue(ast, out var boundHere))
+        {
+            // The attribute initializers a class body schedules (`Box_value = ...`) bind the
+            // flattened field slot at the module's top level, and do not exist in the tree the
+            // facts were taken from.
+            if (classAttrInits.TryGetValue(ast, out var slotInits))
+                boundHere = boundHere.Concat(slotInits.OfType<AssignStmt>()
+                    .Select(a => a.Target).OfType<VariableExpr>().Select(v => v.Name)).ToHashSet();
             moduleGlobalNamesByPrefix[currentModulePrefix] = boundHere;
+        }
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
     }

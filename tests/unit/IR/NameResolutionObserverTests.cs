@@ -224,4 +224,54 @@ public class NameResolutionObserverTests
                               Entry("", "def get(b: uint8) -> uint8:\n    return b\n") });
         Assert.Null(r.Resolve("", "main", "inline1.get.", "a"));
     }
+
+    // A local the generator bound to what it was assigned (`r = pos` reads `pos`) answers that
+    // storage in the ladder, so the pass declines it like a forwarded parameter.
+    [Fact]
+    public void ALocalTheGeneratorForwards_IsDeclined()
+    {
+        var r = Built(Entry("", "def wheel(pos: uint8) -> uint8:\n    r = pos\n    return r\n"));
+        r.SetForwardedParam(k => k == "wheel.r");
+        Assert.Null(r.Resolve("", "wheel", "", "r"));
+        Assert.Equal("wheel.pos", r.Resolve("", "wheel", "", "pos"));
+    }
+
+    // The attribute initializers a class body schedules bind the flattened field slot at the
+    // module's top level, though no statement of the tree does.
+    [Fact]
+    public void AClassAttributeSlot_IsAModuleGlobal()
+    {
+        const string src = "def main():\n    pass\n";
+        var ast = new Parser(new Lexer(src).Tokenize()).ParseProgram();
+        var r = new NameResolution();
+        r.AddModuleLevel("", ast, new HashSet<string>(), new[] { "Box_value" });
+        r.Build(new[] { new FunctionEntry { Prefix = "", Func = ast.Functions[0], SourceFile = "main.py" } });
+        Assert.Equal("Box_value", r.Resolve("", "main", "", "Box_value"));
+    }
+
+    // A module's arrays are kept under the bare name, and the global's key is the storage's.
+    [Fact]
+    public void AModuleGlobalArray_IsKeyedByItsStorage()
+    {
+        var ast = new Parser(new Lexer("_buf: uint8[4] = bytearray(4)\ndef f() -> None:\n    pass\n")
+            .Tokenize()).ParseProgram();
+        var r = new NameResolution();
+        r.AddModuleLevel("pkg_", ast);
+        r.SetArrayKey(k => k == "_buf");
+        r.Build(new[] { new FunctionEntry { Prefix = "pkg_", Func = ast.Functions[0], SourceFile = "m.py" } });
+        Assert.Equal("_buf", r.Resolve("pkg_", "pkg_f", "", "_buf"));
+    }
+
+    // A site that names storage does not take a module global the generator holds no storage
+    // for (a tuple-unpack target it never registered): it is spelled as the module level's
+    // own local there, and the pass declines. A bookkeeping site still answers the global.
+    [Fact]
+    public void AGlobalWithoutStorage_IsDeclinedAtAStorageSiteOnly()
+    {
+        var r = Built(Entry("", "def main():\n    px: uint8 = 99\n"));
+        r.SetGlobalStorage(_ => false);
+        Assert.Null(r.Resolve("", "main", "", "px", storage: true));
+        Assert.Equal("px", r.Resolve("", "main", "", "px", storage: false));
+        Assert.Equal("px", r.Decide("AssignTarget", "", "main", "", "px"));
+    }
 }

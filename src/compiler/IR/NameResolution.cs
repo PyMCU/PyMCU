@@ -99,10 +99,24 @@ public sealed class NameResolution
     private IReadOnlySet<Statement> splicedMain = new HashSet<Statement>();
     private Func<bool> inUserMainStmt = () => false;
 
-    // True when the generator bound a parameter's key to the argument's own storage (a plain
-    // variable, an instance, a buffer). KeyOf has no alias notion, so the pass declines.
+    // True when the generator bound a key to another name's storage: a parameter to the
+    // argument's own (a plain variable, an instance, a buffer), or a local to what it was
+    // assigned (`r = pos` reads `pos`). KeyOf has no alias notion, so the pass declines.
     private Func<string, bool> isForwardedParam = _ => false;
     public void SetForwardedParam(Func<string, bool> forwarded) => isForwardedParam = forwarded;
+
+    // True when the generator keeps an array or buffer under this key. A module's arrays are
+    // filed under the bare name, not the module-qualified one, so the global's key is the one
+    // the storage has.
+    private Func<string, bool> hasGlobalStorage = _ => true;
+    public void SetGlobalStorage(Func<string, bool> has) => hasGlobalStorage = has;
+    private Func<string, bool> hasArrayStorage = _ => false;
+    public void SetArrayKey(Func<string, bool> has) => hasArrayStorage = has;
+    // When the entry module has a global of the bare name too, the bare array may be its own and
+    // not this module's: the pass declines rather than guess which.
+    private string? GlobalKey(string moduleKey, string bare)
+        => !hasArrayStorage(moduleKey) && moduleKey != bare && hasArrayStorage(bare)
+            ? (moduleGlobals.ContainsKey(bare) ? null : bare) : moduleKey;
 
     public void SetUserMain(Block body, IReadOnlySet<Statement> spliced, Func<bool> inUserStmt)
     {
@@ -134,9 +148,14 @@ public sealed class NameResolution
     /// globals of the rest would otherwise be invisible to the pass.
     /// </summary>
     public void AddModuleLevel(string prefix, ProgramNode module,
-                               IReadOnlySet<string>? nestedGlobals = null)
+                               IReadOnlySet<string>? nestedGlobals = null,
+                               IEnumerable<string>? flattenedSlots = null)
     {
         nestedGlobalsByPrefix[prefix] = nestedGlobals;
+        // The attribute initializers a class body schedules bind the flattened field slot
+        // (`Box_value`) at the module's top level; they are not statements of the tree.
+        foreach (var slot in flattenedSlots ?? Enumerable.Empty<string>())
+            moduleGlobals.TryAdd(prefix + slot, new Binding(Kind.ModuleGlobal, prefix, slot, "", 0));
         var top = module.GlobalStatements.ToHashSet(ReferenceEqualityComparer.Instance);
         foreach (var st in TypeInference.WalkStatements(module.GlobalStatements))
             foreach (var (name, line) in BoundNames(st))
@@ -354,7 +373,20 @@ public sealed class NameResolution
     /// The key <paramref name="bare"/> resolves to, or null when this pass does not claim the
     /// name (a field, a class, a function, a builtin, a compile-time binding).
     /// </summary>
-    public string? Resolve(string modulePrefix, string function, string inlinePrefix, string bare)
+    public string? Resolve(string modulePrefix, string function, string inlinePrefix, string bare,
+                           bool storage = false)
+    {
+        string? key = ResolveCore(modulePrefix, function, inlinePrefix, bare);
+        // A site that names STORAGE needs a global the generator holds storage for. A module
+        // global it never registered (a tuple-unpack target, a buffer it keeps nowhere under
+        // the module's key) is spelled as a local of the module level there, so the pass
+        // declines instead of naming a slot that does not exist.
+        if (storage && key != null && !key.Contains('.') && !hasGlobalStorage(key))
+        { Count("global-without-storage"); return null; }
+        return key;
+    }
+
+    private string? ResolveCore(string modulePrefix, string function, string inlinePrefix, string bare)
     {
         // 1. The frame of the expansion being lowered. An @inline body is visited once per
         //    call site over the SAME AST nodes, so the binding is the callee's and the key
@@ -372,11 +404,9 @@ public sealed class NameResolution
                 || (declaring != 0 && declaring != callees.Count))
             { Count("prefix-callee-disagree"); return null; }
             if (binding != 0)
-                return callees.Any(c => c.Bound[bare].Kind == Kind.Param
-                                        && isForwardedParam(inlinePrefix + bare))
-                    ? null : inlinePrefix + bare;
+                return isForwardedParam(inlinePrefix + bare) ? null : inlinePrefix + bare;
             // `global x` in the callee is the module's binding, whatever the expansion.
-            if (declaring != 0) return modulePrefix + bare;
+            if (declaring != 0) return GlobalKey(modulePrefix + bare, bare);
         }
         else if (function.Length > 0)
         {
@@ -389,27 +419,27 @@ public sealed class NameResolution
             {
                 // "main" IS the module's top level, so a name bound there is the global.
                 if (moduleGlobals.ContainsKey(own.ModulePrefix + bare))
-                    return own.ModulePrefix + bare;
+                    return GlobalKey(own.ModulePrefix + bare, bare);
                 // Bound only in a block nobody outside reads: a local of the module level.
                 if (own.Bound.ContainsKey(bare)) return function + "." + bare;
             }
             else if (own.Bound.TryGetValue(bare, out var ob))
             {
-                if (ob.Kind == Kind.Param && isForwardedParam(function + "." + bare)) return null;
+                if (isForwardedParam(function + "." + bare)) return null;
                 // A spliced module-level statement of an explicit main keeps the global; the
                 // user's own statements bind main's local.
                 if (own.IsUserMain && !inUserMainStmt() && moduleGlobals.ContainsKey(own.ModulePrefix + bare))
-                    return own.ModulePrefix + bare;
+                    return GlobalKey(own.ModulePrefix + bare, bare);
                 return function + "." + bare;
             }
             else if (own.DeclaredGlobal.Contains(bare))
             {
-                return own.ModulePrefix + bare;
+                return GlobalKey(own.ModulePrefix + bare, bare);
             }
         }
 
         // 3. A global of the module being lowered, then of the entry file.
-        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
+        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return GlobalKey(modulePrefix + bare, bare);
         if (moduleGlobals.ContainsKey(bare)) return bare;
 
         return null;
@@ -465,9 +495,9 @@ public sealed class NameResolution
     /// inline prefix, the same way the observer counts them.
     /// </summary>
     public string? Decide(string site, string modulePrefix, string function, string inlinePrefix,
-                          string bare)
+                          string bare, bool storage = false)
     {
-        string? key = Resolve(modulePrefix, function, inlinePrefix, bare);
+        string? key = Resolve(modulePrefix, function, inlinePrefix, bare, storage);
         if (key != null) { Count("decided." + site); return key; }
         Count("declined." + site);
         if (inlinePrefix.Length > 0) Count("declined-inline." + site);
@@ -482,7 +512,8 @@ public sealed class NameResolution
                         string bare, string ladderKey, string file, int line)
     {
         Count("observed");
-        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare);
+        string? mine = Resolve(modulePrefix, function, inlinePrefix, bare,
+                               site is "ResolveBinding" or "QualifyBoundName");
         // Declines are counted per call site kind, and apart when under an inline prefix, so a
         // decline cannot hide a disagreement: the target is zero disagreements AND fewer declines.
         if (mine == null)
