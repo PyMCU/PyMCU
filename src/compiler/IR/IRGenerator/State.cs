@@ -499,6 +499,7 @@ public partial class IRGenerator
     private Dictionary<string, DataType> literalOnlyLocalWidths = new();
 
     private HashSet<string> boundNames = new();
+    private HashSet<string> automaticLocalNames = new();
     // Loop variables whose type was INFERRED by a range loop rather than declared by the
     // program. A later `for i in range(...)` over the same name sizes its counter from its own
     // bounds instead of treating the earlier inference as an annotation it has to fit.

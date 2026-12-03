@@ -2043,7 +2043,7 @@ public partial class IRGenerator
         // duration and must read zero at boot, with no need to trace the
         // object graph back to a module-level root or to recognise a
         // compiler-minted token by its spelling.
-        foreach (var name in boundNames)
+        foreach (var name in automaticLocalNames)
         {
             irProgram.AutomaticLocals.Add(name);
             // boundNames qualifies a binding made directly in the synthesized
@@ -2764,6 +2764,41 @@ public partial class IRGenerator
     private bool IsUserMainLocal(string name) =>
         userMainStmt && currentFunction == "main" && string.IsNullOrEmpty(currentInlinePrefix)
         && userMainLocals.Contains(name);
+
+    /// <summary>
+    /// The key the "this name is bound" bookkeeping files a binding under: the binding's own
+    /// key, so a module global, a constant of an imported module and a name a function
+    /// declares `global` are filed under the module-global spelling every read of them uses,
+    /// not under `fn.x` or `inlineN.f.x`, which name no storage. This is not a storage key.
+    /// <paramref name="frameKey"/> is the function- or expansion-qualified spelling.
+    /// </summary>
+    private string BookkeepingKey(string bareName, string frameKey)
+    {
+        if (currentFunctionGlobals.Contains(bareName))
+            return currentModulePrefix + bareName;
+        if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
+            return frameKey;
+        string modKey = currentModulePrefix + bareName;
+        if (currentFunction.EndsWith("___module_init", StringComparison.Ordinal))
+            return globals.ContainsKey(modKey) || mutableGlobals.ContainsKey(modKey)
+                   || constantVariables.ContainsKey(modKey) || declaredConstants.Contains(modKey)
+                ? modKey : frameKey;
+        // The entry file's top level: the synthesized main of a script, or the statements
+        // spliced into an explicit main (the user's own statements are main's scope).
+        if (currentFunction == "main" && (mainBody == null || !userMainStmt))
+            return modKey;
+        return frameKey;
+    }
+
+    // Every name binding lands here. boundNames is the undefined-name check's set, filed under
+    // BookkeepingKey; automaticLocalNames keeps the frame-qualified spelling the backend's
+    // "static by exclusion" rule (program.AutomaticLocals) was always fed, which must not
+    // gain a global's own key.
+    private void MarkBound(string frameKey, string? bookKey = null)
+    {
+        automaticLocalNames.Add(frameKey);
+        boundNames.Add(bookKey ?? frameKey);
+    }
 
     private string QualifyBoundNameCore(string bareName)
     {

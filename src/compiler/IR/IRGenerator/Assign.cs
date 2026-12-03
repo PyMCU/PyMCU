@@ -58,8 +58,9 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction)
                     ? currentFunction + "." + bindTgt.Name
                     : bindTgt.Name);
-            ObserveResolution("AssignTarget", bindTgt.Name, bindKey);
-            boundNames.Add(bindKey);
+            string bindBookKey = BookkeepingKey(bindTgt.Name, bindKey);
+            ObserveResolution("AssignTarget", bindTgt.Name, bindBookKey);
+            MarkBound(bindKey, bindBookKey);
             // `r = <not a row>` ends a row alias bound earlier in the block --
             // the scan stopped at this statement, and what binds now is an
             // ordinary value.
@@ -241,7 +242,7 @@ public partial class IRGenerator
 
                     ForgetBindingFacts(fnTgt.Name);
                     loopFunctionAliases[tgtKey] = resolvedFn;
-                    boundNames.Add(tgtKey);
+                    MarkBound(tgtKey);
                     return;
                 }
             }
@@ -7181,7 +7182,13 @@ public partial class IRGenerator
         // annotation) reaches this too and records a key
         // (`currentFunction/prefix + "self." + field`) that no real flattened
         // field name ever matches, so it is inert, never a false automatic.
-        boundNames.Add(QualifyBoundName(stmt.Name));
+        {
+            // Bookkeeping only: the storage key is asked for where the value is stored.
+            string declFrameKey = QualifyBoundNameCore(stmt.Name);
+            string declBookKey = BookkeepingKey(stmt.Name, declFrameKey);
+            ObserveResolution("QualifyBoundName", stmt.Name, declBookKey);
+            MarkBound(declFrameKey, declBookKey);
+        }
 
         if (stmt.Init != null && !stmt.VarType.Contains("ptr")
             && !stmt.VarType.Contains("PIORegister"))
@@ -11566,7 +11573,13 @@ public partial class IRGenerator
 
         // Every target is bound here, whichever shape the right-hand side takes; the
         // undefined-name check reads this and nothing else about tuple targets.
-        foreach (var t in stmt.Targets) boundNames.Add(QualifyTarget(t));
+        foreach (var t in stmt.Targets)
+        {
+            string tFrameKey = QualifyBoundNameCore(t);
+            string tBookKey = BookkeepingKey(t, tFrameKey);
+            ObserveResolution("QualifyBoundName", t, tBookKey);
+            MarkBound(tFrameKey, tBookKey);
+        }
 
         if (stmt.Value is TupleExpr tup)
         {

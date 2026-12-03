@@ -2036,9 +2036,9 @@ public partial class IRGenerator
         // variableTypes. Recorded before any lowering decision, because `for i in range(...)`
         // carries no Iterable at all and would otherwise miss the shape below.
         {
-            boundNames.Add(QualifyLoopVar(stmt.VarName));
+            MarkBound(QualifyLoopVar(stmt.VarName));
             if (!string.IsNullOrEmpty(stmt.Var2Name))
-                boundNames.Add(QualifyLoopVar(stmt.Var2Name));
+                MarkBound(QualifyLoopVar(stmt.Var2Name));
         }
 
         if (stmt.Iterable != null)

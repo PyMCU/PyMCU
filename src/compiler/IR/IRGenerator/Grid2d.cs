@@ -558,7 +558,7 @@ public partial class IRGenerator
             acc.RowIndexExpr = new VariableExpr(pin) { Line = rowIndexExpr.Line };
         }
         gridRowAliases[QualifyLoopVar(target.Name)] = acc;
-        boundNames.Add(QualifyLoopVar(target.Name));
+        MarkBound(QualifyLoopVar(target.Name));
         return true;
     }
 
