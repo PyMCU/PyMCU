@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using PyMCU.Common;
 using PyMCU.Common.Models;
 using PyMCU.Frontend;
 using PyMCU.IR;
@@ -97,5 +98,43 @@ public class MainLocalShadowsGlobalTests
         var ir = Gen(Head + "x: uint8 = rd()\nhh = 9\ny: uint8 = rd()\n", cpython);
         Assert.DoesNotContain("main.hh", Written(ir));
         Assert.Equal(2, Written(ir).Count(n => n == "hh"));
+    }
+
+    // The ISR handshake the compiler used to accept by writing the global from main.
+    private const string IsrFlag =
+        "flag: uint8 = 0\n" +
+        "def isr():\n" +
+        "    global flag\n" +
+        "    flag = 1\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadOfMainsLocalBeforeItsAssignment_IsRefusedAtTheRead(bool cpython)
+    {
+        var ex = Assert.Throws<CompilerError>(() => Gen(
+            IsrFlag + "def main():\n    while True:\n        if flag == 1:\n            flag = 0\n", cpython));
+        Assert.Contains("'flag'", ex.Message);
+        Assert.Contains("global flag", ex.Message);
+        Assert.Equal(7, ex.Line);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TheSameMainWithAGlobalDeclaration_ReadsAndWritesTheGlobal(bool cpython)
+    {
+        var ir = Gen(IsrFlag + "def main():\n    global flag\n    while True:\n        if flag == 1:\n            flag = 0\n", cpython);
+        Assert.DoesNotContain("main.flag", Written(ir));
+        Assert.Contains("flag", Written(ir));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMainThatAssignsFirstAndReadsLater_CompilesWithTheLocal(bool cpython)
+    {
+        var ir = Gen(IsrFlag + "def main():\n    flag = 0\n    if flag == 1:\n        flag = 2\n", cpython);
+        Assert.Contains("main.flag", Written(ir));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AugmentedAssignmentOfMainsLocalBeforeAnyAssignment_IsRefused(bool cpython)
+    {
+        Assert.Throws<CompilerError>(() => Gen(IsrFlag + "def main():\n    flag += 1\n", cpython));
     }
 }
