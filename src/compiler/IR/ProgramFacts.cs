@@ -114,6 +114,12 @@ public sealed record ProgramFacts
     public IReadOnlyDictionary<ProgramNode, IReadOnlySet<string>> ModuleGlobalNames { get; init; }
         = new Dictionary<ProgramNode, IReadOnlySet<string>>(ReferenceEqualityComparer.Instance);
 
+    /// The names a function or method of each module reads as free names (not its own locals,
+    /// or declared `global`). A module-level binding in this set has a reader outside the top
+    /// level, which is why its value has to be stored even when the top level could fold it.
+    public IReadOnlyDictionary<ProgramNode, IReadOnlySet<string>> FreeReadNames { get; init; }
+        = new Dictionary<ProgramNode, IReadOnlySet<string>>(ReferenceEqualityComparer.Instance);
+
     /// The scans that read the tree as the parser and the frontend left it, before the
     /// AST-to-AST transforms run.
     public static ProgramFacts ScanSyntax(ProgramNode main, IEnumerable<ProgramNode> imported)
@@ -171,7 +177,11 @@ public sealed record ProgramFacts
             moduleGlobals[m] = names;
         }
 
+        var freeReads = new Dictionary<ProgramNode, IReadOnlySet<string>>(ReferenceEqualityComparer.Instance);
+        foreach (var m in modules.Prepend(main)) freeReads[m] = IRGenerator.FreeReadsOf(m);
+
         return this with { WrittenClassAttributes = written, TypeAliases = aliases,
-                           NestedModuleBindings = nested, ModuleGlobalNames = moduleGlobals };
+                           NestedModuleBindings = nested, ModuleGlobalNames = moduleGlobals,
+                           FreeReadNames = freeReads };
     }
 }

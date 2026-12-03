@@ -530,6 +530,8 @@ public partial class IRGenerator
     private HashSet<string> automaticLocalNames = new();
     // Per module prefix: the names its top level binds as module globals (ProgramFacts).
     private readonly Dictionary<string, IReadOnlySet<string>> moduleGlobalNamesByPrefix = new();
+    // The same, for the names a function of the module reads: see ProgramFacts.FreeReadNames.
+    private readonly Dictionary<string, IReadOnlySet<string>> moduleFreeReadsByPrefix = new();
     // `global x` as the frame that wrote it (function, expansion prefix, name). currentFunctionGlobals
     // is shared with an expansion's caller, so it cannot say whose declaration it is.
     private HashSet<string> globalsDeclaredInFrame = new();

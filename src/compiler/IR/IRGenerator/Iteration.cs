@@ -2001,8 +2001,51 @@ public partial class IRGenerator
         stmt.Iterable == null && RangeFoldedBounds(stmt) is { } b
         && RangeTripCount(b.Start, b.Stop, b.Step) <= 0;
 
+    // Loops already given their per-iteration stores by EscapingLoopVarStores.
+    private readonly HashSet<ForStmt> escapingStoresAdded = new(ReferenceEqualityComparer.Instance);
+
+    /// A module-level `for` whose variable is a module global that some function reads. Python
+    /// binds the variable at every iteration, so a function called from the body sees the
+    /// current value and one called after the loop sees the last (or the one a `break` left).
+    /// A loop lowered at compile time keeps its variable as a constant of the body and stores
+    /// it only when the module's own statements read it afterwards, so the global the function
+    /// reads was never written. This is `for h in ...: k = h; body`: the loop binds a hidden
+    /// name and the assignment stores it into the global at the top of every iteration, break
+    /// and continue included. A loop that runs no iteration binds nothing, as in Python.
+    private ForStmt? EscapingLoopVarStores(ForStmt stmt)
+    {
+        if (escapingStoresAdded.Contains(stmt) || !AtModuleLevelScope
+            || !string.IsNullOrEmpty(currentInlinePrefix)
+            || !moduleFreeReadsByPrefix.TryGetValue(currentModulePrefix ?? "", out var read))
+            return null;
+        // A plain `range()` that is not unrolled keeps the global as its own counter.
+        if (stmt.Iterable == null && RangeFoldedBounds(stmt) == null) return null;
+        var escaping = new[] { stmt.VarName, stmt.Var2Name }
+            .Where(n => !string.IsNullOrEmpty(n) && read.Contains(n)
+                        && QualifyLoopVar(n) == (currentModulePrefix ?? "") + n).ToList();
+        if (escaping.Count == 0) return null;
+
+        var body = new Block { Line = stmt.Line };
+        string Hidden(string n) => escaping.Contains(n) ? $"__lv{escapingStoresAdded.Count}_{n}" : n;
+        foreach (var n in escaping)
+            body.Statements.Add(new AssignStmt(new VariableExpr(n) { Line = stmt.Line },
+                                               new VariableExpr(Hidden(n)) { Line = stmt.Line }) { Line = stmt.Line });
+        if (stmt.Body is Block inner) body.Statements.AddRange(inner.Statements);
+        else body.Statements.Add(stmt.Body);
+        var rewritten = stmt.Iterable != null
+            ? new ForStmt(Hidden(stmt.VarName), stmt.Iterable, body)
+            : new ForStmt(Hidden(stmt.VarName), stmt.RangeStart, stmt.RangeStop, stmt.RangeStep, body);
+        rewritten.Var2Name = string.IsNullOrEmpty(stmt.Var2Name) ? "" : Hidden(stmt.Var2Name);
+        rewritten.Line = stmt.Line;
+        rewritten.Column = stmt.Column;
+        escapingStoresAdded.Add(rewritten);
+        return rewritten;
+    }
+
     private void VisitFor(ForStmt stmt)
     {
+        if (EscapingLoopVarStores(stmt) is { } storing) { VisitFor(storing); return; }
+
         // The loop rebinds its variable, so whatever the name held before the loop stops being
         // true inside it. The unroller puts a value back per iteration; a run-time loop does
         // not, and must not answer with the one from before.
