@@ -183,7 +183,15 @@ public sealed class NameResolution
     private void Record(Scope scope, string name, Kind kind, FunctionEntry entry, int line)
     {
         if (string.IsNullOrEmpty(name) || name == "_") return;
-        if (scope.DeclaredGlobal.Contains(name)) return;
+        if (scope.DeclaredGlobal.Contains(name))
+        {
+            // `global x` plus a binding makes x the MODULE's even when no module-level
+            // statement binds it (the generator registers it the same way).
+            if (kind != Kind.Param)
+                moduleGlobals.TryAdd(scope.ModulePrefix + name,
+                    new Binding(Kind.ModuleGlobal, scope.ModulePrefix, name, entry.SourceFile, line));
+            return;
+        }
 
         if (scope.IsModuleLevel)
         {
@@ -292,6 +300,8 @@ public sealed class NameResolution
         {
             if (CalleeScopeOf(inlinePrefix) is not { } callee) return null;
             if (callee.Bound.ContainsKey(bare)) return inlinePrefix + bare;
+            // `global x` in the callee is the module's binding, whatever the expansion.
+            if (callee.DeclaredGlobal.Contains(bare)) return callee.ModulePrefix + bare;
         }
         else if (function.Length > 0)
         {

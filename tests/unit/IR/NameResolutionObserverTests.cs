@@ -162,4 +162,16 @@ public class NameResolutionObserverTests
         Assert.Equal("px", r.Resolve("", "main", "", "px"));
         Assert.Null(r.Resolve("", "__pymcu_sqrtf", "", "px"));
     }
+
+    // `global t` plus an assignment makes t the module's even when no module-level statement
+    // binds it, for a reader elsewhere and inside an expansion of the writer.
+    [Fact]
+    public void AGlobalOnlyAFunctionBinds_IsAModuleGlobal()
+    {
+        var r = Built(Entry("", "def setit() -> None:\n    global t\n    t = 5\n"),
+                      Entry("", "def rd() -> None:\n    pass\n"));
+        Assert.Equal("t", r.Resolve("", "setit", "", "t"));
+        Assert.Equal("t", r.Resolve("", "rd", "", "t"));
+        Assert.Equal("t", r.Resolve("", "main", "inline2.setit.", "t"));
+    }
 }
