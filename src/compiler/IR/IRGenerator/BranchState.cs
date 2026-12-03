@@ -245,11 +245,9 @@ public partial class IRGenerator
     /// Same tables as TakeBranchState, minus two that are not facts about a frame's values:
     /// multiStrCandidates is seeded by the pre-scan before the frame opens, and
     /// optionalTagSlots is storage that outlives the frame's binding.
-    /// Also absent, by measurement: localConstantValues, runtimeStrVars, bufferLogicalLen and the
-    /// dict/set/list-param/array/named-tuple/slot-instance/instance-array-class bindings.
-    /// CompileTimeOnlyNames reads them AFTER lowering to decide which emitted names own no
-    /// storage, so the last expansion's leftovers are an input of the .mir (compileTimeNames);
-    /// purging them per expansion changed that list in 7 corpus programs.
+    /// CompileTimeOnlyNames no longer reads the binding tables after lowering: each frame notes
+    /// its facts when it is forgotten (ForgetExpansionFrame), so purging a frame's tables does
+    /// not change which names the .mir lists as compile-time-only.
     /// </summary>
     private IEnumerable<System.Collections.IDictionary> ScopedFactMaps() => new System.Collections.IDictionary[]
     {
@@ -260,6 +258,9 @@ public partial class IRGenerator
         listLiteralParamScopes, constSequenceBindings, listVarElemTypes, listInnerElemTypes,
         funcrefReturnTypes, instanceArrayStride, lambdaFunctionsMap, lambdaVariableNames,
         typingOnlyValues, narrowedOptionals,
+        localConstantValues, runtimeStrVars, bufferLogicalLen, dictLiteralBindings,
+        setLiteralBindings, listLiteralParams, arrayLiteralElements, namedTupleElements,
+        slotInstances, instanceArrayClass,
     };
 
     private IEnumerable<HashSet<string>> ScopedFactSets() => new[]

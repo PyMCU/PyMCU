@@ -14,12 +14,7 @@ namespace PyMCU.UnitTests;
 public class ScopedFactTablesTests
 {
     // Not scoped, with the reason in BranchState.ScopedFactMaps' summary.
-    private static readonly string[] Kept =
-    {
-        "MultiStrCandidates", "OptionalTagSlots", "LocalConstantValues", "RuntimeStrVars",
-        "BufferLogicalLen", "DictLiteralBindings", "SetLiteralBindings", "ListLiteralParams",
-        "ArrayLiteralElements", "NamedTupleElements", "SlotInstances", "InstanceArrayClass",
-    };
+    private static readonly string[] Kept = { "MultiStrCandidates", "OptionalTagSlots" };
 
     [Fact]
     public void EverySnapshotTableIsScopedOrNamedAsKept()
