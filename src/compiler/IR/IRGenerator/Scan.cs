@@ -1190,6 +1190,13 @@ public partial class IRGenerator
                         else
                         {
                             DataType t = DataTypeExtensions.StringToDataType(type);
+                            // The slot is handed a string's interned id, and every id of a
+                            // text that is not one character starts at 256: a byte would be
+                            // found too narrow by the first store and the whole compilation
+                            // run again for it (`__version__ = "1.2"` of an installed module).
+                            // A one-character text is its own character code and fits one.
+                            if (type.Length == 0 && initializer is StringLiteral { Value.Length: not 1 })
+                                t = DataType.UINT16;
                             mutableGlobals[currentModulePrefix + name] = t;
                             if (scope != null) scope.MutableGlobals[name] = t;
 
