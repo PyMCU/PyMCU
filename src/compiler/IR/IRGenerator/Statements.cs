@@ -349,18 +349,53 @@ public partial class IRGenerator
     /// reads first), an augmented assignment reads its target, and nested blocks follow in the
     /// order they are written. Expressions are searched through TypeInference.WalkExpressionTree,
     /// which does not enter tuples, lambdas or f-strings: a read hidden there is not seen.
+    /// <paramref name="inBindingLoop"/> says the read is inside a loop that binds the name further
+    /// down, where Python may run it with the name already bound. A walrus counts as a binding
+    /// and as a read of its own value.
     /// shortcut: no flow analysis, upgrade only if a refusal is wanted for a read this misses.
     /// </summary>
     private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name)
+        => FirstUseOfNameIfRead(body, name, out _);
+
+    private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name, out bool inBindingLoop)
     {
         bool done = false;
+        // Set while the scan is inside a loop whose body binds the name.
+        bool loopBinds = false;
+        bool foundInLoop = false;
         VariableExpr? found = null;
 
         void Expr(Expression? e)
         {
             if (done || e == null) return;
             foreach (var x in TypeInference.WalkExpressionTree(e))
-                if (x is VariableExpr v && v.Name == name) { found = v; done = true; return; }
+            {
+                if (x is VariableExpr v && v.Name == name) { found = v; foundInLoop = loopBinds; done = true; return; }
+                // The walk does not enter a walrus: `(n := n + 1)` reads n, then binds it.
+                if (x is WalrusExpr w)
+                {
+                    Expr(w.Value);
+                    if (done) return;
+                    if (w.VarName == name) { done = true; return; }
+                }
+            }
+        }
+        // A loop whose body binds the name can reach a read above that binding on a later
+        // pass, with the name already bound: Python runs it. The compiler binds a local where
+        // its first assignment is lowered, in source order, so the read above it would still
+        // reach the module global; the read is reported, and flagged as in such a loop.
+        bool Binds(Statement? s)
+        {
+            if (s == null) return false;
+            var set = new HashSet<string>();
+            CollectAssignedNames(s, set, intoNestedDefs: false);
+            if (set.Contains(name)) return true;
+            if (TypeInference.WalkStatements(s).OfType<TryStmt>()
+                    .Any(t => Enumerable.Range(0, t.Handlers.Count).Any(h => t.BoundName(h) == name)))
+                return true;
+            return TypeInference.WalkExpressions(new List<Statement> { s })
+                .SelectMany(TypeInference.WalkExpressionTree).OfType<WalrusExpr>()
+                .Any(w => w.VarName == name);
         }
         void Bind(string? n) { if (!done && n == name) done = true; }
         void Stmts(IEnumerable<Statement>? list)
@@ -397,11 +432,14 @@ public partial class IRGenerator
                     foreach (var (c, eb) in i.ElifBranches) { Expr(c); Stmt(eb); }
                     Stmt(i.ElseBranch);
                     break;
-                case WhileStmt w: Expr(w.Condition); Stmt(w.Body); break;
+                case WhileStmt w:
+                    Expr(w.Condition);
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(w.Body); Stmt(w.Body); loopBinds = outer; }
+                    break;
                 case ForStmt f:
                     Expr(f.RangeStart); Expr(f.RangeStop); Expr(f.RangeStep); Expr(f.Iterable);
                     Bind(f.VarName); Bind(f.Var2Name);
-                    Stmt(f.Body);
+                    { bool outer = loopBinds; loopBinds |= !done && Binds(f.Body); Stmt(f.Body); loopBinds = outer; }
                     break;
                 case WithStmt wi: Expr(wi.ContextExpr); Bind(wi.AsName); Stmt(wi.Body); break;
                 case TryStmt t:
@@ -427,6 +465,7 @@ public partial class IRGenerator
         }
 
         Stmt(body);
+        inBindingLoop = foundInLoop;
         return found;
     }
 

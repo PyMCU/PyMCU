@@ -1132,6 +1132,7 @@ public partial class IRGenerator
         var moduleScanOrder = TopologicallySortModules(importedModules);
         RefuseClassSpelledAsModule(mainAst, importedModules);
         RefuseRebindingAnImportedArray(mainAst, importedModules);
+        RefuseReadBeforeLocalBinding(mainAst, importedModules);
 
         foreach (var modKey in moduleScanOrder)
         {
@@ -1478,17 +1479,16 @@ public partial class IRGenerator
                 // so an ISR flag cleared in main (`if flag: flag = 0` with no `global`) worked
                 // by accident; now it would read an empty local and never see the ISR. Refused
                 // where the read is written. Only the first use in source order is looked at.
-                var unbound = userMainLocals
-                    .Select(n => FirstUseOfNameIfRead(mainFuncDef.Body, n))
-                    .Where(v => v != null).OrderBy(v => v!.Line).FirstOrDefault();
-                if (unbound != null)
+                var unbound = FirstReadBeforeLocalBinding(
+                    mainFuncDef, mutableGlobals.Keys
+                        .Concat(facts.ModuleGlobalNames.TryGetValue(mainAst, out var entryNames)
+                                    ? entryNames : Enumerable.Empty<string>()).ToHashSet(),
+                    mutableGlobals.Keys.ToHashSet());
+                if (unbound is { } unboundFound)
                 {
-                    currentStmtLine = unbound.Line;
-                    throw UserError(
-                        $"'{unbound.Name}' is assigned later in main(), so in Python it is a local "
-                        + "of main and is read here before it has a value. If the module-level "
-                        + $"variable is the one meant, declare `global {unbound.Name}` at the top "
-                        + "of main.", unbound);
+                    var (unboundRead, unboundInLoop) = unboundFound;
+                    currentStmtLine = unboundRead.Line;
+                    throw UserError(UnboundLocalMessage(unboundRead.Name, "main", unboundInLoop), unboundRead);
                 }
                 mainBody = mainFuncDef.Body;
                 foreach (var s in moduleInit) splicedMainStmts.Add(s);
