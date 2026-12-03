@@ -118,7 +118,7 @@ public class BytearrayPositionParityTests
         // recognition `buf = bytearray([1, 2]); f(buf)` already gets, reached this time
         // from an argument position instead of an assignment target.
         var hiddenBufferStores = ir.Functions.SelectMany(fn => fn.Body).OfType<ArrayStore>()
-            .Where(s => s.ArrayName.EndsWith(".__inline_bytearray_arg0")).ToList();
+            .Where(s => s.ArrayName.Contains(".__inline_bytearray_arg0_main")).ToList();
         Assert.Contains(hiddenBufferStores, s => s.Index is Constant k && k.Value == 0 && s.Src is Constant v && v.Value == 1);
         Assert.Contains(hiddenBufferStores, s => s.Index is Constant k && k.Value == 1 && s.Src is Constant v && v.Value == 2);
     }

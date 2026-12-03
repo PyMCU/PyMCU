@@ -14,8 +14,8 @@ namespace PyMCU.UnitTests;
 /// naming a bit index the program does not write.
 ///
 /// The hoist is scoped to files that build an instance at module level, because lowering order
-/// advances the shared label, temporary and string-literal counters: a hoist nobody needs
-/// renumbers a program for nothing.
+/// advances the shared string-literal table: a hoist nobody needs renumbers a program for
+/// nothing.
 /// </summary>
 public class EntryMainLoweringOrderTests
 {
@@ -26,23 +26,20 @@ public class EntryMainLoweringOrderTests
             new Dictionary<string, ProgramNode>(), new DeviceConfig { Arch = "avr" });
     }
 
-    /// <summary>The lowest temporary number a function's body uses, or int.MaxValue.</summary>
-    private static int FirstTempOf(ProgramIR ir, string function)
+    /// <summary>
+    /// The interned id of the string a function binds to its local `s` / `t`. Temporaries and
+    /// labels are numbered per function, so the string table is what still records which
+    /// function was lowered first: ids are handed out in lowering order.
+    /// </summary>
+    private static long FirstStringIdOf(ProgramIR ir, string function)
     {
-        var numbers = ir.Functions.Where(f => f.Name == function)
+        var ids = ir.Functions.Where(f => f.Name == function)
             .SelectMany(f => f.Body)
-            .SelectMany(i => i switch
-            {
-                Binary b => new[] { b.Src1, b.Src2, b.Dst },
-                Copy c => new[] { c.Src, c.Dst },
-                Unary u => new[] { u.Src, u.Dst },
-                Call c => c.Args.Append(c.Dst).ToArray(),
-                _ => Array.Empty<Val>(),
-            })
-            .OfType<Temporary>()
-            .Select(t => int.TryParse(t.Name.AsSpan("tmp_".Length), out int n) ? n : int.MaxValue)
+            .OfType<Copy>()
+            .Where(c => c.Src is Constant && c.Dst is Variable v && (v.Name.EndsWith(".s") || v.Name.EndsWith(".t")))
+            .Select(c => ((Constant)c.Src).Value)
             .ToList();
-        return numbers.Count == 0 ? int.MaxValue : numbers.Min();
+        return ids.Count == 0 ? long.MaxValue : ids.Min();
     }
 
     private const string Box =
@@ -58,11 +55,13 @@ public class EntryMainLoweringOrderTests
         var ir = GenerateIR(Box +
             "obj = Box(5)\n" +
             "def helper(x: uint8) -> uint8:\n" +
+            "    s = \"hh\"\n" +
             "    return x * 3 + 1\n" +
             "def main(seed: uint8) -> uint8:\n" +
+            "    t = \"mm\"\n" +
             "    return helper(seed) + seed * 2\n");
 
-        Assert.True(FirstTempOf(ir, "main") < FirstTempOf(ir, "helper"),
+        Assert.True(FirstStringIdOf(ir, "main") < FirstStringIdOf(ir, "helper"),
             "main is lowered before the functions that can read the instance it builds");
     }
 
@@ -70,14 +69,16 @@ public class EntryMainLoweringOrderTests
     public void EntryFileWithoutAnInstance_KeepsSourceOrder()
     {
         // Nothing to bind, so nothing moves: the program lowers exactly as it always did, and
-        // its labels, temporaries and interned string ids keep the numbers they had.
+        // and its interned string ids keep the numbers they had.
         var ir = GenerateIR(
             "def helper(x: uint8) -> uint8:\n" +
+            "    s = \"hh\"\n" +
             "    return x * 3 + 1\n" +
             "def main(seed: uint8) -> uint8:\n" +
+            "    t = \"mm\"\n" +
             "    return helper(seed) + seed * 2\n");
 
-        Assert.True(FirstTempOf(ir, "helper") < FirstTempOf(ir, "main"),
+        Assert.True(FirstStringIdOf(ir, "helper") < FirstStringIdOf(ir, "main"),
             "a file that builds no instance at module level is lowered in source order");
     }
 
@@ -90,11 +91,13 @@ public class EntryMainLoweringOrderTests
             "    return 5\n" +
             "value = seedof()\n" +
             "def helper(x: uint8) -> uint8:\n" +
+            "    s = \"hh\"\n" +
             "    return x * 3 + 1\n" +
             "def main(seed: uint8) -> uint8:\n" +
+            "    t = \"mm\"\n" +
             "    return helper(seed) + seed * 2\n");
 
-        Assert.True(FirstTempOf(ir, "helper") < FirstTempOf(ir, "main"),
+        Assert.True(FirstStringIdOf(ir, "helper") < FirstStringIdOf(ir, "main"),
             "a module-level call that constructs nothing leaves the order alone");
     }
 
@@ -105,11 +108,13 @@ public class EntryMainLoweringOrderTests
         var ir = GenerateIR(Box +
             "obj: Box = Box(5)\n" +
             "def helper(x: uint8) -> uint8:\n" +
+            "    s = \"hh\"\n" +
             "    return x * 3 + 1\n" +
             "def main(seed: uint8) -> uint8:\n" +
+            "    t = \"mm\"\n" +
             "    return helper(seed) + seed * 2\n");
 
-        Assert.True(FirstTempOf(ir, "main") < FirstTempOf(ir, "helper"),
+        Assert.True(FirstStringIdOf(ir, "main") < FirstStringIdOf(ir, "helper"),
             "the annotated spelling binds the same fields and needs the same order");
     }
 }

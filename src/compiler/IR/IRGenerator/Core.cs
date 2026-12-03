@@ -108,11 +108,11 @@ public partial class IRGenerator
         // A name that outlives its frame must come from MakeGlobalTemp instead.
         if (inlineStack.Count > 0 && currentInlinePrefix.Length > 0)
         {
-            string name = $"tmp_{tempCounter++}";
+            string name = $"tmp_{NextTempSerial()}";
             canonicalTemps[name] = $"d{inlineDepth}_t{inlineStack[^1].TempNext++}";
             return new Temporary(name, type);
         }
-        return new Temporary($"tmp_{tempCounter++}", type);
+        return new Temporary($"tmp_{NextTempSerial()}", type);
     }
 
     // A temp the caller keeps reading after the expansion's frame is gone (a lazily
@@ -120,7 +120,7 @@ public partial class IRGenerator
     // allocator folds every entry onto the shared `d{depth}_t{k}` slot -- two
     // expansions whose results are both live would silently share one address.
     private Temporary MakeGlobalTemp(DataType type = DataType.UINT8)
-        => new($"tmp_{tempCounter++}", type);
+        => new($"tmp_{NextTempSerial()}", type);
 
     private static string DataTypeToSuffixStr(DataType dt)
     {
@@ -236,7 +236,7 @@ public partial class IRGenerator
 
     private string MakeLabel()
     {
-        return $"L_{labelCounter++}";
+        return $"L_{NextLabelSerial()}";
     }
 
     private void Emit(Instruction inst)
