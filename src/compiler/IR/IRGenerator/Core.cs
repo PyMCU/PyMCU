@@ -2775,9 +2775,7 @@ public partial class IRGenerator
     /// </summary>
     private string QualifyBoundName(string bareName)
     {
-        string key = QualifyBoundNameCore(bareName);
-        ObserveResolution("QualifyBoundName", bareName, key);
-        return key;
+        return KeyDecidedByPass("QualifyBoundName", bareName, () => QualifyBoundNameCore(bareName));
     }
 
     /// <summary>

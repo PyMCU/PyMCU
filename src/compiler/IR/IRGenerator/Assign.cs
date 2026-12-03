@@ -7185,8 +7185,8 @@ public partial class IRGenerator
         {
             // Bookkeeping only: the storage key is asked for where the value is stored.
             string declFrameKey = QualifyBoundNameCore(stmt.Name);
-            string declBookKey = BookkeepingKey(stmt.Name, declFrameKey);
-            ObserveResolution("QualifyBoundName", stmt.Name, declBookKey);
+            string declBookKey = KeyDecidedByPass("QualifyBoundName", stmt.Name,
+                () => BookkeepingKey(stmt.Name, declFrameKey));
             MarkBound(declFrameKey, declBookKey);
         }
 
@@ -11580,8 +11580,8 @@ public partial class IRGenerator
         foreach (var t in stmt.Targets)
         {
             string tFrameKey = QualifyBoundNameCore(t);
-            string tBookKey = BookkeepingKey(t, tFrameKey);
-            ObserveResolution("QualifyBoundName", t, tBookKey);
+            string tBookKey = KeyDecidedByPass("QualifyBoundName", t,
+                () => BookkeepingKey(t, tFrameKey));
             MarkBound(tFrameKey, tBookKey);
         }
 
