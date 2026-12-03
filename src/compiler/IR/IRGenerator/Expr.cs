@@ -1957,6 +1957,17 @@ public partial class IRGenerator
             return optResult;
         }
 
+        // A left operand whose truth is known here picks the operand without a test, the way the
+        // jump chain of a condition already does for `if "" or x:` and `if None or x:`. Without
+        // it `x = s0 or one` kept the interned id of "" (nonzero, so truthy) and `x = nn or one`
+        // read a slot a None never wrote.
+        if (expr.Op is AstBinOp.And or AstBinOp.Or && TryStaticOperandTruth(expr.Left, out bool leftTruth))
+        {
+            bool keepsLeft = (expr.Op == AstBinOp.And) != leftTruth;
+            return keepsLeft ? VisitExpression(expr.Left)
+                : VisitShortCircuitRight(expr.Left, expr.Right, expr.Op == AstBinOp.And);
+        }
+
         if (expr.Op == AstBinOp.And)
         {
             // Python `a and b` evaluates to the OPERAND, not a bool: falsy a -> a,

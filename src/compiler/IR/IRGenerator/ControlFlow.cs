@@ -799,6 +799,17 @@ public partial class IRGenerator
         return false;
     }
 
+    /// <summary>
+    /// The truth of an operand that is None or a name bound to a compile-time string -- the two
+    /// facts the jump chain of a condition decides on before it tests anything, and the value
+    /// form of `and` / `or` has to decide on too.
+    /// </summary>
+    private bool TryStaticOperandTruth(Expression operand, out bool truthy)
+    {
+        truthy = false;
+        return IsNoneValued(operand) || TryConstStrTruthiness(operand, out truthy);
+    }
+
     private bool TryConstIntTruthiness(Expression operand, out bool truthy)
     {
         if (TryBufferTruthiness(operand, out truthy)) return true;
