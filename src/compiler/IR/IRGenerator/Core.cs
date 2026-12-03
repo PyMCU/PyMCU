@@ -2774,7 +2774,7 @@ public partial class IRGenerator
     /// </summary>
     private string BookkeepingKey(string bareName, string frameKey)
     {
-        if (currentFunctionGlobals.Contains(bareName))
+        if (globalsDeclaredInFrame.Contains(currentFunction + "|" + currentInlinePrefix + "|" + bareName))
             return currentModulePrefix + bareName;
         if (!string.IsNullOrEmpty(currentInlinePrefix) || string.IsNullOrEmpty(currentFunction))
             return frameKey;

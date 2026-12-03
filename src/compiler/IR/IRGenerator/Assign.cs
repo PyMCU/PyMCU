@@ -11427,7 +11427,11 @@ public partial class IRGenerator
 
     private void VisitGlobal(GlobalStmt stmt)
     {
-        foreach (var n in stmt.Names) currentFunctionGlobals.Add(n);
+        foreach (var n in stmt.Names)
+        {
+            currentFunctionGlobals.Add(n);
+            globalsDeclaredInFrame.Add(currentFunction + "|" + currentInlinePrefix + "|" + n);
+        }
     }
 
     private void VisitNonlocal(NonlocalStmt stmt)

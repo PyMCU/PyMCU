@@ -500,6 +500,9 @@ public partial class IRGenerator
 
     private HashSet<string> boundNames = new();
     private HashSet<string> automaticLocalNames = new();
+    // `global x` as the frame that wrote it (function, expansion prefix, name). currentFunctionGlobals
+    // is shared with an expansion's caller, so it cannot say whose declaration it is.
+    private HashSet<string> globalsDeclaredInFrame = new();
     // Loop variables whose type was INFERRED by a range loop rather than declared by the
     // program. A later `for i in range(...)` over the same name sizes its counter from its own
     // bounds instead of treating the earlier inference as an annotation it has to fit.

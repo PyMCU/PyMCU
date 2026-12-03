@@ -43,4 +43,30 @@ public class BoundNameBookkeepingKeyTests
         Assert.Contains("main.a", ir.AutomaticLocals);
         Assert.Contains("main.b", ir.AutomaticLocals);
     }
+
+    // A caller's `global x` must not make an inlined callee's own local `x` look like the
+    // module's: the callee binds `x` in its own frame, and a read of `x` elsewhere is still
+    // an undefined name.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ACallersGlobalDeclaration_DoesNotLeakIntoAnInlinedCalleesLocal(bool cpython)
+    {
+        string src = "@inline\ndef f() -> uint8:\n    x: uint8 = 3\n    return x\n"
+                     + "def caller() -> uint8:\n    global x\n    return f()\n"
+                     + "def other() -> uint8:\n    return x\n"
+                     + "a: uint8 = caller()\nb: uint8 = other()\n";
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(src, cpython));
+        Assert.Contains("'x'", ex.Message);
+    }
+
+    // Control for the test above: without the caller's `global x` the read in other() is refused.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlinedCalleesLocal_IsNotVisibleToAnotherFunction(bool cpython)
+    {
+        string src = "@inline\ndef f() -> uint8:\n    x: uint8 = 3\n    return x\n"
+                     + "def caller() -> uint8:\n    return f()\n"
+                     + "def other() -> uint8:\n    return x\n"
+                     + "a: uint8 = caller()\nb: uint8 = other()\n";
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(src, cpython));
+        Assert.Contains("'x'", ex.Message);
+    }
 }
