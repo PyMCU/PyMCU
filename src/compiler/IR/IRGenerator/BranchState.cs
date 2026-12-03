@@ -238,6 +238,36 @@ public partial class IRGenerator
         RestoreInto(optionalTagSlots, s.OptionalTagSlots);
     }
 
+    /// <summary>
+    /// The binding maps a frame owns, as one list: an inline expansion (or any rebinding of
+    /// a scope prefix) forgets every key under its prefix in all of them (CleanCtState), so a
+    /// fact recorded by one expansion cannot be read by the next one that reuses the spelling.
+    /// Same tables as TakeBranchState, minus two that are not facts about a frame's values:
+    /// multiStrCandidates is seeded by the pre-scan before the frame opens, and
+    /// optionalTagSlots is storage that outlives the frame's binding.
+    /// Also absent, by measurement: localConstantValues, runtimeStrVars, bufferLogicalLen and the
+    /// dict/set/list-param/array/named-tuple/slot-instance/instance-array-class bindings.
+    /// CompileTimeOnlyNames reads them AFTER lowering to decide which emitted names own no
+    /// storage, so the last expansion's leftovers are an input of the .mir (compileTimeNames);
+    /// purging them per expansion changed that list in 7 corpus programs.
+    /// </summary>
+    private IEnumerable<System.Collections.IDictionary> ScopedFactMaps() => new System.Collections.IDictionary[]
+    {
+        constantVariables, floatConstantVariables, constantAddressVariables, tempRanges,
+        runtimePtrVars, bufferPairLen, strConstantVariables, multiStrVariables, variableAliases,
+        instanceClasses, maybeInstanceClasses, producedInstanceClasses, fieldClasses,
+        arrayViewBase, arrayViewOffset, loopFunctionAliases, argumentOrigin,
+        listLiteralParamScopes, constSequenceBindings, listVarElemTypes, listInnerElemTypes,
+        funcrefReturnTypes, instanceArrayStride, lambdaFunctionsMap, lambdaVariableNames,
+        typingOnlyValues, narrowedOptionals,
+    };
+
+    private IEnumerable<HashSet<string>> ScopedFactSets() => new[]
+    {
+        noneValuedNames, tupleBoundNames, valueTrackingAliases, writeThroughAliases,
+        rangeBoundSequences, typingOnlyNames, scalarMaskedNames,
+    };
+
     private static void RestoreInto<T>(Dictionary<string, T> live, Dictionary<string, T> snap)
     {
         live.Clear();

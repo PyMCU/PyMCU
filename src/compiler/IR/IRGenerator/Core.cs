@@ -552,13 +552,6 @@ public partial class IRGenerator
         producedInstanceClasses.Remove(dst);
         scalarMaskedNames.Remove(dst);
 
-        void RemoveDescendants<T>(Dictionary<string, T> map, string sep)
-        {
-            string dp = dst + sep;
-            foreach (var k in map.Keys.Where(k => UnderDst(k, dp)).ToList())
-                map.Remove(k);
-        }
-
         void RemoveDescendantsSet(HashSet<string> set, string sep)
         {
             string dp = dst + sep;
@@ -599,39 +592,20 @@ public partial class IRGenerator
             return k.StartsWith("__ctseq", StringComparison.Ordinal);
         }
 
+        // Every binding table of BranchState is frame state: the list lives next to the
+        // snapshot (ScopedFactMaps, ScopedFactSets), so a table added there is scoped here with it.
         foreach (var sep in new[] { ".", "_" })
         {
-            RemoveDescendants(constantVariables, sep);
-            RemoveDescendants(strConstantVariables, sep);
-            RemoveDescendants(floatConstantVariables, sep);
-            RemoveDescendants(variableAliases, sep);
-            RemoveDescendants(constantAddressVariables, sep);
-            // The run-time half of a pointer binding, dropped with the constant half: a
-            // `ptr(<run-time>)` in one expansion left the mark behind for the next.
-            RemoveDescendants(runtimePtrVars, sep);
-            RemoveDescendants(instanceClasses, sep);
-            RemoveDescendants(maybeInstanceClasses, sep);
-            RemoveDescendants(producedInstanceClasses, sep);
-            RemoveDescendantsSet(scalarMaskedNames, sep);
-            // Heap-list element types are callee-local state too: a `pulses =
-            // list(pulses)` rebind in one expansion registers the param name
-            // here, and the next expansion's ResolveListVarQualified then
-            // resolves the param to the stale slot -- before its own alias
-            // binds -- and reads whatever the dead expansion left in it.
-            RemoveDescendants(listVarElemTypes, sep);
-            RemoveDescendants(listInnerElemTypes, sep);
-            RemoveDescendantsSet(tupleBoundNames, sep);
+            foreach (var map in ScopedFactMaps())
+            {
+                string dp = dst + sep;
+                foreach (var k in map.Keys.Cast<string>().Where(k => UnderDst(k, dp)).ToList())
+                    map.Remove(k);
+            }
+            foreach (var set in ScopedFactSets()) RemoveDescendantsSet(set, sep);
             RemoveDescendantsSet(promotableEmptyLists, sep);
             RemoveDescendantsSet(promotedEmptyLists, sep);
             RemoveDescendantsSet(inferredLiteralLists, sep);
-            RemoveDescendantsSet(noneValuedNames, sep);
-            // The "different texts on different paths" mark is callee-local state
-            // too: an earlier expansion at this depth filed it under this same
-            // prefix, and a str parameter freshly bound here must not refuse a
-            // run-time argument on texts the dead scope saw (draw_char(char)
-            // marked inline2.draw_char.char once per unrolled iteration, then a
-            // later expansion handing a run-time char code refused ord(char)).
-            RemoveDescendants(multiStrVariables, sep);
             // A `const[...]` local of the previous expansion: the next one binds the
             // same name afresh, and may bind it as an ordinary variable (a method of
             // another class shares the prefix when the two have the same name).
