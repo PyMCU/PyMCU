@@ -3642,34 +3642,6 @@ public partial class IRGenerator
     }
 
     /// <summary>
-    /// A class's frame prefix is its module's prefix plus its name (`a_b_`: class b of module
-    /// a), the spelling of a module `a_b` too, and every key is built from that string, so
-    /// the two would read and write one another's globals and arrays. Refused where the
-    /// class is defined; the module-level names are not told apart by a longer prefix.
-    /// </summary>
-    private void RefuseClassSpelledAsModule(ProgramNode mainAst,
-                                            IReadOnlyDictionary<string, ProgramNode> importedModules)
-    {
-        var modulePrefixes = importedModules.Keys.Select(m => m.Replace('.', '_') + "_").ToHashSet();
-        void Walk(string prefix, IEnumerable<Statement> stmts)
-        {
-            foreach (var st in stmts)
-            {
-                if (st is not ClassDef cd) continue;
-                string classPrefix = prefix + cd.Name + "_";
-                if (modulePrefixes.Contains(classPrefix))
-                    throw UserError($"class '{cd.Name}' is spelled like the module "
-                        + $"'{classPrefix[..^1]}' (both name their members '{classPrefix}...'), "
-                        + "so their globals would share storage; rename the class or the module", cd);
-                if (cd.Body is Block b) Walk(classPrefix, b.Statements);
-            }
-        }
-        Walk("", mainAst.GlobalStatements);
-        foreach (var (name, ast) in importedModules)
-            Walk(name.Replace('.', '_') + "_", ast.GlobalStatements);
-    }
-
-    /// <summary>
     /// `from ma import _buf` and then `_buf = bytearray(n)` in the same module: in Python the
     /// reads before the second binding are ma's array and the ones after are the module's own.
     /// Arrays are filed before anything is lowered, so one name would name the later array

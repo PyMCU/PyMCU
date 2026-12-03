@@ -92,4 +92,61 @@ public class NameRefusalsTests
             "def main():\n    G.value = f(2)\n    G.value = x\n");
         Gen(cpython, X + "def main():\n    global x\n    G.value = x\n    x = 3\n");
     }
+
+    // ----- a class spelled like a module ---------------------------------------------------
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassThatUsesNothingOfItsModuleBesidesAModuleOfTheSameSpelling_Compiles(bool cpython)
+    {
+        var a = "class b:\n    def __init__(self):\n        self.v = 3\n    def m(self) -> int:\n        return self.v\n";
+        var ab = "def f() -> int:\n    return 4\n";
+        var ir = Gen(cpython, "import a\nimport a_b\nr = a.b().m()\ns = a_b.f()\n", ("a", a), ("a_b", ab));
+        Assert.Contains(ir.Functions, f => f.Name == "a_b_f");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodThatReadsAGlobalOfItsModule_IsRefusedWhenAModuleHasTheClassSpelling(bool cpython)
+    {
+        // Looked up under the class's prefix, which is a_b's: a_b does not have `_buf`, and a
+        // method that is not inlined stops with "name '_buf' is not defined".
+        var a = "_buf = bytearray(4)\nclass b:\n    def m(self, i: int) -> int:\n        return _buf[i]\n";
+        var ab = "_other = bytearray(8)\ndef f(i: int) -> int:\n    return _other[i]\n";
+        var ex = Refused(cpython, "import a\nimport a_b\nr = a.b().m(1)\ns = a_b.f(1)\n", ("a", a), ("a_b", ab));
+        Assert.Contains("'_buf'", ex.Message);
+        Assert.Contains("a_b", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassAndAModuleWhoseOnlySharedNamesAreLocals_Compile(bool cpython)
+    {
+        Gen(cpython, "import a\nimport a_b\nr = a.b().m(3)\ns = a_b.f()\n",
+            ("a", "class b:\n    def m(self, i: int) -> int:\n        n = i + 1\n        return n\n"),
+            ("a_b", "n: int = 50\ni: int = 60\ndef f() -> int:\n    return n + i\n"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodCalledLikeAFunctionOfTheSpelledModule_IsRefusedNamingTheName(bool cpython)
+    {
+        var ex = Refused(cpython, "import a\nimport a_b\nr = a.b().m()\ns = a_b.m()\n",
+            ("a", "class b:\n    def m(self) -> int:\n        return 1\n"), ("a_b", "def m() -> int:\n    return 2\n"));
+        Assert.Contains("'m'", ex.Message);
+        Assert.Contains("PyMCU limitation", ex.Message);
+        Assert.Contains("a_b", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodThatReadsAModuleFunctionTheSpelledModuleAlsoHas_IsRefused(bool cpython)
+    {
+        var ex = Refused(cpython, "import a\nimport a_b\nr = a.b().m()\ns = a_b.helper()\n",
+            ("a", "class b:\n    def m(self) -> int:\n        return helper()\ndef helper() -> int:\n    return 1\n"),
+            ("a_b", "def helper() -> int:\n    return 2\n"));
+        Assert.Contains("'helper'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassSpelledLikeAModuleThatIsNotInTheProgram_Compiles(bool cpython)
+    {
+        Gen(cpython, "import a\nr = a.b().m()\n",
+            ("a", "x: int = 10\nclass b:\n    def m(self) -> int:\n        global x\n        x = x + 1\n        return x\n"));
+    }
 }

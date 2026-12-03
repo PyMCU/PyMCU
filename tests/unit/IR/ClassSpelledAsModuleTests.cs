@@ -45,7 +45,8 @@ public class ClassSpelledAsModuleTests
         var a = "x = 1\nclass b:\n    def m(self) -> int:\n        global x\n        x = x + 1\n        return x\n";
         var ex = Assert.ThrowsAny<System.Exception>(() =>
             Gen(cpython, "import a\nimport a_b\nr = a.b().m()\ns = a_b.f()\n", ("a", a), ("a_b", "x = 5\ndef f() -> int:\n    return x\n")));
-        Assert.Contains("spelled like the module 'a_b'", ex.Message);
+        Assert.Contains("the module 'a_b'", ex.Message);
+        Assert.Contains("PyMCU limitation", ex.Message);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -55,7 +56,8 @@ public class ClassSpelledAsModuleTests
         var ab = "_buf = bytearray(8)\ndef f(i: int) -> int:\n    return _buf[i]\n";
         var ex = Assert.ThrowsAny<System.Exception>(() =>
             Gen(cpython, "import a\nimport a_b\nr = a.b().m(1)\ns = a_b.f(1)\n", ("a", a), ("a_b", ab)));
-        Assert.Contains("spelled like the module 'a_b'", ex.Message);
+        Assert.Contains("the module 'a_b'", ex.Message);
+        Assert.Contains("PyMCU limitation", ex.Message);
     }
 
     // Control: a class and a module whose spellings differ keep their own arrays.
