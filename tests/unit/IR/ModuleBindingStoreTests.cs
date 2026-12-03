@@ -121,6 +121,35 @@ public class ModuleBindingStoreTests
             i => i.ToString()!.Contains("Dst = Variable { Name = w,"));
     }
 
+    private const string RunTimeN = "n: uint8 = 3\ndef bump():\n    global n\n    n = n + 1\nbump()\n";
+
+    // The global is assigned from a hidden counter at the top of each iteration, so a function
+    // sees the current value, the last one after the loop, and nothing when no iteration runs.
+    [Theory]
+    [InlineData(false, "for k in range(n):\n    pass\n")]
+    [InlineData(true, "for k in range(n):\n    pass\n")]
+    [InlineData(false, "for k in range(n, 0, -1):\n    pass\n")]
+    [InlineData(true, "for k in range(n, 0, -1):\n    pass\n")]
+    [InlineData(false, "for k in range(1, n):\n    if k == 2:\n        break\n")]
+    [InlineData(true, "for k in range(1, n):\n    if k == 2:\n        break\n")]
+    public void ARunTimeRangeLoopVariableAFunctionReads_IsNotTheCounterItself(bool cpython, string loop)
+    {
+        var ir = Gen(cpython, RunTimeN + loop + Reader + "r: uint8 = get()\n");
+        var main = ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).ToList();
+        Assert.Contains(main, i => i is Copy { Dst: Variable { Name: "k" }, Src: Variable });
+        Assert.DoesNotContain(main, i => i is AugAssign && i.ToString()!.Contains("Name = k,"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ARunTimeRangeLoopInAFunctionWithGlobal_IsNotTheCounterItself(bool cpython)
+    {
+        var ir = Gen(cpython, "n: uint8 = 3\nk: uint8 = 0\ndef run(m: uint8):\n    global k\n    for k in range(m):\n        pass\n"
+                              + Reader + "run(n)\nr: uint8 = get()\n");
+        var run = ir.Functions.Where(f => f.Name == "run").SelectMany(f => f.Body).ToList();
+        Assert.Contains(run, i => i is Copy { Dst: Variable { Name: "k" }, Src: Variable });
+        Assert.DoesNotContain(run, i => i is AugAssign && i.ToString()!.Contains("Name = k,"));
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void ALoopVariableNoFunctionReads_IsNotStored(bool cpython)
     {

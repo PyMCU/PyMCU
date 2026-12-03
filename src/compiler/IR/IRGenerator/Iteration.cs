@@ -2005,7 +2005,7 @@ public partial class IRGenerator
     // Loops already given their per-iteration stores by EscapingLoopVarStores.
     private readonly HashSet<ForStmt> escapingStoresAdded = new(ReferenceEqualityComparer.Instance);
 
-    /// A module-level `for` whose variable is a module global that some function reads. Python
+    /// A `for` whose variable is a module global that some function reads. Python
     /// binds the variable at every iteration, so a function called from the body sees the
     /// current value and one called after the loop sees the last (or the one a `break` left).
     /// A loop lowered at compile time keeps its variable as a constant of the body and stores
@@ -2015,14 +2015,16 @@ public partial class IRGenerator
     /// and continue included. A loop that runs no iteration binds nothing, as in Python.
     private ForStmt? EscapingLoopVarStores(ForStmt stmt)
     {
-        if (escapingStoresAdded.Contains(stmt) || !AtModuleLevelScope
+        if (escapingStoresAdded.Contains(stmt)
             || !string.IsNullOrEmpty(currentInlinePrefix)
             || !moduleFreeReadsByPrefix.TryGetValue(currentModulePrefix ?? "", out var read))
             return null;
-        // A plain `range()` that is not unrolled keeps the global as its own counter.
-        if (stmt.Iterable == null && RangeFoldedBounds(stmt) == null) return null;
+        // A run-time `range()` is rewritten too: used as the global's own counter it would
+        // leave it one step past the last value (and write `start` when no iteration runs).
+        // The variable of a function's loop is the module's only when the function says `global`.
         var escaping = new[] { stmt.VarName, stmt.Var2Name }
             .Where(n => !string.IsNullOrEmpty(n) && read.Contains(n)
+                        && (AtModuleLevelScope || currentFunctionGlobals.Contains(n))
                         && QualifyLoopVar(n) == (currentModulePrefix ?? "") + n).ToList();
         if (escaping.Count == 0) return null;
 
