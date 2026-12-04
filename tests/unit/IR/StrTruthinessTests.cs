@@ -71,4 +71,20 @@ public class StrTruthinessTests
                      + "h = H(\"q\")\nr: uint8 = h.has()\n", cpython);
         Assert.Contains(Body(ir, "main"), i => i is Copy { Src: Constant { Value: 1 }, Dst: Temporary });
     }
+
+    // A str parameter is tested by its first byte, which cannot tell "\0abc" from "": refuse it.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATextWithANulCannotBePassedToAStrParameter(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(
+            "def f(s: str) -> uint8:\n    if s:\n        return 1\n    return 0\nr: uint8 = f(\"\\0abc\")\n", cpython));
+        Assert.Contains("NUL", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnIntegerArgumentToAnIntParameterIsNotRefused(bool cpython)
+    {
+        var ir = Gen("def f(s: uint8) -> uint8:\n    if s:\n        return 1\n    return 0\nr: uint8 = f(0)\n", cpython);
+        Assert.Contains(Body(ir, "f"), i => i is JumpIfZero { Condition: Variable { Name: "f.s" } });
+    }
 }
