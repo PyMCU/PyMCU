@@ -5248,6 +5248,55 @@ public partial class IRGenerator
 
     /// Whether a write through this name is a write through a tuple, under any of the keys a
     /// binding may have recorded it as.
+    /// <summary>
+    /// `L = [7, 8]` at a module's top level is a compile-time sequence: every other frame reads the
+    /// literal's elements back as constants and a store it makes lands in a slot nobody reads, so
+    /// `L[0] = 3` from a function (or through `from m import L` / `m.L`) is lost, and one written at
+    /// an imported module's own top level is not seen by its functions. The store has no meaning
+    /// there, so it is refused; the entry file's own top level is the one frame that shares the slots.
+    /// </summary>
+    private void RefuseStoreIntoModuleSequence(IndexExpr target)
+    {
+        string own = OwningModulePrefix();
+        string? key = null;
+        string shown = "", member = "";
+        bool atModuleTop = own.Length > 0 && (currentFunction ?? "").EndsWith("___module_init", StringComparison.Ordinal);
+        if (target.Target is VariableExpr ve && (atModuleTop || !LocalScopeBinds(ve.Name)))
+        {
+            shown = member = ve.Name;
+            if (OwnImportsFromName(ve.Name) && ImportedGlobalKey(ve.Name) is { } gk)
+            {
+                member = AliasOriginal(ve.Name);
+                key = ModuleTopKey(gk[..^member.Length], member);
+            }
+            else key = ModuleTopKey(own, ve.Name);
+        }
+        else if (target.Target is MemberAccessExpr { Object: VariableExpr mv } mm
+                 && !OwnImportsFromName(mv.Name) && TryImportedAlias(mv.Name, out var realMod) && realMod != null)
+        {
+            shown = mv.Name + "." + mm.Member;
+            member = mm.Member;
+            key = ModuleTopKey(realMod.Replace('.', '_') + "_", mm.Member);
+        }
+        if (key == null || !(constSequenceBindings.ContainsKey(key)
+                             || (arraySizes.ContainsKey(key) && ctArrayConstElements.ContainsKey(key)))) return;
+        // The entry file's own top level shares the slots with its readers.
+        if (key.StartsWith("main.", StringComparison.Ordinal) && currentFunction == "main"
+            && string.IsNullOrEmpty(currentInlinePrefix)) return;
+        throw UserError(
+            $"'{shown}' is a module-level list literal, a compile-time sequence: a store into it from "
+            + "here is lost (other functions read the literal's elements back as constants). Declare it "
+            + $"with its storage, `{member}: list[uint8] = [...]` or `{member}: uint8[N] = [...]`.",
+            target);
+    }
+
+    /// The frame an entry file's (prefix "") or an imported module's top level is lowered in.
+    private static string ModuleTopKey(string prefix, string name)
+        => prefix.Length == 0 ? "main." + name : prefix + "__module_init." + name;
+
+    private bool OwnImportsFromName(string name)
+        => perModuleAliasToOriginal.TryGetValue(OwningModulePrefix(), out var t) && t.ContainsKey(name);
+
     private bool IsTupleBound(string name)
         => tupleBoundNames.Contains(name)
            || (!string.IsNullOrEmpty(currentFunction) && tupleBoundNames.Contains(currentFunction + "." + name))
@@ -5296,6 +5345,7 @@ public partial class IRGenerator
 
     private void EmitIndexAssign(AssignStmt stmt, IndexExpr indexExpr)
     {
+        RefuseStoreIntoModuleSequence(indexExpr);
         if (bufferCopiedIntoList.Count > 0 && indexExpr.Target is VariableExpr copiedTgt
             && ResolveArrayVar(copiedTgt.Name) is { } copiedArr
             && bufferCopiedIntoList.TryGetValue(copiedArr.Name, out int copiedAtLine))
@@ -10809,6 +10859,7 @@ public partial class IRGenerator
 
     private void VisitAugAssign(AugAssignStmt stmt)
     {
+        if (stmt.Target is IndexExpr augSeqTgt) RefuseStoreIntoModuleSequence(augSeqTgt);
         // A const-declared name is immutable; an augmented assignment (`K += 1`) mutates it
         // just like a plain assignment, so reject it with the same located error.
         if (stmt.Target is VariableExpr augConstTgt && IsDeclaredConst(augConstTgt.Name))

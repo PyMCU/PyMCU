@@ -274,4 +274,29 @@ public class ModuleCodeIgnoresEntryGlobalsTests
             ("mc", U8 + "v: uint8 = 7\n"), ("ma", U8 + "from mc import v\ndef f() -> uint8:\n    return v\n"));
         Assert.Contains("mc_v", Reads(ir, "ma_f"));
     }
+
+    private const string ListMsg = "module-level list literal";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreIntoTheEntryFilesListFromAFunctionRefuses(bool cpython) =>
+        Refuses(cpython, ListMsg, U8 + "L = [7, 8]\ndef s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\ns()\nx: uint8 = g()\n");
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAugmentedStoreIntoTheEntryFilesListRefuses(bool cpython) =>
+        Refuses(cpython, ListMsg, U8 + "L = [7, 8]\ndef g() -> uint8:\n    L[0] += 2\n    return L[0]\nx: uint8 = g()\n");
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreAtTheEntryFilesTopLevelIsKept(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\nL[0] = 3\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");
+        Assert.DoesNotContain(7, Returned(ir, "g").OfType<Constant>().Select(c => c.Value));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ADeclaredArrayTakesStoresFromAFunction(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import s, g\ns()\nx: uint8 = g()\n",
+            ("ma", U8 + "L: uint8[2] = [7, 8]\ndef s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\n"));
+        Assert.Contains("ArrayStore", Text(ir, "ma_s"));
+    }
 }
