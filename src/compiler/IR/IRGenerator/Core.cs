@@ -4897,6 +4897,18 @@ public partial class IRGenerator
         return name;
     }
 
+    /// The exporter's own key of a class the code being lowered (an imported module's) imported
+    /// with `from x import Name`, when that class is filed; null otherwise. The bare spelling of
+    /// the same name may be the entry file's class.
+    private string? ImportedClassKey(string name)
+    {
+        if (OwnModulePrefix().Length == 0
+            || !perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own) || !own.ContainsKey(name)
+            || ImportedGlobalKey(name) is not { } key) return null;
+        return classNames.Contains(key) || classFieldLayout.ContainsKey(key) || classDirectMethods.ContainsKey(key)
+            ? key : null;
+    }
+
     private string? ResolvePrefixedClass(string name)
     {
         var prefixTry = currentModulePrefix;
@@ -4910,7 +4922,9 @@ public partial class IRGenerator
             if (lastSep == -1) break;
             prefixTry = prefixTry.Substring(0, lastSep + 1);
         }
-        // Bare spelling last: same entry-file hole as the callee walk above.
+        // Bare spelling last: the entry file's class. A name the module imported is the
+        // exporter's.
+        if (ImportedClassKey(name) is { } importedClass) return importedClass;
         if (classFieldLayout.ContainsKey(name) || classDirectMethods.ContainsKey(name))
             return name;
         return null;

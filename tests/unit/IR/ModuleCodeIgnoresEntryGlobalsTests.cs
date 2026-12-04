@@ -157,4 +157,13 @@ public class ModuleCodeIgnoresEntryGlobalsTests
         Assert.Equal(2, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_n"))).Value);
         Assert.Equal(3, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_c"))).Value);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassTheModuleImportedIsTheExportersNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import cl\nclass Cl:\n    def __init__(self):\n        self.v: uint8 = 101\nx: uint8 = cl()\n",
+            ("mb", "from pymcu.types import uint8\nclass Cl:\n    def __init__(self):\n        self.v: uint8 = 21\n"),
+            ("ma", "from pymcu.types import uint8\nfrom mb import Cl\ndef cl() -> uint8:\n    c = Cl()\n    return c.v\n"));
+        Assert.Equal(21, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_cl"))).Value);
+    }
 }

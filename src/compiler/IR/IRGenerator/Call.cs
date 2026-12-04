@@ -2480,6 +2480,7 @@ public partial class IRGenerator
         if (e is not VariableExpr ve) return null;
         if (ClassmethodClsOf(ve.Name) is { } mapped)
             return classNames.Contains(mapped) ? mapped : ClassNameForDescriptorRewrite(mapped);
+        if (ImportedClassKey(ve.Name) is { } importedCls && classNames.Contains(importedCls)) return importedCls;
         if (classNames.Contains(ve.Name)) return ve.Name;
         string resolved = ResolveCallee(ve.Name);
         return classNames.Contains(resolved) ? resolved : null;
