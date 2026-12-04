@@ -4111,7 +4111,11 @@ public partial class IRGenerator
         // (the same rule as EntryBareHidden): a module that never imported the name has no
         // binding for it, whatever the entry file imported under that spelling.
         if (OwningModulePrefix().Length > 0
-            && perModuleImportedAliases.TryGetValue("", out var entryImports) && entryImports.ContainsKey(name)
+            && perModuleImportedAliases.TryGetValue("", out var entryImports)
+            && entryImports.TryGetValue(name, out var entryMod)
+            // The allocator alias is the driver's injection, which the lowering of a
+            // runtime-sized bytearray(n) names from inside any module (Assign.cs).
+            && entryMod != "pymcu.arena"
             && !OtherModuleImports(name))
         {
             mod = null;
