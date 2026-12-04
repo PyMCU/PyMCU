@@ -299,4 +299,12 @@ public class ModuleCodeIgnoresEntryGlobalsTests
             ("ma", U8 + "L: uint8[2] = [7, 8]\ndef s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\n"));
         Assert.Contains("ArrayStore", Text(ir, "ma_s"));
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnEntryFilesTupleIsNotTheModulesListOfTheSameName(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f\nL = (1, 2)\nx: uint8 = f()\n",
+            ("ma", U8 + "L: uint8[2] = [7, 8]\ndef f() -> uint8:\n    L[0] = 3\n    return L[0]\n"));
+        Assert.Contains("ArrayStore", Text(ir, "ma_f"));
+    }
 }

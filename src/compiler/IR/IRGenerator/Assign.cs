@@ -5298,7 +5298,7 @@ public partial class IRGenerator
         => perModuleAliasToOriginal.TryGetValue(OwningModulePrefix(), out var t) && t.ContainsKey(name);
 
     private bool IsTupleBound(string name)
-        => tupleBoundNames.Contains(name)
+        => (!EntryBareHidden(name) && tupleBoundNames.Contains(name))
            || (!string.IsNullOrEmpty(currentFunction) && tupleBoundNames.Contains(currentFunction + "." + name))
            || (!string.IsNullOrEmpty(currentInlinePrefix) && tupleBoundNames.Contains(currentInlinePrefix + name));
 
