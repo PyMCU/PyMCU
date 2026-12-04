@@ -3348,6 +3348,9 @@ public partial class IRGenerator
             if (!mod.Value.Globals.ContainsKey(name) && !mod.Value.MutableGlobals.ContainsKey(name))
                 continue;
             string mangledMod = mod.Key.Replace('.', '_');
+            // `modules` lists every module any file imported: the code of an imported module
+            // sees only the ones it imported itself (and its own).
+            if (!ModuleVisibleToOwner(mangledMod)) continue;
             // A module-level sequence (`_K = b"\x55"`) is in neither scope table, so the
             // module that owns one saw another module's `_K = const(0x55)` answer for it.
             if (CurrentModuleBindsSequence(name, mangledMod + "_"))
@@ -4103,7 +4106,39 @@ public partial class IRGenerator
         if (perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
             && own.TryGetValue(name, out mod))
             return true;
+        // The flat table also holds the entry file's imports, which no other module sees
+        // (the same rule as EntryBareHidden): a module that never imported the name has no
+        // binding for it, whatever the entry file imported under that spelling.
+        if (OwningModulePrefix().Length > 0
+            && perModuleImportedAliases.TryGetValue("", out var entryImports) && entryImports.ContainsKey(name)
+            && !OtherModuleImports(name))
+        {
+            mod = null;
+            return false;
+        }
         return importedAliases.TryGetValue(name, out mod);
+    }
+
+    /// <summary>
+    /// Whether the module with this mangled name is one the code being lowered can reach: the entry
+    /// file keeps the program-wide view, an imported module sees itself and what its own imports name.
+    /// </summary>
+    private bool ModuleVisibleToOwner(string mangledMod)
+    {
+        string owner = OwningModulePrefix();
+        if (owner.Length == 0 || owner == mangledMod + "_") return true;
+        if (!perModuleImportedAliases.TryGetValue(owner, out var own)) return true;
+        foreach (var m in own.Values)
+            if (m != null && m.Replace('.', '_') == mangledMod) return true;
+        return false;
+    }
+
+    /// <summary>Whether a file other than the entry file imported this name.</summary>
+    private bool OtherModuleImports(string name)
+    {
+        foreach (var (prefix, tbl) in perModuleImportedAliases)
+            if (prefix.Length > 0 && tbl.ContainsKey(name)) return true;
+        return false;
     }
 
     /// <summary>Whether any module in the program imported this name.</summary>

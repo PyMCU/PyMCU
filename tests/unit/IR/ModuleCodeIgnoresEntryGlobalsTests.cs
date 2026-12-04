@@ -185,4 +185,32 @@ public class ModuleCodeIgnoresEntryGlobalsTests
                  + "def f() -> uint8:\n    if REG[BIT]:\n        return 100\n    return 7\n"));
         Assert.Contains("Bit = 5", Text(ir, "ma_f"));
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionNeverReadsANameOnlyTheEntryFileImported(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(cpython, "from mc import zf\nfrom ma import f\nx: uint8 = f()\n",
+            ("mc", "from pymcu.types import uint8\ndef zf() -> uint8:\n    return 100\n"),
+            ("ma", "from pymcu.types import uint8\ndef f() -> uint8:\n    return zf()\n")));
+        Assert.Contains("zf", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleNeverReadsAGlobalOfAModuleOnlyTheEntryFileImported(bool cpython)
+    {
+        var ir = Gen(cpython, "import mc\nfrom ma import f\nx: uint8 = f()\n",
+            ("mc", "from pymcu.types import uint8\nv: uint8 = 7\n"),
+            ("ma", "from pymcu.types import uint8\ndef f() -> uint8:\n    return v\n"));
+        Assert.DoesNotContain("mc_v", Text(ir, "ma_f"));
+        Assert.DoesNotContain("mc_v", Reads(ir, "ma_f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleStillReadsAModuleItImportedItself(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f\nx: uint8 = f()\n",
+            ("mc", "from pymcu.types import uint8\nv: uint8 = 7\n"),
+            ("ma", "from pymcu.types import uint8\nimport mc\ndef f() -> uint8:\n    return mc.v\n"));
+        Assert.Contains("mc_v", Reads(ir, "ma_f"));
+    }
 }
