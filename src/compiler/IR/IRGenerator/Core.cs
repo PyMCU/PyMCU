@@ -4113,9 +4113,10 @@ public partial class IRGenerator
         if (OwningModulePrefix().Length > 0
             && perModuleImportedAliases.TryGetValue("", out var entryImports)
             && entryImports.TryGetValue(name, out var entryMod)
-            // The allocator alias is the driver's injection, which the lowering of a
-            // runtime-sized bytearray(n) names from inside any module (Assign.cs).
-            && entryMod != "pymcu.arena"
+            // Names the lowering itself asks for from inside any module (print and raise writers,
+            // the driver-injected allocator alias): the entry file's import is the program's.
+            && !(entryMod != null && (entryMod == "pymcu.arena"
+                 || (entryMod.StartsWith("pymcu.", StringComparison.Ordinal) && CompilerNamedCallees.Contains(name))))
             && !OtherModuleImports(name))
         {
             mod = null;
@@ -4137,6 +4138,12 @@ public partial class IRGenerator
             if (m != null && m.Replace('.', '_') == mangledMod) return true;
         return false;
     }
+
+    private static readonly HashSet<string> CompilerNamedCallees = new()
+    {
+        "print_str", "uart_read_line", "uart_write", "uart_write_byte_repr", "uart_write_float",
+        "uart_write_float_fmt", "uart_write_fmt", "uart_write_hex", "uart_write_str",
+    };
 
     /// <summary>Whether a file other than the entry file imported this name.</summary>
     private bool OtherModuleImports(string name)
