@@ -798,6 +798,7 @@ public partial class IRGenerator
         this.modulePaths = modulePaths ?? new Dictionary<string, string>();
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
+        CollectWrittenSubscripts(mainAst, importedModules.Values);
         ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address

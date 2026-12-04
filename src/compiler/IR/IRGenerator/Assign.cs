@@ -5257,6 +5257,8 @@ public partial class IRGenerator
     /// </summary>
     private void RefuseStoreIntoModuleSequence(IndexExpr target)
     {
+        // Only a store the program wrote: the lowering builds element stores of its own.
+        if (!writtenSubscripts.Contains(target)) return;
         string own = OwningModulePrefix();
         string? key = null;
         string shown = "", member = "";
@@ -5288,6 +5290,29 @@ public partial class IRGenerator
             + "here is lost (other functions read the literal's elements back as constants). Declare it "
             + $"with its storage, `{member}: list[uint8] = [...]` or `{member}: uint8[N] = [...]`.",
             target);
+    }
+
+    private readonly HashSet<IndexExpr> writtenSubscripts = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The subscript targets of every `x[i] = v` and `x[i] += v` the source files wrote.</summary>
+    private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
+    {
+        void Walk(IEnumerable<Statement> body)
+        {
+            foreach (var st in PyMCU.Frontend.TypeInference.WalkStatements(body))
+                switch (st)
+                {
+                    case AssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case AugAssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case FunctionDef fd: Walk(fd.Body.Statements); break;
+                    case ClassDef cd: Walk(new[] { cd.Body }); break;
+                }
+        }
+        foreach (var ast in modules.Append(main))
+        {
+            Walk(ast.GlobalStatements);
+            foreach (var fn in ast.Functions) Walk(fn.Body.Statements);
+        }
     }
 
     /// The frame an entry file's (prefix "") or an imported module's top level is lowered in.
