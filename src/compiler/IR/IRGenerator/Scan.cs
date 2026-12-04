@@ -689,7 +689,12 @@ public partial class IRGenerator
                 var foldedSeq = new List<Expression>(seqElems.Count);
                 foreach (var el in seqElems)
                     foldedSeq.Add(TryFoldConstElement(el, out int sev)
-                        ? new IntegerLiteral(sev) { Line = el.Line } : el);
+                        ? new IntegerLiteral(sev) { Line = el.Line }
+                        // A name that does not fold yet is read later from the reader's module, which
+                        // does not see this one's globals: it keeps the defining module's spelling.
+                        : el is VariableExpr pending && OwnModulePrefix().Length > 0
+                            ? new VariableExpr(OwnModulePrefix() + pending.Name) { Line = el.Line, Column = el.Column }
+                            : el);
                 constSequenceBindings[currentModulePrefix + innerName] = foldedSeq;
                 continue;
             }

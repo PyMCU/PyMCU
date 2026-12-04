@@ -196,14 +196,10 @@ public class ModuleCodeIgnoresEntryGlobalsTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void AModuleNeverReadsAGlobalOfAModuleOnlyTheEntryFileImported(bool cpython)
-    {
-        var ir = Gen(cpython, "import mc\nfrom ma import f\nx: uint8 = f()\n",
+    public void AModuleNeverReadsAGlobalOfAModuleOnlyTheEntryFileImported(bool cpython) =>
+        Refuses(cpython, "name 'v' is not defined", "import mc\nfrom ma import f\nx: uint8 = f()\n",
             ("mc", "from pymcu.types import uint8\nv: uint8 = 7\n"),
             ("ma", "from pymcu.types import uint8\ndef f() -> uint8:\n    return v\n"));
-        Assert.DoesNotContain("mc_v", Text(ir, "ma_f"));
-        Assert.DoesNotContain("mc_v", Reads(ir, "ma_f"));
-    }
 
     [Theory, MemberData(nameof(FrontEnds))]
     public void AModuleStillReadsAModuleItImportedItself(bool cpython)
@@ -248,5 +244,34 @@ public class ModuleCodeIgnoresEntryGlobalsTests
             ("mb", "from pymcu.types import uint8\nx: uint8 = 7\n"));
         Assert.Contains(ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).OfType<Copy>(),
             c => c.Src is Constant { Value: 100 });
+    }
+
+    private const string U8 = "from pymcu.types import uint8\n";
+
+    private static void Refuses(bool cpython, string needle, string main, params (string Name, string Src)[] mods)
+    {
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(cpython, main, mods));
+        Assert.Contains(needle, ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleNameOfAnotherModuleIsNotBareInAModule(bool cpython) =>
+        Refuses(cpython, "name 'v' is not defined",
+            "import mc\nfrom ma import f\nx: uint8 = f()\n", ("mc", U8 + "v: uint8 = 7\n"),
+            ("ma", U8 + "def f() -> uint8:\n    return v\n"));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATheEntryFilesImportedConstantIsNotAModulesName(bool cpython) =>
+        Refuses(cpython, "name 'z' is not defined",
+            "from mc import z\nfrom ma import f\nx: uint8 = f()\n",
+            ("mc", "from pymcu.types import const\nz: const[uint8] = 100\n"),
+            ("ma", U8 + "def f() -> uint8:\n    return z\n"));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFromImportedNameStillResolvesAsAModuleMember(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f\nx: uint8 = f()\n",
+            ("mc", U8 + "v: uint8 = 7\n"), ("ma", U8 + "from mc import v\ndef f() -> uint8:\n    return v\n"));
+        Assert.Contains("mc_v", Reads(ir, "ma_f"));
     }
 }

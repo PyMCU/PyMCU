@@ -3351,7 +3351,7 @@ public partial class IRGenerator
             string mangledMod = mod.Key.Replace('.', '_');
             // `modules` lists every module any file imported: the code of an imported module
             // sees only the ones it imported itself (and its own).
-            if (!ModuleVisibleToOwner(mangledMod)) continue;
+            if (!ModuleVisibleToOwner(mangledMod, name)) continue;
             // A module-level sequence (`_K = b"\x55"`) is in neither scope table, so the
             // module that owns one saw another module's `_K = const(0x55)` answer for it.
             if (CurrentModuleBindsSequence(name, mangledMod + "_"))
@@ -3860,7 +3860,7 @@ public partial class IRGenerator
         // Imported classes are filed under the mangled key (adafruit_ina219_INA219) in
         // classDirectMethods / classFieldLayout, while classNames holds the bare spelling.
         // A synthesized `type(inst)` that still carries the key must count as defined.
-        if (classNames.Contains(name) || IsImportedAlias(name)
+        if (classNames.Contains(name) || TryImportedAlias(name, out _)
             || aliasToOriginal.ContainsKey(name) || inlineFunctions.ContainsKey(name)
             || functionParams.ContainsKey(name) || functionReturnTypes.ContainsKey(name)
             || externFunctionMap.ContainsKey(name)
@@ -3871,6 +3871,7 @@ public partial class IRGenerator
         // Filed under a module prefix by whichever module declared it.
         foreach (var mod in modules)
         {
+            if (!ModuleVisibleToOwner(mod.Key.Replace('.', '_'), name)) continue;
             string modKey = mod.Key.Replace('.', '_') + "_" + name;
             if (globals.ContainsKey(modKey) || mutableGlobals.ContainsKey(modKey)
                 || variableTypes.ContainsKey(modKey) || constantVariables.ContainsKey(modKey))
@@ -4126,17 +4127,24 @@ public partial class IRGenerator
     }
 
     /// <summary>
-    /// Whether the module with this mangled name is one the code being lowered can reach: the entry
-    /// file keeps the program-wide view, an imported module sees itself and what its own imports name.
+    /// Whether the bare <paramref name="name"/> is a member of the module with this mangled name as
+    /// far as the code being lowered is concerned: the module is the code's own, or the file wrote
+    /// `from m import name`. `import m` binds only `m`, and another file's imports bind nothing here.
+    /// Not applied to the entry file (see below).
     /// </summary>
-    private bool ModuleVisibleToOwner(string mangledMod)
+    private bool ModuleVisibleToOwner(string mangledMod, string name)
     {
-        string owner = OwningModulePrefix();
+        // The module's own prefix, not OwningModulePrefix: a module that imports nothing has no
+        // import table, and a package's __init__ table would stand in for its submodules.
+        string owner = OwnModulePrefix();
+        // The entry file keeps the program-wide view: code of an imported module that is lowered
+        // on its behalf (the outlined bound methods) carries the entry file's empty prefix, so a
+        // narrower answer here would hide that module's own globals from it.
         if (owner.Length == 0 || owner == mangledMod + "_") return true;
-        if (!perModuleImportedAliases.TryGetValue(owner, out var own)) return true;
-        foreach (var m in own.Values)
-            if (m != null && m.Replace('.', '_') == mangledMod) return true;
-        return false;
+        if (!perModuleImportedAliases.TryGetValue(owner, out var own)
+            || !own.TryGetValue(name, out var m) || m == null) return false;
+        return m.Replace('.', '_') == mangledMod
+            && perModuleAliasToOriginal.TryGetValue(owner, out var orig) && orig.ContainsKey(name);
     }
 
     private static readonly HashSet<string> CompilerNamedCallees = new()
