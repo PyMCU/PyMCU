@@ -407,6 +407,73 @@ public class ModuleCodeIgnoresEntryGlobalsTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
+    public void ALiteralStoreWiderThanTheListWidensTheElementType(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s():\n    L[0] = 1000\ns()\n");
+        Assert.Equal(DataType.UINT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AUint16ParameterStoredWidensTheElementType(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s(v: uint16):\n    L[0] = v\ns(1000)\n");
+        Assert.Equal(DataType.UINT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAugmentedStoreTakesTheTypeOfItsOperand(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s(v: uint16):\n    L[0] += v\ns(1000)\n");
+        Assert.Equal(DataType.UINT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAnnotatedReturnOfACallWidensTheElementType(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef r() -> uint16:\n    return 1000\ndef s():\n    L[0] = r()\ns()\n");
+        Assert.Equal(DataType.UINT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnUnannotatedRunTimeValueGetsTheUntypedIntWidth(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s(v):\n    L[0] = v\ns(1000)\n");
+        Assert.Equal(DataType.INT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANegativeLiteralStoredIntoAPositiveListMakesItSigned(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s():\n    L[0] = -5\ns()\n");
+        Assert.Equal(DataType.INT16, Assert.Single(ir.Functions.SelectMany(f => f.Body).OfType<ArrayStore>()
+            .Select(a => a.ElemType).Distinct()));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFloatStoredIntoAnIntegerListKeepsTheRefusal(bool cpython) =>
+        Refuses(cpython, ListMsg, U8 + "L = [7, 8]\ndef s():\n    L[0] = 1.5\ns()\n");
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasOfAModuleListStoresIntoTheModuleListStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s():\n    M = L\n    M[0] = 1\ndef g() -> uint8:\n    return L[0]\ns()\nx: uint8 = g()\n");
+        Assert.Contains("ArrayLoad", Text(ir, "g"));
+        Assert.Contains("ArrayStore", Text(ir, "s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasAtTopLevelStoresIntoTheModuleListStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\nM = L\nM[0] = 1\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");
+        Assert.Contains("ArrayLoad", Text(ir, "g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
     public void AListNothingStoresIntoStaysACompileTimeSequence(bool cpython)
     {
         var ir = Gen(cpython, U8 + "L = [7, 8]\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");

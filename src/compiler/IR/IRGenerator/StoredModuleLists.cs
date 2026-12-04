@@ -40,7 +40,8 @@ public partial class IRGenerator
         }
         if (candidates.Count == 0) return;
 
-        var stored = new HashSet<(string Mod, string Name)>();
+        var stored = new Dictionary<(string Mod, string Name), List<DataType>>();
+        void Note((string, string) k, DataType t) { if (!stored.TryGetValue(k, out var l)) stored[k] = l = new(); l.Add(t); }
         foreach (var (key, ast) in files)
         {
             // `from m import L [as K]` binds K to m's L; `import m [as q]` binds q to m.
@@ -55,21 +56,105 @@ public partial class IRGenerator
                     modAlias[imp.ModuleAlias.Length > 0 ? imp.ModuleAlias : imp.ModuleName] = imp.ModuleName;
             }
 
-            void Store(Expression target, HashSet<string> shadow)
+            // What the scan can type of a stored value: declared types of the function's
+            // parameters and annotated locals, this module's annotated globals and the annotated
+            // returns of its functions, and number literals. Null is unknown.
+            var modTypes = new Dictionary<string, string>();
+            foreach (var st in ast.GlobalStatements)
+                switch (st)
+                {
+                    case AnnAssign a: modTypes[a.Target] = a.Annotation; break;
+                    case VarDecl d: modTypes[d.Name] = d.VarType; break;
+                }
+            var fnRet = ast.Functions.GroupBy(f => f.Name).Where(g => g.Count() == 1)
+                .ToDictionary(g => g.Key, g => g.First().ReturnType ?? "");
+            var scope = new Dictionary<string, string>();
+            var scopeLocals = new HashSet<string>();
+
+            static DataType? Known(string? t)
+            {
+                if (string.IsNullOrEmpty(t)) return null;
+                var d = DataTypeExtensions.StringToDataType(t);
+                return d is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16
+                    or DataType.UINT32 or DataType.INT32 or DataType.FLOAT ? d : null;
+            }
+            static DataType Bump(DataType t) => t switch
+            {
+                DataType.UINT8 => DataType.UINT16, DataType.INT8 => DataType.INT16,
+                DataType.UINT16 => DataType.UINT32, DataType.INT16 => DataType.INT32, _ => t,
+            };
+            // VOID: the read of a stored list's own element (a swap), which adds nothing.
+            DataType? TypeOf(Expression e)
+            {
+                switch (e)
+                {
+                    case IntegerLiteral or FloatLiteral or BooleanLiteral:
+                        return e is FloatLiteral ? DataType.FLOAT : InferExprType(e);
+                    case UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral il }:
+                        return InferExprType(new IntegerLiteral(-il.Value));
+                    case UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: FloatLiteral }:
+                        return DataType.FLOAT;
+                    case VariableExpr v:
+                        if (scope.TryGetValue(v.Name, out var lt)) return Known(lt);
+                        return scopeLocals.Contains(v.Name) ? null
+                            : modTypes.TryGetValue(v.Name, out var mt) ? Known(mt) : null;
+                    case CallExpr { Callee: VariableExpr f }:
+                        return Known(f.Name) ?? (fnRet.TryGetValue(f.Name, out var rt) ? Known(rt) : null);
+                    case IndexExpr { Target: VariableExpr iv } when candidates.ContainsKey((key, iv.Name)):
+                        return DataType.VOID;
+                    case TernaryExpr t:
+                        return TypeOf(t.TrueVal) is { } ta && TypeOf(t.FalseVal) is { } tb
+                            ? DataTypeExtensions.GetPromotedType(ta, tb) : null;
+                    case BinaryExpr b:
+                    {
+                        try
+                        {
+                            return InferExprType(new IntegerLiteral(EvaluateConstantExpr(b)));
+                        }
+                        catch (Exception) { }
+                        if (TypeOf(b.Left) is not { } l || TypeOf(b.Right) is not { } r) return null;
+                        if (l == DataType.VOID || r == DataType.VOID) return l == DataType.VOID ? r : l;
+                        var pt = DataTypeExtensions.GetPromotedType(l, r);
+                        return b.Op is Frontend.BinaryOp.Add or Frontend.BinaryOp.Sub or Frontend.BinaryOp.Mul
+                            or Frontend.BinaryOp.LShift ? Bump(pt) : pt;
+                    }
+                    default: return null;
+                }
+            }
+            // An unannotated run-time integer has no width the scan can know. The language's own
+            // untyped `int` is int16 (StringToDataType), wider than the uint8 an untyped slot starts
+            // at before inference and the width seeds widen it.
+            DataType Typed(Expression? v) => v == null ? DataType.INT16 : TypeOf(v) ?? DataType.INT16;
+
+            void Store(Expression target, Expression? value, HashSet<string> shadow)
             {
                 switch (target)
                 {
                     case TupleExpr te:
-                        foreach (var el in te.Elements) Store(el, shadow);
+                        for (int i = 0; i < te.Elements.Count; i++)
+                            Store(te.Elements[i],
+                                value is TupleExpr vt && vt.Elements.Count == te.Elements.Count ? vt.Elements[i] : null,
+                                shadow);
                         break;
                     case IndexExpr { Target: VariableExpr v } when !shadow.Contains(v.Name):
-                        stored.Add(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name));
+                        Note(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), Typed(value));
                         break;
                     case IndexExpr { Target: MemberAccessExpr { Object: VariableExpr m } ma }
                         when !shadow.Contains(m.Name) && modAlias.TryGetValue(m.Name, out var mod):
-                        stored.Add((mod, ma.Member));
+                        Note((mod, ma.Member), Typed(value));
                         break;
                 }
+            }
+
+            // `M = L` binds a second name to the same list, and a store through M is a store into
+            // L that no scan of M's own subscripts can attribute: the binding counts as a store.
+            void Alias(Expression value, HashSet<string> shadow)
+            {
+                if (value is VariableExpr v && !shadow.Contains(v.Name))
+                    Note(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), DataType.VOID);
+                else if (value is MemberAccessExpr { Object: VariableExpr m } ma
+                         && !shadow.Contains(m.Name) && modAlias.TryGetValue(m.Name, out var mod))
+                    Note((mod, ma.Member), DataType.VOID);
             }
 
             void Walk(IEnumerable<Statement> body, HashSet<string> shadow)
@@ -77,8 +162,8 @@ public partial class IRGenerator
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
                     {
-                        case AssignStmt a: Store(a.Target, shadow); break;
-                        case AugAssignStmt a: Store(a.Target, shadow); break;
+                        case AssignStmt a: Store(a.Target, a.Value, shadow); Alias(a.Value, shadow); break;
+                        case AugAssignStmt a: Store(a.Target, a.Value, shadow); break;
                         case FunctionDef fd: WalkFunction(fd, shadow); break;
                         case ClassDef cd: Walk(new[] { cd.Body }, shadow); break;
                     }
@@ -110,16 +195,37 @@ public partial class IRGenerator
                     }
                 foreach (var g in TypeInference.WalkStatements(body).OfType<GlobalStmt>())
                     local.ExceptWith(g.Names);
+                scope.Clear(); scopeLocals.Clear();
+                foreach (var p in fd.Params) if (p.Type.Length > 0) scope[p.Name] = p.Type;
+                foreach (var st in TypeInference.WalkStatements(body))
+                    switch (st)
+                    {
+                        case AnnAssign a: scope[a.Target] = a.Annotation; break;
+                        case VarDecl d: scope[d.Name] = d.VarType; break;
+                    }
+                scopeLocals.UnionWith(local.Where(n => !scope.ContainsKey(n)));
                 Walk(body, local);
             }
 
+            scope.Clear(); scopeLocals.Clear();
             Walk(ast.GlobalStatements, new HashSet<string>());
             foreach (var fn in ast.Functions) WalkFunction(fn, new HashSet<string>());
         }
 
-        foreach (var (name, (ast, at, type)) in candidates.Select(kv => (kv.Key, kv.Value)))
+        foreach (var (name, (ast, at, litType)) in candidates.Select(kv => (kv.Key, kv.Value)))
         {
-            if (!stored.Contains(name)) continue;
+            if (!stored.TryGetValue(name, out var types)) continue;
+            // A float stored into an integer list would change the representation of every
+            // element: the literal keeps its located refusal.
+            string type = litType;
+            if (type != "float" && types.Contains(DataType.FLOAT)) continue;
+            if (type != "float")
+            {
+                var wide = DataTypeExtensions.StringToDataType(type);
+                foreach (var t in types.Where(t => t != DataType.VOID))
+                    wide = DataTypeExtensions.GetPromotedType(wide, t);
+                type = TypeName(wide);
+            }
             var asg = (AssignStmt)ast.GlobalStatements[at];
             int n = ((ListExpr)asg.Value).Elements.Count;
             ast.GlobalStatements[at] = new AnnAssign(name.Name, $"{type}[{n}]", asg.Value)
