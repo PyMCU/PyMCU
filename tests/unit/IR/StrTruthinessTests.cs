@@ -240,4 +240,48 @@ public class StrTruthinessTests
         var ir = Gen(StrPick + "def h() -> str:\n    return pick(1)\nx: uint8 = 0\nif h():\n    x = 1\n", cpython);
         Assert.True(ComparesWithEmptyId(Body(ir, "main")));
     }
+
+    private const string TwoClasses =
+        "def num(n: uint16) -> uint16:\n    return n\n"
+        + "class A:\n    def __init__(self, n: uint8):\n        self.state = pick(n)\n"
+        + "class B:\n    def __init__(self, x: uint16):\n        self.state: uint16 = num(x)\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldOfOneClassIsAStrAndTheSameNameInAnotherClassIsAnInteger(bool cpython)
+    {
+        var str = Gen(StrPick + TwoClasses + "a = A(1)\nb = B(256)\nx: uint8 = 0\nif a.state:\n    x = 1\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(str, "main")));
+        var num = Gen(StrPick + TwoClasses + "a = A(1)\nb = B(256)\nx: uint8 = 0\nif b.state:\n    x = 1\n", cpython);
+        Assert.False(ComparesWithEmptyId(Body(num, "main")));
+        Assert.Contains(Body(num, "main"), i => i is JumpIfZero { Condition: Variable });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldSetInABaseClassIsAStrThroughASubclassInstance(bool cpython)
+    {
+        var ir = Gen(StrPick + "class Base:\n    def __init__(self, n: uint8):\n        self.s = pick(n)\n"
+                     + "class Sub(Base):\n    def other(self) -> uint8:\n        return 1\n"
+                     + "o = Sub(1)\nx: uint8 = 0\nif o.s:\n    x = 1\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "main")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnIntegerLocalOfAnotherFunctionIsNotAffectedByAStrResultName(bool cpython)
+    {
+        var ir = Gen(StrPick + "def num(n: uint16) -> uint16:\n    return n\n"
+                     + "def a() -> uint8:\n    r = pick(1)\n    if r:\n        return 1\n    return 0\n"
+                     + "def b(x: uint16) -> uint8:\n    r: uint16 = num(x)\n    if r:\n        return 1\n    return 0\n"
+                     + "p: uint8 = a()\nq: uint8 = b(256)\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "a")));
+        Assert.False(ComparesWithEmptyId(Body(ir, "b")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionAndAMethodOfTheSameNameStillCompile(bool cpython)
+    {
+        var ir = Gen("def get(n: uint8) -> str:\n    if n == 1:\n        return \"\"\n    return \"abc\"\n"
+                     + "class K:\n    def get(self) -> uint16:\n        return 300\n"
+                     + "k = K()\nr = get(1)\nx: uint8 = 0\nif r:\n    x = 1\nz = k.get()\n", cpython);
+        Assert.NotEmpty(Body(ir, "main"));
+    }
 }

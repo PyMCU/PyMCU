@@ -1811,7 +1811,10 @@ public partial class IRGenerator
     // binds from a call of a compiled function or method returning str, found by a whole-body
     // scan (MarkStrResultBindings), so the fact does not depend on emission order.
     private HashSet<string> strResultNames = new();
-    private HashSet<string> strResultFields = new();
+    // "Class.field" -> whether the field holds a str result (false: the class stores something
+    // else in it). Walk strClassBases to find the class that stores it.
+    private Dictionary<string, bool> strResultFields = new();
+    private Dictionary<string, List<string>> strClassBases = new();
 
     // Names of fixed-size arrays that own one contiguous SRAM block. The per-function scan
     // adds the locals a body subscripts with a non-constant index; the creation paths add the

@@ -1462,7 +1462,6 @@ public partial class IRGenerator
             _ => false,
         };
 
-        var fieldOk = new Dictionary<string, bool>();
         var namesOk = new Dictionary<string, bool>();
         void Bind(Dictionary<string, bool> into, string key, Expression? value)
         {
@@ -1474,7 +1473,6 @@ public partial class IRGenerator
         }
 
         var found = new HashSet<string>();
-        var foundFields = new HashSet<string>();
         foreach (var fn in fns)
         {
             var declaredGlobal = new HashSet<string>();
@@ -1489,10 +1487,6 @@ public partial class IRGenerator
                         Bind(namesOk, Key(v.Name), a.Value);
                         if (IsStrCall(a.Value)) found.Add(Key(v.Name));
                         break;
-                    case AssignStmt { Target: MemberAccessExpr m } a:
-                        Bind(fieldOk, m.Member, a.Value);
-                        if (IsStrCall(a.Value)) foundFields.Add(m.Member);
-                        break;
                     case AnnAssign an:
                         Bind(namesOk, Key(an.Target), an.Value);
                         if (IsStrCall(an.Value)) found.Add(Key(an.Target));
@@ -1503,9 +1497,6 @@ public partial class IRGenerator
                         break;
                     case AugAssignStmt { Target: VariableExpr av }:
                         namesOk[Key(av.Name)] = false;
-                        break;
-                    case AugAssignStmt { Target: MemberAccessExpr am }:
-                        fieldOk[am.Member] = false;
                         break;
                 }
             }
@@ -1522,8 +1513,50 @@ public partial class IRGenerator
                 if (mutableGlobals.ContainsKey(k)) mutableGlobals[k] = DataType.UINT16;
             }
         }
-        foreach (var f in foundFields)
-            if (fieldOk.GetValueOrDefault(f, true)) strResultFields.Add(f);
+        MarkStrResultFields(ast, IsStrCall, Bind);
+    }
+
+    /// <summary>
+    /// Fields keyed by the class that owns them: `self.f = ...` written in a method of class C
+    /// is (C, f). A field is a str result when some store of it is a call of a str-returning
+    /// callee and no store is anything but a str, a name or a call. A store through any other
+    /// receiver is not recorded (the class is not known here).
+    /// </summary>
+    private void MarkStrResultFields(ProgramNode ast, Func<Expression?, bool> isStrCall,
+                                     Action<Dictionary<string, bool>, string, Expression?> bind)
+    {
+        var ok = new Dictionary<string, bool>();
+        var found = new HashSet<string>();
+        void Walk(Statement st)
+        {
+            if (st is not ClassDef cls || cls.Body is not Block body) return;
+            strClassBases[cls.Name] = cls.Bases;
+            foreach (var member in TypeInference.WalkStatements(body.Statements))
+            {
+                if (member is FunctionDef fn)
+                    foreach (var w in TypeInference.WalkStatements(fn.Body))
+                    {
+                        switch (w)
+                        {
+                            case AssignStmt { Target: MemberAccessExpr { Object: VariableExpr { Name: "self" } } m } a:
+                                bind(ok, cls.Name + "." + m.Member, a.Value);
+                                if (isStrCall(a.Value)) found.Add(cls.Name + "." + m.Member);
+                                break;
+                            case AnnAssign an when an.Target.StartsWith("self.", StringComparison.Ordinal):
+                                bind(ok, cls.Name + "." + an.Target[5..], an.Value);
+                                if (isStrCall(an.Value)) found.Add(cls.Name + "." + an.Target[5..]);
+                                break;
+                            case AugAssignStmt { Target: MemberAccessExpr { Object: VariableExpr { Name: "self" } } am }:
+                                ok[cls.Name + "." + am.Member] = false;
+                                break;
+                        }
+                    }
+                else Walk(member);
+            }
+        }
+        foreach (var st in ast.GlobalStatements) Walk(st);
+        // every class that mentions the field answers for it: true only for a str result
+        foreach (var kv in ok) strResultFields[kv.Key] = kv.Value && found.Contains(kv.Key);
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>

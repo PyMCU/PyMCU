@@ -939,9 +939,45 @@ public partial class IRGenerator
     /// Whether a name or field is a slot that took a compiled function's str result
     /// (<see cref="strIdHolders"/>). Resolved by name only, so nothing is visited or emitted.
     /// </summary>
+    private bool StrResultFieldOf(MemberAccessExpr m)
+    {
+        if (strResultFields.Count == 0 || m.Object is not VariableExpr root) return false;
+        string? cls = null;
+        foreach (string prefix in new[]
+                 {
+                     currentInlinePrefix,
+                     !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." : null,
+                     "",
+                 })
+        {
+            if (prefix == null) continue;
+            string baseName = ResolveAlias(prefix + root.Name);
+            cls = classNames.Contains(baseName) ? baseName : ReceiverClassThroughAliases(baseName);
+            if (cls != null) break;
+        }
+        if (cls == null && root.Name == "self" && methodInstanceTypes.TryGetValue(currentFunction ?? "", out var mc))
+            cls = mc;
+        // `self` in a method compiled on its own: the class is the one the method is named for.
+        if (cls == null && root.Name == "self" && !string.IsNullOrEmpty(currentFunction)
+            && string.IsNullOrEmpty(currentInlinePrefix))
+            foreach (var cn in classNames)
+                if (currentFunction.StartsWith(cn + "_", StringComparison.Ordinal)
+                    && (cls == null || cn.Length > cls.Length)) cls = cn;
+        if (cls == null) return false;
+        // The scan names classes bare; the generator may prefix them with the module's.
+        if (!string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal))
+            cls = cls[currentModulePrefix.Length..];
+        for (int depth = 0; depth < 20 && cls != null; depth++)
+        {
+            if (strResultFields.TryGetValue(cls + "." + m.Member, out var isStr)) return isStr;
+            cls = strClassBases.TryGetValue(cls, out var bases) && bases.Count > 0 ? bases[0] : null;
+        }
+        return false;
+    }
+
     private bool HoldsStrId(Expression e)
     {
-        if (e is MemberAccessExpr { Member: var member } && strResultFields.Contains(member)) return true;
+        if (e is MemberAccessExpr fieldRead && StrResultFieldOf(fieldRead)) return true;
         if (e is VariableExpr sv && !string.IsNullOrEmpty(currentFunction)
             && string.IsNullOrEmpty(currentInlinePrefix))
         {
