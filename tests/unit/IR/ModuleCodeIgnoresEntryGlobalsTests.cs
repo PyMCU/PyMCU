@@ -275,6 +275,26 @@ public class ModuleCodeIgnoresEntryGlobalsTests
         Assert.Contains("mc_v", Reads(ir, "ma_f"));
     }
 
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TheEntryFileDoesNotSeeANameOnlyAnImportedModuleDefines(bool cpython) =>
+        Refuses(cpython, "name 'vq' is not defined",
+            "import mb\ndef f() -> uint8:\n    return vq\nx: uint8 = f() + mb.g()\n",
+            ("mb", U8 + "vq: uint8 = 7\ndef g() -> uint8:\n    return vq\n"));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFromImportOfOneNameDoesNotBringTheModulesOtherGlobalsIntoTheEntryFile(bool cpython) =>
+        Refuses(cpython, "name 'vq' is not defined",
+            "from mb import g\ndef f() -> uint8:\n    return vq\nx: uint8 = f() + g()\n",
+            ("mb", U8 + "vq: uint8 = 7\ndef g() -> uint8:\n    return vq\n"));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TheEntryFileReadsAGlobalItImportedByName(bool cpython)
+    {
+        var ir = Gen(cpython, "from mb import g, vq\ndef f() -> uint8:\n    return vq\nx: uint8 = f() + g()\n",
+            ("mb", U8 + "vq: uint8 = 7\ndef g() -> uint8:\n    return vq\n"));
+        Assert.Contains("mb_vq", Reads(ir, "f"));
+    }
+
     // The bound body of an imported module's method is lowered in that module's frame, so it
     // reads the module's own globals; in the entry file's frame they were invisible to it and
     // the shared body was abandoned for a per-site expansion.

@@ -4166,17 +4166,14 @@ public partial class IRGenerator
     /// Whether the bare <paramref name="name"/> is a member of the module with this mangled name as
     /// far as the code being lowered is concerned: the module is the code's own, or the file wrote
     /// `from m import name`. `import m` binds only `m`, and another file's imports bind nothing here.
-    /// Not applied to the entry file (see below).
+    /// The entry file is no exception.
     /// </summary>
     private bool ModuleVisibleToOwner(string mangledMod, string name)
     {
         // The module's own prefix, not OwningModulePrefix: a module that imports nothing has no
         // import table, and a package's __init__ table would stand in for its submodules.
         string owner = OwnModulePrefix();
-        // The entry file keeps the program-wide view: code of an imported module that is lowered
-        // on its behalf (the outlined bound methods) carries the entry file's empty prefix, so a
-        // narrower answer here would hide that module's own globals from it.
-        if (owner.Length == 0 || owner == mangledMod + "_") return true;
+        if (owner == mangledMod + "_") return true;
         if (!perModuleImportedAliases.TryGetValue(owner, out var own)
             || !own.TryGetValue(name, out var m) || m == null) return false;
         return m.Replace('.', '_') == mangledMod
