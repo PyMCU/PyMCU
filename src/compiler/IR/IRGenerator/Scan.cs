@@ -6548,6 +6548,7 @@ public partial class IRGenerator
                 // populated by then -- in TryConstIntTruthiness.
                 if (locallyBound.Contains(v.Name)) return null;
                 if (ConstName(currentModulePrefix + v.Name) is { } cm) return cm;
+                if (EntryBareHidden(v.Name)) return null;
                 if (constantVariables.TryGetValue(v.Name, out int cv)) return cv != 0;
                 if (localConstantValues.TryGetValue(v.Name, out cv) && !ForeignFlowRead(v.Name))
                     return cv != 0;

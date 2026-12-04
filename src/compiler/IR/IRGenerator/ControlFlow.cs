@@ -300,7 +300,7 @@ public partial class IRGenerator
         int? ResolveInt(Expression expr)
         {
             if (expr is IntegerLiteral num) return num.Value;
-            if (expr is VariableExpr v && globals.TryGetValue(v.Name, out var sym) && !sym.IsMemoryAddress)
+            if (expr is VariableExpr v && !EntryBareHidden(v.Name) && globals.TryGetValue(v.Name, out var sym) && !sym.IsMemoryAddress)
                 return sym.Value;
             // A class constant as the bit index: `if TIFR1[Timer1.TOV1]:`. A grouped
             // peripheral keeps its bit positions next to its registers, so this is the
@@ -839,6 +839,8 @@ public partial class IRGenerator
         // bare name past this point would fold the branch on a binding the function
         // does not read.
         if (q != ve.Name && variableTypes.ContainsKey(q)) return false;
+        // The entry file's bare-keyed binding is not an imported module's (EntryBareHidden).
+        if (EntryBareHidden(ve.Name)) return false;
         if (constantVariables.TryGetValue(ve.Name, out cv)
             || (localConstantValues.TryGetValue(ve.Name, out cv) && !ForeignFlowRead(ve.Name)))
         {

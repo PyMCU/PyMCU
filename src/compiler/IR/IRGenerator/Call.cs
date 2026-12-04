@@ -13920,7 +13920,7 @@ public partial class IRGenerator
                 if (constantVariables.TryGetValue(currentInlinePrefix + ve.Name, out int cvip)) return cvip;
                 if (!string.IsNullOrEmpty(currentFunction) &&
                     constantVariables.TryGetValue(currentFunction + "." + ve.Name, out int cvf)) return cvf;
-                if (constantVariables.TryGetValue(ve.Name, out int cvb)) return cvb;
+                if (!EntryBareHidden(ve.Name) && constantVariables.TryGetValue(ve.Name, out int cvb)) return cvb;
                 // Otherwise a const folds to a Constant; a register/MMIO symbol resolves
                 // to a MemoryAddress. Name resolution is side-effect free (no IR emitted).
                 return VisitExpression(e) switch

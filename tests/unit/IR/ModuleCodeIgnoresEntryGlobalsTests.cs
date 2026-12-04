@@ -166,4 +166,23 @@ public class ModuleCodeIgnoresEntryGlobalsTests
             ("ma", "from pymcu.types import uint8\nfrom mb import Cl\ndef cl() -> uint8:\n    c = Cl()\n    return c.v\n"));
         Assert.Equal(21, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_cl"))).Value);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnUntypedModuleFlagIsNotTheEntryFilesInACondition(bool cpython)
+    {
+        // The entry file's `flag = 1` is a compile-time truth; the module's `flag = 0` is not it.
+        var ir = Gen(cpython, "from ma import f\nflag = 1\nx: uint8 = f()\n",
+            ("ma", "from pymcu.types import uint8\nflag = 0\ndef f() -> uint8:\n    if flag:\n        return 100\n    return 7\n"));
+        Assert.Contains("ma_flag", Text(ir, "ma_f"));
+        Assert.Equal(2, Returned(ir, "ma_f").Count);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABitIndexConstantIsTheModulesNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f\nfrom pymcu.types import const\nBIT: const[uint8] = 1\nx: uint8 = f()\n",
+            ("ma", "from pymcu.types import uint8, const, ptr\nBIT: const[uint8] = 5\nREG: ptr[uint8] = ptr(0x24)\n"
+                 + "def f() -> uint8:\n    if REG[BIT]:\n        return 100\n    return 7\n"));
+        Assert.Contains("Bit = 5", Text(ir, "ma_f"));
+    }
 }
