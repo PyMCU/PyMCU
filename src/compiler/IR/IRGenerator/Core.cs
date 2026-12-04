@@ -949,6 +949,7 @@ public partial class IRGenerator
         foreach (var exn in PyMCU.Common.BuiltinExceptionNames.Codes)
             constantVariables[exn.Key] = exn.Value;
 
+        CheckEntryRebindOrder(mainAst);
         foreach (var imp in mainAst.Imports)
         {
             if (imp.ModuleName == "pymcu.types")
@@ -4257,6 +4258,42 @@ public partial class IRGenerator
             "shim's placeholder -- a bound name can only carry the module global, which is " +
             $"'rp2' for every chip. Write 'import {imp.ModuleName}' and read " +
             $"{imp.ModuleName}.platform -- the compiler substitutes the real value there.", imp);
+    }
+
+    /// <summary>
+    /// `x = 1` then `from m import x` binds m's `x` in Python (the later binding wins), and
+    /// `from m import f` then `def f` binds the entry file's. The entry file's globals are keyed
+    /// by bare name, one binding per spelling, and the lowering keeps the entry file's
+    /// assignment in the first case and m's function in the second: both read the other
+    /// binding's value. The later binding is not tracked, so the two orders refuse.
+    /// </summary>
+    private void CheckEntryRebindOrder(ProgramNode ast)
+    {
+        foreach (var imp in ast.Imports)
+        {
+            if (imp.InFunctionScope || imp.IsOptional || imp.Line <= 0) continue;
+            foreach (var sym in imp.Symbols)
+            {
+                string bound = imp.Aliases.TryGetValue(sym, out var al) ? al : sym;
+                foreach (var st in ast.GlobalStatements)
+                {
+                    if (st.Line <= 0) continue;
+                    string? assigned = st is VarDecl vd ? vd.Name
+                        : st is AssignStmt { Target: VariableExpr tv } ? tv.Name
+                        : st is ClassDef cd ? cd.Name : null;
+                    if (assigned == bound && st.Line < imp.Line)
+                        throw UserError($"name '{bound}' is bound at line {st.Line} and then bound again by "
+                            + $"`from {imp.ModuleName} import {sym}`: the entry file's globals are kept by bare "
+                            + "name, so only one of the two bindings can be kept. Rename one of them", imp);
+                }
+                foreach (var fn in ast.Functions)
+                    if (fn.Name == bound && fn.Line > imp.Line)
+                        throw UserError($"function '{bound}' is defined at line {fn.Line} after "
+                            + $"`from {imp.ModuleName} import {sym}` bound the same name: the entry file's "
+                            + "globals are kept by bare name, so only one of the two bindings can be kept. "
+                            + "Rename one of them", imp);
+            }
+        }
     }
 
     /// <summary>

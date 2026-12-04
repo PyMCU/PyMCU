@@ -213,4 +213,40 @@ public class ModuleCodeIgnoresEntryGlobalsTests
             ("ma", "from pymcu.types import uint8\nimport mc\ndef f() -> uint8:\n    return mc.v\n"));
         Assert.Contains("mc_v", Reads(ir, "ma_f"));
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAssignmentBeforeAnImportOfTheSameNameRefuses(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(cpython,
+            "from pymcu.types import uint8\nx: uint8 = 100\nfrom mb import x\ny: uint8 = x\n",
+            ("mb", "from pymcu.types import uint8\nx: uint8 = 7\n")));
+        Assert.Contains("'x'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassBeforeAnImportOfTheSameNameRefuses(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(cpython,
+            "from pymcu.types import uint8\nclass K:\n    def __init__(self):\n        self.v: uint8 = 100\nfrom mb import K\ny: uint8 = K().v\n",
+            ("mb", "from pymcu.types import uint8\nclass K:\n    def __init__(self):\n        self.v: uint8 = 7\n")));
+        Assert.Contains("'K'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionDefinedAfterAnImportOfTheSameNameRefuses(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<System.Exception>(() => Gen(cpython,
+            "from pymcu.types import uint8\nfrom mb import h\ndef h() -> uint8:\n    return 100\ny: uint8 = h()\n",
+            ("mb", "from pymcu.types import uint8\ndef h() -> uint8:\n    return 7\n")));
+        Assert.Contains("'h'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAssignmentAfterAnImportOfTheSameNameStillWins(bool cpython)
+    {
+        var ir = Gen(cpython, "from pymcu.types import uint8\nfrom mb import x\nx: uint8 = 100\ny: uint8 = x\n",
+            ("mb", "from pymcu.types import uint8\nx: uint8 = 7\n"));
+        Assert.Contains(ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body).OfType<Copy>(),
+            c => c.Src is Constant { Value: 100 });
+    }
 }
