@@ -319,9 +319,40 @@ public sealed class NameResolution
             new Binding(kind, scope.Name, name, entry.SourceFile, line));
     }
 
+    /// The expressions a statement itself holds, not those of the statements nested in it.
+    internal static IEnumerable<Expression> OwnExpressions(Statement st)
+    {
+        var list = new List<Expression?>();
+        switch (st)
+        {
+            case ExprStmt e: list.Add(e.Expr); break;
+            case AssignStmt a: list.Add(a.Value); list.Add(a.Target); break;
+            case AugAssignStmt ag: list.Add(ag.Target); list.Add(ag.Value); break;
+            case AnnAssign an: list.Add(an.Value); break;
+            case VarDecl vd: list.Add(vd.Init); break;
+            case TupleUnpackStmt tu: list.Add(tu.Value); break;
+            case ReturnStmt r: list.Add(r.Value); break;
+            case AssertStmt asr: list.Add(asr.Condition); break;
+            case RaiseStmt rs: list.Add(rs.MessageExpr); break;
+            case IfStmt i: list.Add(i.Condition); list.AddRange(i.ElifBranches.Select(b => (Expression?)b.Condition)); break;
+            case WhileStmt w: list.Add(w.Condition); break;
+            case ForStmt f: list.AddRange(new[] { f.RangeStart, f.RangeStop, f.RangeStep, f.Iterable }); break;
+            case WithStmt ws: list.Add(ws.ContextExpr); break;
+            case MatchStmt m: list.Add(m.Target); list.AddRange(m.Branches.Select(b => b.Guard)); break;
+        }
+        return list.Where(e => e != null).Select(e => e!);
+    }
+
+    /// The names a statement's own expressions bind with `:=`. A walrus binds in the scope the
+    /// statement is in, a comprehension's included.
+    internal static IEnumerable<string> WalrusTargets(Statement st)
+        => OwnExpressions(st).SelectMany(e => IRGenerator.IRGenerator.AstNodes(e, descendIntoFunctions: false))
+            .OfType<WalrusExpr>().Select(w => w.VarName);
+
     /// <summary>Every simple name a statement binds, with the line it binds it on.</summary>
     internal static IEnumerable<(string Name, int Line)> BoundNames(Statement st)
     {
+        foreach (var w in WalrusTargets(st)) yield return (w, st.Line);
         switch (st)
         {
             case VarDecl vd:
@@ -456,9 +487,18 @@ public sealed class NameResolution
             }
         }
 
-        // 3. A global of the module being lowered, then of the entry file.
-        if (moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
-        if (moduleGlobals.ContainsKey(bare)) return bare;
+        // 3. A global of the module being lowered, then of the entry file. A method's prefix
+        //    carries its class (`ma_Dev_`): its free names are the MODULE's (`ma_`), and the
+        //    entry file's global of the same name is another binding. The class-qualified
+        //    spelling is how a class BODY sees its own attributes, never a method.
+        bool inBody = inlinePrefix.Length > 0
+            || (function.Length > 0 && scopes.TryGetValue(function, out var fnScope) && !fnScope.IsModuleLevel);
+        string owner = OwnerPrefix(modulePrefix);
+        if ((!inBody || owner.Length == 0) && moduleGlobals.ContainsKey(modulePrefix + bare)) return modulePrefix + bare;
+        if (moduleGlobals.ContainsKey(owner + bare)) return owner + bare;
+        // The entry file's global is no module's: another module reaches it only through an
+        // import, which the generator's ladder resolves to the exporter's own key.
+        if (owner.Length == 0 && moduleGlobals.ContainsKey(bare)) return bare;
 
         return null;
     }

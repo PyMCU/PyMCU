@@ -325,7 +325,8 @@ public partial class IRGenerator
                 if (currentFunction.EndsWith("__module_init", StringComparison.Ordinal))
                 {
                     string modStrKey = currentModulePrefix + strTgt.Name;
-                    if (modStrKey != strKey && mutableGlobals.ContainsKey(modStrKey)
+                    if (modStrKey != strKey
+                        && (mutableGlobals.ContainsKey(modStrKey) || ModuleGlobalKey(strTgt.Name) == modStrKey)
                         && !multiStrVariables.ContainsKey(modStrKey))
                     {
                         strConstantVariables[modStrKey] = boundText;
@@ -2920,6 +2921,11 @@ public partial class IRGenerator
                 // stop (Temporary.IsScratchName ends the walk), so `s = <call>` would
                 // flatten `s.field` to a slot the constructor never wrote.
                 variableAliases[tDst.Name] = instAnchor ?? tSrc.Name;
+                // The text a call result holds is filed under the result temp, and this alias is
+                // value-tracking: the next label (the exit of any later @inline expansion) drops
+                // it, and `print(t)` then streamed the interned id. The binding owns the text.
+                if (instAnchor == null && CompileTimeTextOf(tSrc) is { } retText)
+                    strConstantVariables[tDst.Name] = retText;
                 // The temp stands for a scalar view of shared storage (`y = make().n`):
                 // the byte aliases across, the class does not.
                 if (ValIsScalarView(value)) scalarMaskedNames.Add(tDst.Name);
@@ -7735,6 +7741,14 @@ public partial class IRGenerator
             if (!(target is Constant tc && val is Constant vc && tc.Value == vc.Value))
                 Emit(new Copy(val, target));
 
+            // `t: str = f()`: the text the initializer holds (a call's result temp, another
+            // str name) is the declared binding's own, as `t: str = "hi"` files it above. The
+            // slot only has the interned id, which print(t) streams as a number.
+            if (stmt.VarType == "str" && strSlot == null && stmt.Init is not StringLiteral
+                && !multiStrVariables.ContainsKey(q2)
+                && CompileTimeTextOf(val) is { } declText)
+                strConstantVariables[q2] = declText;
+
             // Positive proof for NameIsScalarAtThisSite (Call.cs), same shape as the
             // unannotated and bare-type-annotated forms (VisitAssign) above: a typed
             // local declaration (`one: uint8 = buf[0]`) is a VarDecl, not an AnnAssign
@@ -11902,6 +11916,7 @@ public partial class IRGenerator
                 DataType slotDt = variableTypes.TryGetValue(srcName, out var declaredSlotDt) ? declaredSlotDt : dt;
                 Emit(new Copy(new Variable(srcName, slotDt), new Variable(dstName, dt)));
                 if (constantVariables.TryGetValue(srcName, out int cVal)) constantVariables[dstName] = cVal;
+                if (strConstantVariables.TryGetValue(srcName, out var slotText)) strConstantVariables[dstName] = slotText;
                 // RFC 0015: a buffer element's length crosses the unpack with the
                 // pointer -- `rom, diff = f()` where the callee's slot names a
                 // bytearray leaves rom answering len() through its own pair fact.

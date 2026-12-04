@@ -80,8 +80,7 @@ public partial class IRGenerator
         foreach (var tr in TypeInference.WalkStatements(fn.Body).OfType<TryStmt>())
             for (int h = 0; h < tr.Handlers.Count; h++)
                 if (tr.BoundName(h) is { Length: > 0 } exc) bound.Add(exc);
-        foreach (var w in TypeInference.WalkExpressions(new List<Statement> { fn.Body })
-                     .SelectMany(TypeInference.WalkExpressionTree).OfType<WalrusExpr>())
+        foreach (var w in AstNodes(fn.Body, descendIntoFunctions: false).OfType<WalrusExpr>())
             bound.Add(w.VarName);
         var declared = new HashSet<string>();
         CollectGlobalDeclarations(fn.Body, declared);

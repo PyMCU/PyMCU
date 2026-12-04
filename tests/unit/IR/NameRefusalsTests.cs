@@ -61,6 +61,125 @@ public class NameRefusalsTests
         Assert.Contains("'x' is assigned later in f()", ex.Message);
     }
 
+    // The read hides inside an expression the walk used to skip: every shape is the same
+    // UnboundLocalError in Python, and the refusal must name the read wherever it sits.
+    [Theory]
+    [InlineData(false, "a, b = x, p")]
+    [InlineData(true, "a, b = x, p")]
+    [InlineData(false, "a = [x, p]")]
+    [InlineData(true, "a = [x, p]")]
+    [InlineData(false, "a = f\"{x}\"")]
+    [InlineData(true, "a = f\"{x}\"")]
+    [InlineData(false, "a = lambda: x")]
+    [InlineData(true, "a = lambda: x")]
+    [InlineData(false, "a = {1: x}")]
+    [InlineData(true, "a = {1: x}")]
+    [InlineData(false, "a = p if x else 0")]
+    [InlineData(true, "a = p if x else 0")]
+    [InlineData(false, "a = [i + x for i in range(2)]")]
+    [InlineData(true, "a = [i + x for i in range(2)]")]
+    [InlineData(false, "a = p[x]")]
+    [InlineData(true, "a = p[x]")]
+    [InlineData(false, "raise ValueError(x)")]
+    [InlineData(true, "raise ValueError(x)")]
+    public void AReadBeforeTheLocalBindingInsideAnExpressionOrRaise_IsRefused(bool cpython, string read)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    " + read + "\n    x = 3\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    // The arms of an if/try/match are alternatives: a binding in one arm is no binding on the
+    // path through another, so a read there is a read before the binding.
+    [Theory]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        return x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        return x")]
+    [InlineData(false, "if p:\n        x = 2\n    elif p == 3:\n        return x\n    else:\n        x = 4")]
+    [InlineData(true, "if p:\n        x = 2\n    elif p == 3:\n        return x\n    else:\n        x = 4")]
+    [InlineData(false, "try:\n        x = 2\n    except ValueError:\n        return x")]
+    [InlineData(true, "try:\n        x = 2\n    except ValueError:\n        return x")]
+    [InlineData(false, "match p:\n        case 1:\n            x = 2\n        case _:\n            return x")]
+    [InlineData(true, "match p:\n        case 1:\n            x = 2\n        case _:\n            return x")]
+    public void AReadInAnArmThatDoesNotBindTheName_IsRefused(bool cpython, string arms)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    " + arms + "\n    x = 3\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    // Every way through binds it, or leaves the path: the read after is of a bound local.
+    [Theory]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        x = 4\n    y = x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        x = 4\n    y = x")]
+    [InlineData(false, "if p:\n        x = 2\n    else:\n        return p\n    y = x")]
+    [InlineData(true, "if p:\n        x = 2\n    else:\n        return p\n    y = x")]
+    [InlineData(false, "try:\n        x = 2\n    except ValueError:\n        x = 4\n    y = x")]
+    [InlineData(true, "try:\n        x = 2\n    except ValueError:\n        x = 4\n    y = x")]
+    [InlineData(false, "match p:\n        case 1:\n            x = 2\n        case _:\n            x = 4\n    y = x")]
+    [InlineData(true, "match p:\n        case 1:\n            x = 2\n        case _:\n            x = 4\n    y = x")]
+    public void AReadAfterArmsThatAllBindTheName_IsNotARead(bool cpython, string arms)
+    {
+        Gen(cpython, X + "def f(p: uint8) -> uint8:\n    " + arms + "\n    return p\n" +
+            "def main():\n    G.value = f(1)\n");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadInANestedDefBeforeTheLocalBinding_IsRefused(bool cpython)
+    {
+        var ex = Refused(cpython, X + "def f(p: uint8) -> uint8:\n    @inline\n    def h() -> uint8:\n        return x\n" +
+            "    x = 3\n    return h()\ndef main():\n    G.value = f(1)\n");
+        Assert.Contains("'x' is assigned later in f()", ex.Message);
+    }
+
+    // A comprehension's own target and a lambda's parameter are not the function's local.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AComprehensionTargetOrLambdaParameterSpelledLikeTheLocal_IsNotARead(bool cpython)
+    {
+        foreach (var shadow in new[] { "a = [x for x in range(2)]", "a = lambda x: x" })
+        {
+            try
+            {
+                Gen(cpython, X + "def f(p: uint8) -> uint8:\n    " + shadow + "\n    x = 3\n    return p\n" +
+                    "def main():\n    G.value = f(1)\n");
+            }
+            catch (CompilerError ex)
+            {
+                Assert.DoesNotContain("is assigned later", ex.Message);
+            }
+        }
+    }
+
+    // ----- a name the module declares const -------------------------------------------------
+
+    private const string Lim = "from pymcu.types import uint8, const\nLIM: const[uint8] = 10\n";
+
+    // Python: the assignment in an ordinary function binds a local, and the module's constant is
+    // another name. Only `global LIM`, or the module's own top level, would be writing it.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatAssignsAModuleConstsName_WritesALocalAndTheConstIsUntouched(bool cpython)
+    {
+        var ir = Gen(cpython, Lim + "def f(p: uint8) -> uint8:\n    LIM = p\n    return LIM + 1\n" +
+            "def main():\n    r = f(3) + LIM\n");
+        var written = ir.Functions.Where(f => f.Name == "f").SelectMany(f => f.Body)
+            .SelectMany(i => i is Copy { Dst: Variable v } ? new[] { v.Name } : System.Array.Empty<string>()).ToList();
+        Assert.Contains("f.LIM", written);
+        Assert.DoesNotContain("LIM", written);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatDeclaresAModuleConstGlobalAndAssignsIt_IsStillRefused(bool cpython)
+    {
+        var ex = Refused(cpython, Lim + "def f(p: uint8):\n    global LIM\n    LIM = p\ndef main():\n    f(3)\n");
+        Assert.Contains("cannot assign to constant 'LIM'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TheTopLevelAssigningAConst_IsStillRefused(bool cpython)
+    {
+        var ex = Refused(cpython, Lim + "LIM = 3\ndef main():\n    pass\n");
+        Assert.Contains("cannot assign to constant 'LIM'", ex.Message);
+    }
+
     [Theory, MemberData(nameof(FrontEnds))]
     public void MainThatReadsThenBindsTheNameWithAWalrus_IsRefused(bool cpython)
     {

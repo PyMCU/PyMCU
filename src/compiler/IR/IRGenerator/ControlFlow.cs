@@ -751,6 +751,12 @@ public partial class IRGenerator
     private bool TryConstStrTruthiness(Expression operand, out bool truthy)
     {
         truthy = false;
+        // A field the constructor filled with a known text: `if self.s:` after `H("")`.
+        if (operand is MemberAccessExpr field && StaticStringOfField(field) is { } fieldText)
+        {
+            truthy = fieldText.Length > 0;
+            return true;
+        }
         if (operand is not VariableExpr ve) return false;
         string q = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name
@@ -865,6 +871,26 @@ public partial class IRGenerator
         if (cond is UnaryExpr { Op: AstUnOp.Not } notList && LowerHeapListTruth(notList.Operand) is { } notListTruth)
             return new UnaryExpr(AstUnOp.Not, notListTruth) { Line = cond.Line, Column = cond.Column, Length = cond.Length };
 
+        // The truth of a str held at run time. The slot holds the text's interned id, which is
+        // never zero (ids start above the byte range), so testing the slot answered true for
+        // the empty string. A slot that can hold "" is tested as `s != ""`.
+        if (LowerRuntimeStrTruth(cond) is { } strTruth) return strTruth;
+        // A `str` parameter of a compiled function is the flash address of the text, which is
+        // never zero either; the text is empty when its first byte is the terminator.
+        if (cond is VariableExpr { Name: var strParam } strParamRef && IsConstStrParameter(strParam))
+            return new BinaryExpr(
+                new IndexExpr(strParamRef, new IntegerLiteral(0)) { Line = cond.Line },
+                PyMCU.Frontend.BinaryOp.NotEqual, new IntegerLiteral(0))
+                { Line = cond.Line, Column = cond.Column, Length = cond.Length };
+        if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr { Name: var notStrParam } notStrParamRef }
+            && IsConstStrParameter(notStrParam))
+            return new BinaryExpr(
+                new IndexExpr(notStrParamRef, new IntegerLiteral(0)) { Line = cond.Line },
+                PyMCU.Frontend.BinaryOp.Equal, new IntegerLiteral(0))
+                { Line = cond.Line, Column = cond.Column, Length = cond.Length };
+        if (cond is UnaryExpr { Op: AstUnOp.Not } notStr && LowerRuntimeStrTruth(notStr.Operand) is { } notStrTruth)
+            return new UnaryExpr(AstUnOp.Not, notStrTruth) { Line = cond.Line, Column = cond.Column, Length = cond.Length };
+
         // RFC 0008: an open romfs handle is truthy until close() -- both are
         // compile-time facts, so the condition is a literal.
         if (ResolveRomfsHandleExpr(cond) is { } romTruth)
@@ -888,6 +914,38 @@ public partial class IRGenerator
         throw UserError(
             $"'{ve.Name}' is an instance of '{shown}' with no __bool__ or __len__, so it has no " +
             $"truth value. Test a field or a method result instead (e.g. `if {ve.Name}.<field>:`).", ve);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="e"/> is a name that holds a str at run time and can hold the
+    /// empty one: it is bound to "" and to another text somewhere (CollectMultiStrNames).
+    /// </summary>
+    private bool RuntimeStrCanBeEmpty(Expression e)
+        => e is VariableExpr v
+           && (multiStrCandidates.TryGetValue(StrBindingKey(v.Name), out var bound) && bound.Contains("")
+               || TryGetMultiStr(v.Name, out _, out var held, out _) && held.Contains(""));
+
+    /// <summary>
+    /// The truth of a str held at run time, as the boolean it is, or null when
+    /// <paramref name="e"/> is not one. The slot holds the interned id of the text, which is
+    /// never zero (ids start above the byte range), so testing the slot answered true for the
+    /// empty string; the id of "" is what it is compared with. The compare is emitted here and
+    /// not written as `s != ""` because that spelling folds against the text the name held
+    /// before the loop it is carried around.
+    /// </summary>
+    private Expression? LowerRuntimeStrTruth(Expression e)
+    {
+        if (!RuntimeStrCanBeEmpty(e)) return null;
+        Val slot = VisitExpression(e);
+        if (slot is not Variable) return null;
+        Val emptyId = VisitExpression(new StringLiteral("") { Line = e.Line });
+        Temporary truth = MakeTemp(DataType.UINT8);
+        string done = MakeLabel();
+        Emit(new Copy(new Constant(1), truth));
+        Emit(new JumpIfNotEqual(slot, emptyId, done));
+        Emit(new Copy(new Constant(0), truth));
+        Emit(new Label(done));
+        return new PreEvaluatedExpr(truth, null) { Line = e.Line, Column = e.Column, Length = e.Length };
     }
 
     /// <summary>

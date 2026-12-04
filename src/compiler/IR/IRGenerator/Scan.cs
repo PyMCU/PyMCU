@@ -1281,8 +1281,28 @@ public partial class IRGenerator
                     .Select(a => a.Target).OfType<VariableExpr>().Select(v => v.Name)).ToHashSet();
             moduleGlobalNamesByPrefix[currentModulePrefix] = boundHere;
         }
+        if (facts.FreeReadNames.TryGetValue(ast, out var readByFunctions))
+            moduleFreeReadsByPrefix[currentModulePrefix] = readByFunctions;
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
+    }
+
+    /// The names a function or method of this module reads without binding them itself (or
+    /// declares `global`): the module-level bindings a reader outside the top level can see.
+    internal static HashSet<string> FreeReadsOf(ProgramNode ast)
+    {
+        var freeReads = new HashSet<string>();
+        foreach (var fn in ast.Functions.Concat(TypeInference.ClassMethods(ast)))
+        {
+            var local = new HashSet<string>(fn.Params.Select(p => p.Name));
+            CollectAssignedNames(fn.Body, local);
+            var declared = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declared);
+            freeReads.UnionWith(TypeInference.WalkExpressions(fn.Body.Statements)
+                .OfType<VariableExpr>().Select(r => r.Name)
+                .Where(n => declared.Contains(n) || !local.Contains(n)));
+        }
+        return freeReads;
     }
 
     /// <summary>
@@ -1300,24 +1320,16 @@ public partial class IRGenerator
         var result = new List<(string Name, string Type)>();
         var funcs = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
         if (funcs.Count == 0) return result;
-
-        var freeReads = new HashSet<string>();
-        foreach (var fn in funcs)
-        {
-            var local = new HashSet<string>(fn.Params.Select(p => p.Name));
-            CollectAssignedNames(fn.Body, local);
-            var declared = new HashSet<string>();
-            CollectGlobalDeclarations(fn.Body, declared);
-            freeReads.UnionWith(TypeInference.WalkExpressions(fn.Body.Statements)
-                .OfType<VariableExpr>().Select(r => r.Name)
-                .Where(n => declared.Contains(n) || !local.Contains(n)));
-        }
+        var freeReads = FreeReadsOf(ast);
 
         // The scan above already registered the statements written directly at the top level
         // (arrays and buffers go through their own tables); only what they contain is new here.
         var topLevel = ast.GlobalStatements.ToHashSet();
         foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
         {
+            // `if (w := f()) > 1:` binds w wherever the statement sits, the top level included.
+            foreach (var w in NameResolution.WalrusTargets(st))
+                if (freeReads.Contains(w)) result.Add((w, ""));
             if (topLevel.Contains(st) && st is not (ForStmt or WithStmt or TryStmt or MatchStmt)) continue;
             var bound = new List<(string Name, string Type)>();
             switch (st)

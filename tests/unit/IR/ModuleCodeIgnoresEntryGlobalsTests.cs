@@ -1,0 +1,169 @@
+using System.Collections.Generic;
+using System.Linq;
+using PyMCU.Common;
+using PyMCU.Common.Models;
+using PyMCU.Frontend;
+using PyMCU.IR;
+using PyMCU.IR.IRGenerator;
+using Xunit;
+
+namespace PyMCU.UnitTests;
+
+/// <summary>
+/// The code of an imported module sees its own globals, the names it imported and the
+/// builtins, and never the entry file's: the entry file's globals are filed under the bare
+/// spelling, and a lookup that missed its own key must not fall to it. Read off the IR of the
+/// module's function, under both front ends.
+/// </summary>
+public class ModuleCodeIgnoresEntryGlobalsTests
+{
+    public static IEnumerable<object[]> FrontEnds() => new[] { new object[] { false }, new object[] { true } };
+
+    private static ProgramNode Parse(string src, string file, bool cpython) =>
+        cpython ? PythonAstReader.ParseSource(src, file)
+                : new Parser(new Lexer(src).Tokenize()).ParseProgram();
+
+    private static ProgramIR Gen(bool cpython, string main, params (string Name, string Src)[] mods)
+    {
+        var mm = new Dictionary<string, ProgramNode>();
+        foreach (var (n, s) in mods) mm[n] = Parse(s, n + ".py", cpython);
+        return new IRGenerator().Generate(Parse(main, "main.py", cpython), mm,
+            new DeviceConfig { Arch = "avr", Chip = "atmega328p" });
+    }
+
+    private static List<Val> Returned(ProgramIR ir, string fn) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body).OfType<Return>()
+            .Select(r => r.Value).ToList();
+
+    private static IEnumerable<string> Reads(ProgramIR ir, string fn) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body).SelectMany(i => i switch
+        {
+            Binary b => new[] { b.Src1, b.Src2 },
+            Copy c => new[] { c.Src },
+            Return r => new[] { r.Value },
+            _ => new Val[0],
+        }).OfType<Variable>().Select(v => v.Name);
+
+    /// Every instruction of the function (or of the whole program) as text, for a name it mentions.
+    private static string Text(ProgramIR ir, string? fn = null) =>
+        string.Join("\n", ir.Functions.Where(f => fn == null || f.Name == fn).SelectMany(f => f.Body)
+            .Select(i => i.ToString()));
+
+    private const string Entry = "from ma import f1, f3, K\nLIM: uint8 = 100\nOFS = 200\nSCALE = 1.5\n"
+        + "x: uint8 = f1()\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void APlainFunctionReadsItsOwnModulesConstants(bool cpython)
+    {
+        var ir = Gen(cpython, Entry,
+            ("ma", "LIM: const[uint8] = 7\nOFS = 9\ndef f1() -> uint8:\n    return LIM + OFS\n"));
+        Assert.Equal(16, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_f1"))).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodReadsItsOwnModulesConstants(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import K\nLIM: uint8 = 100\nk = K()\nx: uint8 = k.m1()\n",
+            ("ma", "LIM: const[uint8] = 7\nclass K:\n    def __init__(self):\n        self.a: uint8 = 1\n"
+                 + "    def m1(self) -> uint8:\n        return LIM + self.a\n"));
+        var m1 = ir.Functions.Where(f => f.Name == "ma_K_m1").SelectMany(f => f.Body).OfType<Binary>().Single();
+        Assert.Equal(7, Assert.IsType<Constant>(m1.Src1).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlineFunctionOfAModuleKeepsItsOwnModulesView(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f3\nLIM: uint8 = 100\nOFS = 200\nx: uint8 = f3()\n",
+            ("ma", "LIM: const[uint8] = 7\nOFS = 9\n@inline\ndef f3() -> uint8:\n    return LIM + OFS\n"));
+        Assert.DoesNotContain(100, ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body)
+            .OfType<Copy>().Select(c => c.Src).OfType<Constant>().Select(c => c.Value));
+        Assert.Contains(16, ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body)
+            .OfType<Copy>().Select(c => c.Src).OfType<Constant>().Select(c => c.Value));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFloatConstantOfTheModuleIsNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import h\nSCALE = 1.5\nx = h(2.0)\n",
+            ("ma", "SCALE = 2.5\ndef h(x: float) -> float:\n    return x * SCALE\n"));
+        Assert.Contains("ma_SCALE", Reads(ir, "ma_h"));
+        Assert.DoesNotContain("SCALE", Reads(ir, "ma_h"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANameTheModuleImportedIsTheExportersNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import f\ncnt: uint8 = 100\nx: uint8 = f()\n",
+            ("mb", "cnt: uint8 = 1\ndef inc():\n    global cnt\n    cnt = cnt + 1\n"),
+            ("ma", "from mb import cnt\ndef f() -> uint8:\n    return cnt + 1\n"));
+        Assert.Contains("mb_cnt", Reads(ir, "ma_f"));
+        Assert.DoesNotContain("cnt", Reads(ir, "ma_f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnImportedFloatConstantIsTheExportersNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import h\nSCALE = 1.5\nx = h(2.0)\n",
+            ("mb", "SCALE = 2.5\n"),
+            ("ma", "from mb import SCALE\ndef h(x: float) -> float:\n    return x * SCALE\n"));
+        Assert.Contains("mb_SCALE", Reads(ir, "ma_h"));
+        Assert.DoesNotContain("SCALE", Reads(ir, "ma_h"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnImportedNameIsTheExportersInAMethodToo(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import K\ncnt: uint8 = 100\nx: uint8 = K().m()\n",
+            ("mb", "cnt: uint8 = 1\n"),
+            ("ma", "from mb import cnt\nclass K:\n    def m(self) -> uint8:\n        return cnt + 3\n"));
+        Assert.Contains("mb_cnt", Text(ir));
+        Assert.DoesNotContain("cnt", Reads(ir, "ma_K_m").Concat(Reads(ir, "main")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleScalarIsNotTheEntryFilesBufferOfTheSameName(bool cpython)
+    {
+        // `n` is a scalar of ma and a bytearray of the entry file: `n == 6` is a comparison.
+        var ir = Gen(cpython, "from ma import e\nn = bytearray(4)\nx: uint8 = e()\n",
+            ("ma", "n: uint8 = 5\ndef e() -> uint8:\n    if n == 6:\n        return 1\n    return 0\n"));
+        Assert.Contains("ma_n", Text(ir, "ma_e"));
+        Assert.DoesNotContain("Variable { Name = n", Text(ir, "ma_e"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleStringConstantKeepsItsTextInTheModulesFunction(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import ln\nx: uint8 = ln()\n",
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\ndef ln() -> uint8:\n    return len(NAME)\n"));
+        Assert.Equal(2, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_ln"))).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleStringConstantComparesByTextInTheModulesFunction(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import eq\nx: uint8 = eq()\n",
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\ndef eq() -> uint8:\n    if NAME == \"ma\":\n        return 1\n    return 0\n"));
+        Assert.Equal(1, Assert.IsType<Constant>(Returned(ir, "ma_eq").First()).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModuleStringConstantFoldsInAMethodAndAConcatenation(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import K\nk = K()\nx: uint8 = k.n()\ny: uint8 = k.c()\n",
+            ("ma", "from pymcu.types import uint8\nNAME = \"ma\"\nclass K:\n"
+                 + "    def __init__(self):\n        self.a: uint8 = 1\n"
+                 + "    def n(self) -> uint8:\n        return len(NAME)\n"
+                 + "    def c(self) -> uint8:\n        return len(NAME + \"!\")\n"));
+        Assert.Equal(2, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_n"))).Value);
+        Assert.Equal(3, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_K_c"))).Value);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AClassTheModuleImportedIsTheExportersNotTheEntryFiles(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import cl\nclass Cl:\n    def __init__(self):\n        self.v: uint8 = 101\nx: uint8 = cl()\n",
+            ("mb", "from pymcu.types import uint8\nclass Cl:\n    def __init__(self):\n        self.v: uint8 = 21\n"),
+            ("ma", "from pymcu.types import uint8\nfrom mb import Cl\ndef cl() -> uint8:\n    c = Cl()\n    return c.v\n"));
+        Assert.Equal(21, Assert.IsType<Constant>(Assert.Single(Returned(ir, "ma_cl"))).Value);
+    }
+}

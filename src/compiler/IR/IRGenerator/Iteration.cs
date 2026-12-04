@@ -1667,9 +1667,9 @@ public partial class IRGenerator
         string?[] candidates =
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
-            !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
-            name,
+            CallerFrameKey(name),
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
+            EntryBareHidden(name) ? null : name,
         };
         foreach (var candidate in candidates)
             if (candidate != null && rangeBoundSequences.Contains(candidate)) return name;
@@ -1685,9 +1685,9 @@ public partial class IRGenerator
         var candidates = frameKey != null ? new List<string?> { frameKey } : new List<string?>
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
-            !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
-            name,
+            CallerFrameKey(name),
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
+            EntryBareHidden(name) ? null : name,
         };
 
         // A name written bare inside an imported module's function means that module's
@@ -1695,9 +1695,10 @@ public partial class IRGenerator
         // (`mod___module_init.MODES`) -- a spelling none of the scope prefixes above
         // produces. Only the module(s) the current context belongs to are probed: another
         // module's global of the same name is not visible here.
+        // Ahead of the bare spelling, which is the ENTRY file's binding of the name.
         if (frameKey == null)
             foreach (var mp in OwningModulePrefixes())
-                candidates.Add(mp + "__module_init." + name);
+                candidates.Insert(candidates.Count - 1, mp + "__module_init." + name);
 
         foreach (var candidate in candidates)
         {
@@ -1713,11 +1714,11 @@ public partial class IRGenerator
                 // name, so `self.f = p` keeps the sequence it was handed.
                 if (!key.Contains('.'))
                 {
-                    if (constSequenceBindings.TryGetValue("main." + key, out var mainElems))
-                        return mainElems;
                     foreach (var mp in OwningModulePrefixes())
                         if (constSequenceBindings.TryGetValue(mp + "__module_init." + key, out var modElems))
                             return modElems;
+                    if (constSequenceBindings.TryGetValue("main." + key, out var mainElems))
+                        return mainElems;
                 }
                 if (!variableAliases.TryGetValue(key, out key)) break;
             }
@@ -2001,8 +2002,53 @@ public partial class IRGenerator
         stmt.Iterable == null && RangeFoldedBounds(stmt) is { } b
         && RangeTripCount(b.Start, b.Stop, b.Step) <= 0;
 
+    // Loops already given their per-iteration stores by EscapingLoopVarStores.
+    private readonly HashSet<ForStmt> escapingStoresAdded = new(ReferenceEqualityComparer.Instance);
+
+    /// A `for` whose variable is a module global that some function reads. Python
+    /// binds the variable at every iteration, so a function called from the body sees the
+    /// current value and one called after the loop sees the last (or the one a `break` left).
+    /// A loop lowered at compile time keeps its variable as a constant of the body and stores
+    /// it only when the module's own statements read it afterwards, so the global the function
+    /// reads was never written. This is `for h in ...: k = h; body`: the loop binds a hidden
+    /// name and the assignment stores it into the global at the top of every iteration, break
+    /// and continue included. A loop that runs no iteration binds nothing, as in Python.
+    private ForStmt? EscapingLoopVarStores(ForStmt stmt)
+    {
+        if (escapingStoresAdded.Contains(stmt)
+            || !string.IsNullOrEmpty(currentInlinePrefix)
+            || !moduleFreeReadsByPrefix.TryGetValue(currentModulePrefix ?? "", out var read))
+            return null;
+        // A run-time `range()` is rewritten too: used as the global's own counter it would
+        // leave it one step past the last value (and write `start` when no iteration runs).
+        // The variable of a function's loop is the module's only when the function says `global`.
+        var escaping = new[] { stmt.VarName, stmt.Var2Name }
+            .Where(n => !string.IsNullOrEmpty(n) && read.Contains(n)
+                        && (AtModuleLevelScope || currentFunctionGlobals.Contains(n))
+                        && QualifyLoopVar(n) == (currentModulePrefix ?? "") + n).ToList();
+        if (escaping.Count == 0) return null;
+
+        var body = new Block { Line = stmt.Line };
+        string Hidden(string n) => escaping.Contains(n) ? $"__lv{escapingStoresAdded.Count}_{n}" : n;
+        foreach (var n in escaping)
+            body.Statements.Add(new AssignStmt(new VariableExpr(n) { Line = stmt.Line },
+                                               new VariableExpr(Hidden(n)) { Line = stmt.Line }) { Line = stmt.Line });
+        if (stmt.Body is Block inner) body.Statements.AddRange(inner.Statements);
+        else body.Statements.Add(stmt.Body);
+        var rewritten = stmt.Iterable != null
+            ? new ForStmt(Hidden(stmt.VarName), stmt.Iterable, body)
+            : new ForStmt(Hidden(stmt.VarName), stmt.RangeStart, stmt.RangeStop, stmt.RangeStep, body);
+        rewritten.Var2Name = string.IsNullOrEmpty(stmt.Var2Name) ? "" : Hidden(stmt.Var2Name);
+        rewritten.Line = stmt.Line;
+        rewritten.Column = stmt.Column;
+        escapingStoresAdded.Add(rewritten);
+        return rewritten;
+    }
+
     private void VisitFor(ForStmt stmt)
     {
+        if (EscapingLoopVarStores(stmt) is { } storing) { VisitFor(storing); return; }
+
         // The loop rebinds its variable, so whatever the name held before the loop stops being
         // true inside it. The unroller puts a value back per iteration; a run-time loop does
         // not, and must not answer with the one from before.

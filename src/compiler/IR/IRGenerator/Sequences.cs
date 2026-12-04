@@ -50,9 +50,9 @@ public partial class IRGenerator
         string?[] candidates =
         {
             !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name : null,
-            !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : null,
-            !string.IsNullOrEmpty(currentModulePrefix) ? currentModulePrefix + name : null,
-            name,
+            CallerFrameKey(name),
+            !string.IsNullOrEmpty(currentModulePrefix) ? ModuleQualified(name) : null,
+            EntryBareHidden(name) ? null : name,
         };
 
         foreach (var candidate in candidates)
