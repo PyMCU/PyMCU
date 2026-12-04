@@ -833,6 +833,7 @@ public partial class IRGenerator
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
         CollectWrittenSubscripts(mainAst, importedModules.Values);
+        PromoteStoredModuleLists(mainAst, importedModules);
         ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address

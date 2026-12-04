@@ -277,13 +277,120 @@ public class ModuleCodeIgnoresEntryGlobalsTests
 
     private const string ListMsg = "module-level list literal";
 
-    [Theory, MemberData(nameof(FrontEnds))]
-    public void AStoreIntoTheEntryFilesListFromAFunctionRefuses(bool cpython) =>
-        Refuses(cpython, ListMsg, U8 + "L = [7, 8]\ndef s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\ns()\nx: uint8 = g()\n");
+    private const string Fns = "def s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\n";
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void AnAugmentedStoreIntoTheEntryFilesListRefuses(bool cpython) =>
-        Refuses(cpython, ListMsg, U8 + "L = [7, 8]\ndef g() -> uint8:\n    L[0] += 2\n    return L[0]\nx: uint8 = g()\n");
+    public void AStoreIntoTheEntryFilesListFromAFunctionIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\n" + Fns + "s()\nx: uint8 = g()\n");
+        Assert.Contains("ArrayStore", Text(ir, "s"));
+        Assert.Contains("ArrayLoad", Text(ir, "g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreAndAReadInOneFunctionGoThroughTheStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef f() -> uint8:\n    L[0] = 3\n    return L[0]\nx: uint8 = f()\n");
+        Assert.Contains("ArrayStore", Text(ir, "f"));
+        Assert.Contains("ArrayLoad", Text(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAugmentedStoreIntoTheEntryFilesListIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef g() -> uint8:\n    L[0] += 2\n    return L[0]\nx: uint8 = g()\n");
+        Assert.Contains("ArrayStore", Text(ir, "g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AGlobalDeclaredStoreIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s():\n    global L\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\ns()\nx: uint8 = g()\n");
+        Assert.Contains("ArrayStore", Text(ir, "s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ARunTimeIndexStoreIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef s(i: uint8, v: uint8):\n    L[i] = v\ndef g(i: uint8) -> uint8:\n    return L[i]\ns(1, 9)\nx: uint8 = g(1)\n");
+        Assert.Contains("ArrayStore", Text(ir, "s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATopLevelStoreThenAFunctionReadGoesThroughTheStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\nL[0] = 3\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");
+        Assert.Contains("ArrayLoad", Text(ir, "g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATupleTargetStoreIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef sw():\n    L[0], L[1] = L[1], L[0]\nsw()\nx: uint8 = L[0]\n");
+        Assert.Contains("ArrayStore", Text(ir, "sw"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModulesOwnFunctionStoreIsStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import s, g\ns()\nx: uint8 = g()\n",
+            ("ma", U8 + "L = [7, 8]\n" + Fns));
+        Assert.Contains("ArrayStore", Text(ir, "ma_s"));
+        Assert.Contains("ArrayLoad", Text(ir, "ma_g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AModulesTopLevelStoreIsReadBackThroughTheStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import g\nx: uint8 = g()\n",
+            ("ma", U8 + "L = [7, 8]\nL[0] = 3\ndef g() -> uint8:\n    return L[0]\n"));
+        Assert.Contains("ArrayLoad", Text(ir, "ma_g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughFromImportReachesTheModulesStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import g, L as K\nK[1] = 5\nx: uint8 = g()\n",
+            ("ma", U8 + "L = [7, 8]\ndef g() -> uint8:\n    return L[1]\n"));
+        Assert.Contains("ArrayLoad", Text(ir, "ma_g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughTheModuleAttributeReachesTheModulesStorage(bool cpython)
+    {
+        var ir = Gen(cpython, "import ma\nma.L[0] = 3\nx: uint8 = ma.g()\n",
+            ("ma", U8 + "L = [7, 8]\ndef g() -> uint8:\n    return L[0]\n"));
+        Assert.Contains("ArrayLoad", Text(ir, "ma_g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANegativeAndAFloatLiteralListTakeStoresToo(bool cpython)
+    {
+        var neg = Gen(cpython, U8 + "L = [-1, 5]\ndef s():\n    L[1] = -100\ns()\n");
+        Assert.Contains("ArrayStore", Text(neg, "s"));
+        var flt = Gen(cpython, U8 + "L = [1.5, 2.5]\ndef s():\n    L[0] = 3.5\ns()\n");
+        Assert.Contains("ArrayStore", Text(flt, "s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AListNothingStoresIntoStaysACompileTimeSequence(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");
+        Assert.DoesNotContain("Array", Text(ir, "g"));
+        Assert.Contains(7, Returned(ir, "g").OfType<Constant>().Select(c => c.Value));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreIntoAFunctionsOwnListOfTheSameNameLeavesTheModulesListAlone(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\ndef f() -> uint8:\n    L = [1, 2]\n    L[0] = 5\n    return L[0]\n"
+                              + "def g() -> uint8:\n    return L[0]\nx: uint8 = f() + g()\n");
+        Assert.DoesNotContain("ArrayLoad", Text(ir, "g"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreIntoAStringListStillRefuses(bool cpython) =>
+        Refuses(cpython, ListMsg, "L = [\"a\", \"b\"]\ndef s():\n    L[0] = \"c\"\ns()\n");
 
     [Theory, MemberData(nameof(FrontEnds))]
     public void AStoreAtTheEntryFilesTopLevelIsKept(bool cpython)

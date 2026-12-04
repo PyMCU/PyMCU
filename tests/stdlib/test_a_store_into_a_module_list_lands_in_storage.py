@@ -1,12 +1,14 @@
-"""A store into a module's list literal from outside the frame that binds it is refused.
+"""A store into a module's list literal lands in real storage the module reads back.
 
-`L = [7, 8]` at a module's top level is a compile-time sequence: a function of the module
-reads its elements back as the literal's constants, so `L[0] = 3` written at the module's
-own top level, from one of its functions, or through `from m import L` / `m.L`, is lost.
-CPython answers 3. The unit tests cover the entry file; the module's own code needs the
-pipeline's module init, so these are read here off the compiler binary.
+`L = [7, 8]` at a module's top level is a compile-time sequence while nothing stores into
+it. A store (`L[0] = 3`) written at the module's own top level, from one of its functions,
+or through `from m import L` / `m.L` makes it the array `L: uint8[2] = [7, 8]` the user
+would have declared, so the module's reader loads what the store wrote (CPython answers 3).
+The unit tests cover the entry file; the module's own code needs the pipeline's module
+init, so these are read here off the compiler binary.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -48,8 +50,20 @@ def build(tmp_path: Path, main: str, top: str, py_parser: bool):
     pytest.param("from ma import g, L\nL[0] = 3\nx: uint8 = g()\n", "", id="from-import"),
     pytest.param("import ma\nma.L[0] = 3\nx: uint8 = ma.g()\n", "", id="module-attribute"),
 ])
-def test_a_store_into_a_module_list_is_refused(tmp_path, py_parser, main, top):
+def test_a_store_into_a_module_list_lands_in_storage(tmp_path, py_parser, main, top):
     proc = build(tmp_path, main, top, py_parser)
 
-    assert proc.returncode != 0
-    assert "module-level list literal" in proc.stdout + proc.stderr
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ir = json.loads((tmp_path / "o.mir").read_text())
+    body = [i["$t"] for f in ir["functions"] if f["name"] == "ma_g" for i in f["body"]]
+    assert "ald" in body and "ret" in body
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_a_list_nothing_stores_into_stays_a_constant_sequence(tmp_path, py_parser):
+    proc = build(tmp_path, "from ma import g\nx: uint8 = g()\n", "", py_parser)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ir = json.loads((tmp_path / "o.mir").read_text())
+    body = [i["$t"] for f in ir["functions"] if f["name"] == "ma_g" for i in f["body"]]
+    assert "ald" not in body

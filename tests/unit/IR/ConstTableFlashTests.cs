@@ -59,20 +59,24 @@ public class ConstTableFlashTests
             "    a = DIGITS[0]\n" +
             "    b = DIGITS[9]\n")));
 
-    // Flash cannot be written, so a table the program writes keeps the behaviour it had: it is
-    // refused, and told how to get storage that is indexable at run time.
+    // Flash cannot be written, so a table the program writes is not one: the literal becomes
+    // the array its declaration would be (`T: uint8[4] = [...]`), and the run-time subscript
+    // reads and writes that.
     [Fact]
-    public void ATableTheProgramWrites_IsStillRefused()
+    public void ATableTheProgramWrites_IsStorageNotFlash()
     {
-        var ex = Assert.ThrowsAny<PyMCU.Common.CompilerError>(() => Gen(
+        var ir = Gen(
             "T = [1, 2, 3, 4]\n" +
             "def main():\n" +
             "    T[0] = 9\n" +
             "    i: uint8 = 0\n" +
             "    while i < 4:\n" +
             "        x = T[i]\n" +
-            "        i = i + 1\n"));
-        Assert.Contains("not addressable at run time", ex.Message);
+            "        i = i + 1\n");
+        Assert.Empty(Tables(ir));
+        var text = string.Join("\n", ir.Functions.SelectMany(f => f.Body).Select(i => i.ToString()));
+        Assert.Contains("ArrayStore", text);
+        Assert.Contains("ArrayLoad", text);
     }
 
     // The widest element decides the width, and the element is stored little-endian, which is
