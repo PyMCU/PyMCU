@@ -935,11 +935,46 @@ public partial class IRGenerator
     /// not written as `s != ""` because that spelling folds against the text the name held
     /// before the loop it is carried around.
     /// </summary>
+    /// <summary>
+    /// Whether a name or field is a slot that took a compiled function's str result
+    /// (<see cref="strIdHolders"/>). Resolved by name only, so nothing is visited or emitted.
+    /// </summary>
+    private bool HoldsStrId(Expression e)
+    {
+        if (strIdHolders.Count == 0) return false;
+        (VariableExpr? root, List<string> fields) = e switch
+        {
+            VariableExpr v => (v, new List<string>()),
+            MemberAccessExpr m => FieldChainOf(m),
+            _ => (null, new List<string>()),
+        };
+        if (root == null) return false;
+        foreach (string prefix in new[]
+                 {
+                     currentInlinePrefix,
+                     !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." : null,
+                     "",
+                 })
+        {
+            if (prefix == null) continue;
+            string key = ResolveAlias(prefix + root.Name);
+            foreach (string f in fields) key = ResolveAlias(key + "_" + f);
+            if (strIdHolders.Contains(key)) return true;
+        }
+        return false;
+    }
+
     private Expression? LowerRuntimeStrTruth(Expression e)
     {
-        if (!RuntimeStrCanBeEmpty(e)) return null;
-        Val slot = VisitExpression(e);
-        if (slot is not Variable) return null;
+        Val slot;
+        if (RuntimeStrCanBeEmpty(e)) slot = VisitExpression(e);
+        else if (HoldsStrId(e)) slot = VisitExpression(e);
+        else if (e is CallExpr { Callee: VariableExpr callee }
+                 && ResolveCallee(callee.Name) is var fn && !inlineFunctions.ContainsKey(fn)
+                 && functionReturnTypes.TryGetValue(fn, out var callRt) && callRt == "str")
+            slot = VisitExpression(e);
+        else return null;
+        if (slot is not (Variable or Temporary)) return null;
         Val emptyId = VisitExpression(new StringLiteral("") { Line = e.Line });
         Temporary truth = MakeTemp(DataType.UINT8);
         string done = MakeLabel();

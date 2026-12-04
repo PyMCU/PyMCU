@@ -1803,6 +1803,10 @@ public partial class IRGenerator
     // loop being inlined per call site.
     private HashSet<string> flashStrPtrVars = new();
 
+    // Slots holding the interned id of a str some compiled function returned (its text is not
+    // known here, and it may be ""). Filled by NoteStrIdHolder as instructions are emitted.
+    private HashSet<string> strIdHolders = new();
+
     // Names of fixed-size arrays that own one contiguous SRAM block. The per-function scan
     // adds the locals a body subscripts with a non-constant index; the creation paths add the
     // arrays they emit ArrayStore init for -- a `self.buf = bytearray(n)` member, a grown

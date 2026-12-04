@@ -315,10 +315,32 @@ public partial class IRGenerator
                 }
             }
         }
+        NoteStrIdHolder(inst);
         CheckSlotWrite(inst);
         currentInstructions.Add(inst);
         if (inst is ExnRecordMark { Restore: true } recordMark)
             snapRestorePrefixes.Add(recordMark.Prefix);
+    }
+
+    /// <summary>
+    /// Keeps <see cref="strIdHolders"/>: a slot is a str id holder from the call of a compiled
+    /// function that returns a str, and a copy moves the fact to its destination or ends it.
+    /// </summary>
+    private void NoteStrIdHolder(Instruction inst)
+    {
+        static string? NameOf(Val v) => v switch { Variable x => x.Name, Temporary t => t.Name, _ => null };
+        if (inst is Call { Dst: var cd } call && NameOf(cd) is { } callDst)
+        {
+            if (functionReturnTypes.TryGetValue(call.FunctionName, out var rt) && rt == "str"
+                && !inlineFunctions.ContainsKey(call.FunctionName))
+                strIdHolders.Add(callDst);
+            else strIdHolders.Remove(callDst);
+        }
+        else if (inst is Copy { Dst: var dd } cp && NameOf(dd) is { } copyDst)
+        {
+            if (NameOf(cp.Src) is { } src && strIdHolders.Contains(src)) strIdHolders.Add(copyDst);
+            else strIdHolders.Remove(copyDst);
+        }
     }
 
     private void PropagateCtState(string src, string dst)
