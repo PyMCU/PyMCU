@@ -10304,6 +10304,11 @@ public partial class IRGenerator
                                 Expression site)
     {
         string shown = CalleeDisplayName(callee);
+        if (argExpr != null && argVal is not NoneVal && StaticStringOf(argExpr) is { } nulText
+            && nulText.Contains('\0'))
+            throw UserError($"'{param}' of '{shown}' is a str parameter of a subroutine and its text "
+                + "is NUL-terminated in flash, so a string with a NUL character in it cannot be "
+                + $"passed here. Make '{shown}' @inline, or pass a string without it", argExpr);
         if (argVal is FlashStrAddr) return argVal;
         if (argVal is Variable passed && flashStrPtrVars.Contains(passed.Name)) return argVal;
         if (argExpr != null && argVal is not NoneVal && StaticStringOf(argExpr) is { } text)
@@ -13920,7 +13925,7 @@ public partial class IRGenerator
                 if (constantVariables.TryGetValue(currentInlinePrefix + ve.Name, out int cvip)) return cvip;
                 if (!string.IsNullOrEmpty(currentFunction) &&
                     constantVariables.TryGetValue(currentFunction + "." + ve.Name, out int cvf)) return cvf;
-                if (constantVariables.TryGetValue(ve.Name, out int cvb)) return cvb;
+                if (!EntryBareHidden(ve.Name) && constantVariables.TryGetValue(ve.Name, out int cvb)) return cvb;
                 // Otherwise a const folds to a Constant; a register/MMIO symbol resolves
                 // to a MemoryAddress. Name resolution is side-effect free (no IR emitted).
                 return VisitExpression(e) switch

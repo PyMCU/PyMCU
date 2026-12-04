@@ -1803,6 +1803,19 @@ public partial class IRGenerator
     // loop being inlined per call site.
     private HashSet<string> flashStrPtrVars = new();
 
+    // Slots holding the interned id of a str some compiled function returned (its text is not
+    // known here, and it may be ""). Filled by NoteStrIdHolder as instructions are emitted.
+    private HashSet<string> strIdHolders = new();
+
+    // Names (function-qualified, or module-prefixed for a global) and field names the module
+    // binds from a call of a compiled function or method returning str, found by a whole-body
+    // scan (MarkStrResultBindings), so the fact does not depend on emission order.
+    private HashSet<string> strResultNames = new();
+    // "Class.field" -> whether the field holds a str result (false: the class stores something
+    // else in it). Walk strClassBases to find the class that stores it.
+    private Dictionary<string, bool> strResultFields = new();
+    private Dictionary<string, List<string>> strClassBases = new();
+
     // Names of fixed-size arrays that own one contiguous SRAM block. The per-function scan
     // adds the locals a body subscripts with a non-constant index; the creation paths add the
     // arrays they emit ArrayStore init for -- a `self.buf = bytearray(n)` member, a grown

@@ -300,7 +300,7 @@ public partial class IRGenerator
         int? ResolveInt(Expression expr)
         {
             if (expr is IntegerLiteral num) return num.Value;
-            if (expr is VariableExpr v && globals.TryGetValue(v.Name, out var sym) && !sym.IsMemoryAddress)
+            if (expr is VariableExpr v && !EntryBareHidden(v.Name) && globals.TryGetValue(v.Name, out var sym) && !sym.IsMemoryAddress)
                 return sym.Value;
             // A class constant as the bit index: `if TIFR1[Timer1.TOV1]:`. A grouped
             // peripheral keeps its bit positions next to its registers, so this is the
@@ -839,6 +839,8 @@ public partial class IRGenerator
         // bare name past this point would fold the branch on a binding the function
         // does not read.
         if (q != ve.Name && variableTypes.ContainsKey(q)) return false;
+        // The entry file's bare-keyed binding is not an imported module's (EntryBareHidden).
+        if (EntryBareHidden(ve.Name)) return false;
         if (constantVariables.TryGetValue(ve.Name, out cv)
             || (localConstantValues.TryGetValue(ve.Name, out cv) && !ForeignFlowRead(ve.Name)))
         {
@@ -933,11 +935,112 @@ public partial class IRGenerator
     /// not written as `s != ""` because that spelling folds against the text the name held
     /// before the loop it is carried around.
     /// </summary>
+    /// <summary>
+    /// Whether a name or field is a slot that took a compiled function's str result
+    /// (<see cref="strIdHolders"/>). Resolved by name only, so nothing is visited or emitted.
+    /// </summary>
+    private bool StrResultFieldOf(MemberAccessExpr m)
+    {
+        if (strResultFields.Count == 0 || m.Object is not VariableExpr root) return false;
+        string? cls = null;
+        foreach (string prefix in new[]
+                 {
+                     currentInlinePrefix,
+                     !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." : null,
+                     "",
+                 })
+        {
+            if (prefix == null) continue;
+            string baseName = ResolveAlias(prefix + root.Name);
+            cls = classNames.Contains(baseName) ? baseName : ReceiverClassThroughAliases(baseName);
+            if (cls != null) break;
+        }
+        if (cls == null && root.Name == "self" && methodInstanceTypes.TryGetValue(currentFunction ?? "", out var mc))
+            cls = mc;
+        // `self` in a method compiled on its own: the class is the one the method is named for.
+        if (cls == null && root.Name == "self" && !string.IsNullOrEmpty(currentFunction)
+            && string.IsNullOrEmpty(currentInlinePrefix))
+            foreach (var cn in classNames)
+                if (currentFunction.StartsWith(cn + "_", StringComparison.Ordinal)
+                    && (cls == null || cn.Length > cls.Length)) cls = cn;
+        if (cls == null) return false;
+        // The scan names classes bare; the generator may prefix them with the module's.
+        if (!string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal))
+            cls = cls[currentModulePrefix.Length..];
+        for (int depth = 0; depth < 20 && cls != null; depth++)
+        {
+            if (strResultFields.TryGetValue(cls + "." + m.Member, out var isStr)) return isStr;
+            cls = strClassBases.TryGetValue(cls, out var bases) && bases.Count > 0 ? bases[0] : null;
+        }
+        return false;
+    }
+
+    private bool HoldsStrId(Expression e)
+    {
+        if (e is MemberAccessExpr fieldRead && StrResultFieldOf(fieldRead)) return true;
+        if (e is VariableExpr sv && !string.IsNullOrEmpty(currentFunction)
+            && string.IsNullOrEmpty(currentInlinePrefix))
+        {
+            if (strResultNames.Contains(currentFunction + "." + sv.Name)) return true;
+            if (!variableTypes.ContainsKey(currentFunction + "." + sv.Name)
+                && strResultNames.Contains(currentModulePrefix + sv.Name)) return true;
+        }
+        if (strIdHolders.Count == 0) return false;
+        (VariableExpr? root, List<string> fields) = e switch
+        {
+            VariableExpr v => (v, new List<string>()),
+            MemberAccessExpr m => FieldChainOf(m),
+            _ => (null, new List<string>()),
+        };
+        if (root == null) return false;
+        foreach (string prefix in new[]
+                 {
+                     currentInlinePrefix,
+                     !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." : null,
+                     "",
+                 })
+        {
+            if (prefix == null) continue;
+            string key = ResolveAlias(prefix + root.Name);
+            foreach (string f in fields) key = ResolveAlias(key + "_" + f);
+            if (strIdHolders.Contains(key)) return true;
+        }
+        return false;
+    }
+
     private Expression? LowerRuntimeStrTruth(Expression e)
     {
-        if (!RuntimeStrCanBeEmpty(e)) return null;
-        Val slot = VisitExpression(e);
-        if (slot is not Variable) return null;
+        Val slot;
+        int mark = currentInstructions.Count;
+        bool byName = false;
+        if (RuntimeStrCanBeEmpty(e)) slot = VisitExpression(e);
+        else if (HoldsStrId(e)) { byName = true; slot = VisitExpression(e); }
+        else if (e is CallExpr { Callee: VariableExpr callee }
+                 && ResolveCallee(callee.Name) is var fn && !inlineFunctions.ContainsKey(fn)
+                 && functionReturnTypes.TryGetValue(fn, out var callRt) && callRt == "str")
+            slot = VisitExpression(e);
+        else if (e is CallExpr { Callee: MemberAccessExpr { Object: VariableExpr recv } meth }
+                 && instanceClasses.TryGetValue(SlotInstanceKey(recv.Name), out var recvCls)
+                 && recvCls + "_" + meth.Member is var mfn && !inlineFunctions.ContainsKey(mfn)
+                 && functionReturnTypes.TryGetValue(mfn, out var methRt) && methRt == "str")
+            slot = VisitExpression(e);
+        else return null;
+        // An id is wider than a byte: a byte-wide slot a name-based fact reached is a number.
+        if (slot is not (Variable or Temporary)
+            || byName && slot is Variable { Type: not (DataType.UNKNOWN or DataType.UINT16) } unproven
+               && !strIdHolders.Contains(unproven.Name))
+        {
+            if (!byName) return null;
+            // A name that takes a call's str result AND a text known here was read as that text
+            // (or sits in a byte slot): the result's id is not what this test would look at.
+            if (e is VariableExpr unsure)
+                throw UserError($"'{unsure.Name}' is bound to the result of a call that returns str and "
+                    + "also to a string written in the source, so its text is not known here and a "
+                    + "truth test of it would read only the literal. Bind the call result to a name "
+                    + "of its own and test that one", e);
+            currentInstructions.RemoveRange(mark, currentInstructions.Count - mark);
+            return null;
+        }
         Val emptyId = VisitExpression(new StringLiteral("") { Line = e.Line });
         Temporary truth = MakeTemp(DataType.UINT8);
         string done = MakeLabel();

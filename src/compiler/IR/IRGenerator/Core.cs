@@ -315,10 +315,44 @@ public partial class IRGenerator
                 }
             }
         }
+        NoteStrIdHolder(inst);
         CheckSlotWrite(inst);
         currentInstructions.Add(inst);
         if (inst is ExnRecordMark { Restore: true } recordMark)
             snapRestorePrefixes.Add(recordMark.Prefix);
+    }
+
+    /// <summary>
+    /// Keeps <see cref="strIdHolders"/>: a slot is a str id holder from the call of a compiled
+    /// function that returns a str, and a copy moves the fact to its destination or ends it.
+    /// </summary>
+    private void NoteStrIdHolder(Instruction inst)
+    {
+        static string? NameOf(Val v) => v switch { Variable x => x.Name, Temporary t => t.Name, _ => null };
+        if (inst is Call { Dst: var cd } call && NameOf(cd) is { } callDst)
+        {
+            if (functionReturnTypes.TryGetValue(call.FunctionName, out var rt) && rt == "str"
+                && !inlineFunctions.ContainsKey(call.FunctionName))
+                strIdHolders.Add(callDst);
+            else strIdHolders.Remove(callDst);
+        }
+        else if (inst is Copy { Dst: var dd } cp && NameOf(dd) is { } copyDst)
+        {
+            if (NameOf(cp.Src) is { } src && strIdHolders.Contains(src)) strIdHolders.Add(copyDst);
+            else strIdHolders.Remove(copyDst);
+        }
+        else if (strIdHolders.Count > 0)
+        {
+            // Any other write into the slot ends the fact: it holds a number now.
+            Val? written = inst switch
+            {
+                Unary x => x.Dst, Binary x => x.Dst, Bitcast x => x.Dst, LoadIndirect x => x.Dst,
+                IndirectCall x => x.Dst, BitCheck x => x.Dst, AugAssign x => x.Target,
+                ArrayLoad x => x.Dst, ArrayLoadFlash x => x.Dst, FlashLoadPtr x => x.Dst,
+                BytearrayLoad x => x.Dst, GcAlloc x => x.Dst, _ => null,
+            };
+            if (written != null && NameOf(written) is { } w) strIdHolders.Remove(w);
+        }
     }
 
     private void PropagateCtState(string src, string dst)
@@ -798,6 +832,7 @@ public partial class IRGenerator
         this.modulePaths = modulePaths ?? new Dictionary<string, string>();
         loopVarReadAfter.Clear();
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
+        CollectWrittenSubscripts(mainAst, importedModules.Values);
         ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
@@ -949,6 +984,7 @@ public partial class IRGenerator
         foreach (var exn in PyMCU.Common.BuiltinExceptionNames.Codes)
             constantVariables[exn.Key] = exn.Value;
 
+        CheckEntryRebindOrder(mainAst);
         foreach (var imp in mainAst.Imports)
         {
             if (imp.ModuleName == "pymcu.types")
@@ -3348,6 +3384,9 @@ public partial class IRGenerator
             if (!mod.Value.Globals.ContainsKey(name) && !mod.Value.MutableGlobals.ContainsKey(name))
                 continue;
             string mangledMod = mod.Key.Replace('.', '_');
+            // `modules` lists every module any file imported: the code of an imported module
+            // sees only the ones it imported itself (and its own).
+            if (!ModuleVisibleToOwner(mangledMod, name)) continue;
             // A module-level sequence (`_K = b"\x55"`) is in neither scope table, so the
             // module that owns one saw another module's `_K = const(0x55)` answer for it.
             if (CurrentModuleBindsSequence(name, mangledMod + "_"))
@@ -3856,7 +3895,7 @@ public partial class IRGenerator
         // Imported classes are filed under the mangled key (adafruit_ina219_INA219) in
         // classDirectMethods / classFieldLayout, while classNames holds the bare spelling.
         // A synthesized `type(inst)` that still carries the key must count as defined.
-        if (classNames.Contains(name) || IsImportedAlias(name)
+        if (classNames.Contains(name) || TryImportedAlias(name, out _)
             || aliasToOriginal.ContainsKey(name) || inlineFunctions.ContainsKey(name)
             || functionParams.ContainsKey(name) || functionReturnTypes.ContainsKey(name)
             || externFunctionMap.ContainsKey(name)
@@ -3867,6 +3906,7 @@ public partial class IRGenerator
         // Filed under a module prefix by whichever module declared it.
         foreach (var mod in modules)
         {
+            if (!ModuleVisibleToOwner(mod.Key.Replace('.', '_'), name)) continue;
             string modKey = mod.Key.Replace('.', '_') + "_" + name;
             if (globals.ContainsKey(modKey) || mutableGlobals.ContainsKey(modKey)
                 || variableTypes.ContainsKey(modKey) || constantVariables.ContainsKey(modKey))
@@ -4103,7 +4143,57 @@ public partial class IRGenerator
         if (perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
             && own.TryGetValue(name, out mod))
             return true;
+        // The flat table also holds the entry file's imports, which no other module sees
+        // (the same rule as EntryBareHidden): a module that never imported the name has no
+        // binding for it, whatever the entry file imported under that spelling.
+        if (OwningModulePrefix().Length > 0
+            && perModuleImportedAliases.TryGetValue("", out var entryImports)
+            && entryImports.TryGetValue(name, out var entryMod)
+            // Names the lowering itself asks for from inside any module (print and raise writers,
+            // the driver-injected allocator alias): the entry file's import is the program's.
+            && !(entryMod != null && (entryMod == "pymcu.arena"
+                 || (entryMod.StartsWith("pymcu.", StringComparison.Ordinal) && CompilerNamedCallees.Contains(name))))
+            && !OtherModuleImports(name))
+        {
+            mod = null;
+            return false;
+        }
         return importedAliases.TryGetValue(name, out mod);
+    }
+
+    /// <summary>
+    /// Whether the bare <paramref name="name"/> is a member of the module with this mangled name as
+    /// far as the code being lowered is concerned: the module is the code's own, or the file wrote
+    /// `from m import name`. `import m` binds only `m`, and another file's imports bind nothing here.
+    /// Not applied to the entry file (see below).
+    /// </summary>
+    private bool ModuleVisibleToOwner(string mangledMod, string name)
+    {
+        // The module's own prefix, not OwningModulePrefix: a module that imports nothing has no
+        // import table, and a package's __init__ table would stand in for its submodules.
+        string owner = OwnModulePrefix();
+        // The entry file keeps the program-wide view: code of an imported module that is lowered
+        // on its behalf (the outlined bound methods) carries the entry file's empty prefix, so a
+        // narrower answer here would hide that module's own globals from it.
+        if (owner.Length == 0 || owner == mangledMod + "_") return true;
+        if (!perModuleImportedAliases.TryGetValue(owner, out var own)
+            || !own.TryGetValue(name, out var m) || m == null) return false;
+        return m.Replace('.', '_') == mangledMod
+            && perModuleAliasToOriginal.TryGetValue(owner, out var orig) && orig.ContainsKey(name);
+    }
+
+    private static readonly HashSet<string> CompilerNamedCallees = new()
+    {
+        "print_str", "uart_read_line", "uart_write", "uart_write_byte_repr", "uart_write_float",
+        "uart_write_float_fmt", "uart_write_fmt", "uart_write_hex", "uart_write_str",
+    };
+
+    /// <summary>Whether a file other than the entry file imported this name.</summary>
+    private bool OtherModuleImports(string name)
+    {
+        foreach (var (prefix, tbl) in perModuleImportedAliases)
+            if (prefix.Length > 0 && tbl.ContainsKey(name)) return true;
+        return false;
     }
 
     /// <summary>Whether any module in the program imported this name.</summary>
@@ -4222,6 +4312,42 @@ public partial class IRGenerator
             "shim's placeholder -- a bound name can only carry the module global, which is " +
             $"'rp2' for every chip. Write 'import {imp.ModuleName}' and read " +
             $"{imp.ModuleName}.platform -- the compiler substitutes the real value there.", imp);
+    }
+
+    /// <summary>
+    /// `x = 1` then `from m import x` binds m's `x` in Python (the later binding wins), and
+    /// `from m import f` then `def f` binds the entry file's. The entry file's globals are keyed
+    /// by bare name, one binding per spelling, and the lowering keeps the entry file's
+    /// assignment in the first case and m's function in the second: both read the other
+    /// binding's value. The later binding is not tracked, so the two orders refuse.
+    /// </summary>
+    private void CheckEntryRebindOrder(ProgramNode ast)
+    {
+        foreach (var imp in ast.Imports)
+        {
+            if (imp.InFunctionScope || imp.IsOptional || imp.Line <= 0) continue;
+            foreach (var sym in imp.Symbols)
+            {
+                string bound = imp.Aliases.TryGetValue(sym, out var al) ? al : sym;
+                foreach (var st in ast.GlobalStatements)
+                {
+                    if (st.Line <= 0) continue;
+                    string? assigned = st is VarDecl vd ? vd.Name
+                        : st is AssignStmt { Target: VariableExpr tv } ? tv.Name
+                        : st is ClassDef cd ? cd.Name : null;
+                    if (assigned == bound && st.Line < imp.Line)
+                        throw UserError($"name '{bound}' is bound at line {st.Line} and then bound again by "
+                            + $"`from {imp.ModuleName} import {sym}`: the entry file's globals are kept by bare "
+                            + "name, so only one of the two bindings can be kept. Rename one of them", imp);
+                }
+                foreach (var fn in ast.Functions)
+                    if (fn.Name == bound && fn.Line > imp.Line)
+                        throw UserError($"function '{bound}' is defined at line {fn.Line} after "
+                            + $"`from {imp.ModuleName} import {sym}` bound the same name: the entry file's "
+                            + "globals are kept by bare name, so only one of the two bindings can be kept. "
+                            + "Rename one of them", imp);
+            }
+        }
     }
 
     /// <summary>

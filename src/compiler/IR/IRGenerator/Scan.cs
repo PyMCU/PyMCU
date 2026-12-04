@@ -689,7 +689,12 @@ public partial class IRGenerator
                 var foldedSeq = new List<Expression>(seqElems.Count);
                 foreach (var el in seqElems)
                     foldedSeq.Add(TryFoldConstElement(el, out int sev)
-                        ? new IntegerLiteral(sev) { Line = el.Line } : el);
+                        ? new IntegerLiteral(sev) { Line = el.Line }
+                        // A name that does not fold yet is read later from the reader's module, which
+                        // does not see this one's globals: it keeps the defining module's spelling.
+                        : el is VariableExpr pending && OwnModulePrefix().Length > 0
+                            ? new VariableExpr(OwnModulePrefix() + pending.Name) { Line = el.Line, Column = el.Column }
+                            : el);
                 constSequenceBindings[currentModulePrefix + innerName] = foldedSeq;
                 continue;
             }
@@ -1285,6 +1290,7 @@ public partial class IRGenerator
             moduleFreeReadsByPrefix[currentModulePrefix] = readByFunctions;
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
+        MarkStrResultBindings(ast);
     }
 
     /// The names a function or method of this module reads without binding them itself (or
@@ -1427,6 +1433,130 @@ public partial class IRGenerator
                 MarkMultiStr(key, multiStrCandidates[key]);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the names and fields this module binds from a call of a compiled function or method
+    /// that returns str (<see cref="strResultNames"/>, <see cref="strResultFields"/>). Such a
+    /// value is an interned id whose text is not known here and may be "", so a truth test of the
+    /// name compares it with the id of "". The scan reads every body whole, flow-insensitively,
+    /// so a join, a loop and a global bound in another function all count; a name that is also
+    /// bound to something that is not a str (a number, an augmented write) keeps its own truth.
+    /// </summary>
+    private void MarkStrResultBindings(ProgramNode ast)
+    {
+        var fns = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
+        // A callee counts only when every definition of that name returns str and none is
+        // @inline (an inline result is a text the compiler knows).
+        var strCallees = new HashSet<string>();
+        var otherCallees = new HashSet<string>();
+        foreach (var fn in fns)
+            (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
+        strCallees.ExceptWith(otherCallees);
+        if (strCallees.Count == 0) return;
+
+        bool IsStrCall(Expression? e) => e is CallExpr c && c.Callee switch
+        {
+            VariableExpr v => strCallees.Contains(v.Name),
+            MemberAccessExpr m => strCallees.Contains(m.Member),
+            _ => false,
+        };
+
+        var namesOk = new Dictionary<string, bool>();
+        void Bind(Dictionary<string, bool> into, string key, Expression? value)
+        {
+            bool strish = IsStrCall(value) || value is StringLiteral;
+            bool neutral = value is VariableExpr or CallExpr or MemberAccessExpr or TernaryExpr or null;
+            if (IsStrCall(value)) { into[key] = into.GetValueOrDefault(key, true); return; }
+            if (!(strish || neutral)) into[key] = false;
+            else if (!into.ContainsKey(key)) into[key] = true;
+        }
+
+        var found = new HashSet<string>();
+        foreach (var fn in fns)
+        {
+            var declaredGlobal = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declaredGlobal);
+            // main's names live under `main.<n>` and, at the module's top level, under the global's.
+            string Key(string n) => declaredGlobal.Contains(n) ? currentModulePrefix + n : fn.Name + "." + n;
+            foreach (var st in TypeInference.WalkStatements(fn.Body))
+            {
+                switch (st)
+                {
+                    case AssignStmt { Target: VariableExpr v } a:
+                        Bind(namesOk, Key(v.Name), a.Value);
+                        if (IsStrCall(a.Value)) found.Add(Key(v.Name));
+                        break;
+                    case AnnAssign an:
+                        Bind(namesOk, Key(an.Target), an.Value);
+                        if (IsStrCall(an.Value)) found.Add(Key(an.Target));
+                        break;
+                    case VarDecl vd:
+                        Bind(namesOk, Key(vd.Name), vd.Init);
+                        if (IsStrCall(vd.Init)) found.Add(Key(vd.Name));
+                        break;
+                    case AugAssignStmt { Target: VariableExpr av }:
+                        namesOk[Key(av.Name)] = false;
+                        break;
+                }
+            }
+        }
+        foreach (var k in found)
+        {
+            if (!namesOk.GetValueOrDefault(k, true)) continue;
+            strResultNames.Add(k);
+            if (k.StartsWith("main.", StringComparison.Ordinal)) strResultNames.Add(currentModulePrefix + k[5..]);
+            // A module str global another function binds from a call has no single text to fold.
+            if (strConstantVariables.Remove(k))
+            {
+                variableTypes[k] = DataType.UINT16;
+                if (mutableGlobals.ContainsKey(k)) mutableGlobals[k] = DataType.UINT16;
+            }
+        }
+        MarkStrResultFields(ast, IsStrCall, Bind);
+    }
+
+    /// <summary>
+    /// Fields keyed by the class that owns them: `self.f = ...` written in a method of class C
+    /// is (C, f). A field is a str result when some store of it is a call of a str-returning
+    /// callee and no store is anything but a str, a name or a call. A store through any other
+    /// receiver is not recorded (the class is not known here).
+    /// </summary>
+    private void MarkStrResultFields(ProgramNode ast, Func<Expression?, bool> isStrCall,
+                                     Action<Dictionary<string, bool>, string, Expression?> bind)
+    {
+        var ok = new Dictionary<string, bool>();
+        var found = new HashSet<string>();
+        void Walk(Statement st)
+        {
+            if (st is not ClassDef cls || cls.Body is not Block body) return;
+            strClassBases[cls.Name] = cls.Bases;
+            foreach (var member in TypeInference.WalkStatements(body.Statements))
+            {
+                if (member is FunctionDef fn)
+                    foreach (var w in TypeInference.WalkStatements(fn.Body))
+                    {
+                        switch (w)
+                        {
+                            case AssignStmt { Target: MemberAccessExpr { Object: VariableExpr { Name: "self" } } m } a:
+                                bind(ok, cls.Name + "." + m.Member, a.Value);
+                                if (isStrCall(a.Value)) found.Add(cls.Name + "." + m.Member);
+                                break;
+                            case AnnAssign an when an.Target.StartsWith("self.", StringComparison.Ordinal):
+                                bind(ok, cls.Name + "." + an.Target[5..], an.Value);
+                                if (isStrCall(an.Value)) found.Add(cls.Name + "." + an.Target[5..]);
+                                break;
+                            case AugAssignStmt { Target: MemberAccessExpr { Object: VariableExpr { Name: "self" } } am }:
+                                ok[cls.Name + "." + am.Member] = false;
+                                break;
+                        }
+                    }
+                else Walk(member);
+            }
+        }
+        foreach (var st in ast.GlobalStatements) Walk(st);
+        // every class that mentions the field answers for it: true only for a str result
+        foreach (var kv in ok) strResultFields[kv.Key] = kv.Value && found.Contains(kv.Key);
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>
@@ -6548,6 +6678,7 @@ public partial class IRGenerator
                 // populated by then -- in TryConstIntTruthiness.
                 if (locallyBound.Contains(v.Name)) return null;
                 if (ConstName(currentModulePrefix + v.Name) is { } cm) return cm;
+                if (EntryBareHidden(v.Name)) return null;
                 if (constantVariables.TryGetValue(v.Name, out int cv)) return cv != 0;
                 if (localConstantValues.TryGetValue(v.Name, out cv) && !ForeignFlowRead(v.Name))
                     return cv != 0;
