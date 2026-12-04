@@ -474,6 +474,13 @@ public class ModuleCodeIgnoresEntryGlobalsTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasNothingStoresThroughDoesNotPromoteTheList(bool cpython)
+    {
+        var ir = Gen(cpython, U8 + "L = [7, 8]\nK = b\"\\xA5\\x3C\"\ndef f() -> uint8:\n    M = L\n    B = K\n    return M[0] + B[1]\nx: uint8 = f()\n");
+        Assert.DoesNotContain("Array", Text(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
     public void AListNothingStoresIntoStaysACompileTimeSequence(bool cpython)
     {
         var ir = Gen(cpython, U8 + "L = [7, 8]\ndef g() -> uint8:\n    return L[0]\nx: uint8 = g()\n");

@@ -126,6 +126,24 @@ public partial class IRGenerator
             // at before inference and the width seeds widen it.
             DataType Typed(Expression? v) => v == null ? DataType.INT16 : TypeOf(v) ?? DataType.INT16;
 
+            // `M = L` binds a second name to the same list: a store through M is a store into L, which
+            // the subscript scan cannot attribute without the binding. A binding alone stores nothing
+            // (a bytes literal read through a name is no list to promote).
+            var moduleAliases = new Dictionary<string, (string, string)>();
+            var frameAliases = new Dictionary<string, (string, string)>();
+            bool inFunction = false;
+            void Alias(Expression target, Expression value, HashSet<string> shadow)
+            {
+                if (target is not VariableExpr t) return;
+                (string, string)? k = null;
+                if (value is VariableExpr v && !shadow.Contains(v.Name))
+                    k = fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name);
+                else if (value is MemberAccessExpr { Object: VariableExpr m } ma
+                         && !shadow.Contains(m.Name) && modAlias.TryGetValue(m.Name, out var mod))
+                    k = (mod, ma.Member);
+                if (k is { } kk) (inFunction ? frameAliases : moduleAliases)[t.Name] = kk;
+            }
+
             void Store(Expression target, Expression? value, HashSet<string> shadow)
             {
                 switch (target)
@@ -135,6 +153,11 @@ public partial class IRGenerator
                             Store(te.Elements[i],
                                 value is TupleExpr vt && vt.Elements.Count == te.Elements.Count ? vt.Elements[i] : null,
                                 shadow);
+                        break;
+                    case IndexExpr { Target: VariableExpr av }
+                        when (frameAliases.TryGetValue(av.Name, out var viaAlias)
+                              || moduleAliases.TryGetValue(av.Name, out viaAlias)):
+                        Note(viaAlias, Typed(value));
                         break;
                     case IndexExpr { Target: VariableExpr v } when !shadow.Contains(v.Name):
                         Note(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), Typed(value));
@@ -146,23 +169,12 @@ public partial class IRGenerator
                 }
             }
 
-            // `M = L` binds a second name to the same list, and a store through M is a store into
-            // L that no scan of M's own subscripts can attribute: the binding counts as a store.
-            void Alias(Expression value, HashSet<string> shadow)
-            {
-                if (value is VariableExpr v && !shadow.Contains(v.Name))
-                    Note(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), DataType.VOID);
-                else if (value is MemberAccessExpr { Object: VariableExpr m } ma
-                         && !shadow.Contains(m.Name) && modAlias.TryGetValue(m.Name, out var mod))
-                    Note((mod, ma.Member), DataType.VOID);
-            }
-
             void Walk(IEnumerable<Statement> body, HashSet<string> shadow)
             {
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
                     {
-                        case AssignStmt a: Store(a.Target, a.Value, shadow); Alias(a.Value, shadow); break;
+                        case AssignStmt a: Store(a.Target, a.Value, shadow); Alias(a.Target, a.Value, shadow); break;
                         case AugAssignStmt a: Store(a.Target, a.Value, shadow); break;
                         case FunctionDef fd: WalkFunction(fd, shadow); break;
                         case ClassDef cd: Walk(new[] { cd.Body }, shadow); break;
@@ -195,7 +207,7 @@ public partial class IRGenerator
                     }
                 foreach (var g in TypeInference.WalkStatements(body).OfType<GlobalStmt>())
                     local.ExceptWith(g.Names);
-                scope.Clear(); scopeLocals.Clear();
+                scope.Clear(); scopeLocals.Clear(); frameAliases.Clear(); bool wasInFunction = inFunction; inFunction = true;
                 foreach (var p in fd.Params) if (p.Type.Length > 0) scope[p.Name] = p.Type;
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
@@ -205,11 +217,13 @@ public partial class IRGenerator
                     }
                 scopeLocals.UnionWith(local.Where(n => !scope.ContainsKey(n)));
                 Walk(body, local);
+                inFunction = wasInFunction;
             }
 
-            scope.Clear(); scopeLocals.Clear();
+            scope.Clear(); scopeLocals.Clear(); inFunction = false;
             Walk(ast.GlobalStatements, new HashSet<string>());
             foreach (var fn in ast.Functions) WalkFunction(fn, new HashSet<string>());
+            inFunction = false;
         }
 
         foreach (var (name, (ast, at, litType)) in candidates.Select(kv => (kv.Key, kv.Value)))
