@@ -284,4 +284,53 @@ public class StrTruthinessTests
                      + "k = K()\nr = get(1)\nx: uint8 = 0\nif r:\n    x = 1\nz = k.get()\n", cpython);
         Assert.NotEmpty(Body(ir, "main"));
     }
+
+    // The field reaches a method compiled on its own as a parameter, a plain slot that is no id
+    // holder by flow; the class says it is a str, so the test compares with the id of "" (which
+    // is not 256 here: the text of the first literal lowered is). Testing the slot as a number
+    // read the id of "abc" as falsy and the id of "" as truthy.
+    private const string PickAbcFirst = "def pick(n: uint8) -> str:\n    if n == 2:\n        return \"abc\"\n    return \"\"\n";
+
+    private static bool ComparesParameter(List<Instruction> body, string slot) =>
+        body.Any(i => i is JumpIfNotEqual { Src1: Variable v } && v.Name == slot
+                      || i is JumpIfEqual { Src1: Variable w } && w.Name == slot);
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANonInlineMethodTestsItsStrFieldWithTheIdOfTheEmptyString(bool cpython)
+    {
+        var ir = Gen(PickAbcFirst + "class A:\n    def __init__(self, n: uint8):\n        self.s = pick(n)\n"
+                     + "    def has(self) -> uint8:\n        if self.s:\n            return 1\n        return 2\n"
+                     + "a = A(1)\nb = A(2)\nx: uint8 = a.has()\ny: uint8 = b.has()\n", cpython);
+        Assert.True(ComparesParameter(Body(ir, "A_has"), "A_has.self_s"));
+        Assert.DoesNotContain(Body(ir, "A_has"), i => i is JumpIfZero { Condition: Variable { Name: "A_has.self_s" } });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void NotOfAStrFieldInANonInlineMethodComparesWithTheEmptyId(bool cpython)
+    {
+        var ir = Gen(PickAbcFirst + "class A:\n    def __init__(self, n: uint8):\n        self.s = pick(n)\n"
+                     + "    def no(self) -> uint8:\n        if not self.s:\n            return 1\n        return 2\n"
+                     + "a = A(1)\nx: uint8 = a.no()\n", cpython);
+        Assert.True(ComparesParameter(Body(ir, "A_no"), "A_no.self_s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStrFieldOfABaseClassIsTestedInASubclassMethod(bool cpython)
+    {
+        var ir = Gen(PickAbcFirst + "class Base:\n    def __init__(self, n: uint8):\n        self.s = pick(n)\n"
+                     + "class Sub(Base):\n    def has(self) -> uint8:\n        if self.s:\n            return 1\n        return 2\n"
+                     + "a = Sub(1)\nx: uint8 = a.has()\n", cpython);
+        Assert.True(ComparesParameter(Body(ir, "Sub_has"), "Sub_has.self_s"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnIntegerFieldOfTheSameNameInAMethodKeepsIntegerTruthiness(bool cpython)
+    {
+        var ir = Gen("def num(n: uint16) -> uint16:\n    return n\n"
+                     + "class B:\n    def __init__(self, v: uint16):\n        self.s: uint16 = num(v)\n"
+                     + "    def has(self) -> uint8:\n        if self.s:\n            return 1\n        return 2\n"
+                     + "b = B(256)\nx: uint8 = b.has()\n", cpython);
+        Assert.False(ComparesParameter(Body(ir, "B_has"), "B_has.self_s"));
+        Assert.Contains(Body(ir, "B_has"), i => i is JumpIfZero { Condition: Variable { Name: "B_has.self_s" } });
+    }
 }
