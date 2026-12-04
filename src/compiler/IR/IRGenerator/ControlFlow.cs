@@ -941,6 +941,14 @@ public partial class IRGenerator
     /// </summary>
     private bool HoldsStrId(Expression e)
     {
+        if (e is MemberAccessExpr { Member: var member } && strResultFields.Contains(member)) return true;
+        if (e is VariableExpr sv && !string.IsNullOrEmpty(currentFunction)
+            && string.IsNullOrEmpty(currentInlinePrefix))
+        {
+            if (strResultNames.Contains(currentFunction + "." + sv.Name)) return true;
+            if (!variableTypes.ContainsKey(currentFunction + "." + sv.Name)
+                && strResultNames.Contains(currentModulePrefix + sv.Name)) return true;
+        }
         if (strIdHolders.Count == 0) return false;
         (VariableExpr? root, List<string> fields) = e switch
         {
@@ -967,14 +975,36 @@ public partial class IRGenerator
     private Expression? LowerRuntimeStrTruth(Expression e)
     {
         Val slot;
+        int mark = currentInstructions.Count;
+        bool byName = false;
         if (RuntimeStrCanBeEmpty(e)) slot = VisitExpression(e);
-        else if (HoldsStrId(e)) slot = VisitExpression(e);
+        else if (HoldsStrId(e)) { byName = true; slot = VisitExpression(e); }
         else if (e is CallExpr { Callee: VariableExpr callee }
                  && ResolveCallee(callee.Name) is var fn && !inlineFunctions.ContainsKey(fn)
                  && functionReturnTypes.TryGetValue(fn, out var callRt) && callRt == "str")
             slot = VisitExpression(e);
+        else if (e is CallExpr { Callee: MemberAccessExpr { Object: VariableExpr recv } meth }
+                 && instanceClasses.TryGetValue(SlotInstanceKey(recv.Name), out var recvCls)
+                 && recvCls + "_" + meth.Member is var mfn && !inlineFunctions.ContainsKey(mfn)
+                 && functionReturnTypes.TryGetValue(mfn, out var methRt) && methRt == "str")
+            slot = VisitExpression(e);
         else return null;
-        if (slot is not (Variable or Temporary)) return null;
+        // An id is wider than a byte: a byte-wide slot a name-based fact reached is a number.
+        if (slot is not (Variable or Temporary)
+            || byName && slot is Variable { Type: not (DataType.UNKNOWN or DataType.UINT16) } unproven
+               && !strIdHolders.Contains(unproven.Name))
+        {
+            if (!byName) return null;
+            // A name that takes a call's str result AND a text known here was read as that text
+            // (or sits in a byte slot): the result's id is not what this test would look at.
+            if (e is VariableExpr unsure)
+                throw UserError($"'{unsure.Name}' is bound to the result of a call that returns str and "
+                    + "also to a string written in the source, so its text is not known here and a "
+                    + "truth test of it would read only the literal. Bind the call result to a name "
+                    + "of its own and test that one", e);
+            currentInstructions.RemoveRange(mark, currentInstructions.Count - mark);
+            return null;
+        }
         Val emptyId = VisitExpression(new StringLiteral("") { Line = e.Line });
         Temporary truth = MakeTemp(DataType.UINT8);
         string done = MakeLabel();

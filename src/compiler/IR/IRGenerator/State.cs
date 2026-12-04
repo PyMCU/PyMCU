@@ -1807,6 +1807,12 @@ public partial class IRGenerator
     // known here, and it may be ""). Filled by NoteStrIdHolder as instructions are emitted.
     private HashSet<string> strIdHolders = new();
 
+    // Names (function-qualified, or module-prefixed for a global) and field names the module
+    // binds from a call of a compiled function or method returning str, found by a whole-body
+    // scan (MarkStrResultBindings), so the fact does not depend on emission order.
+    private HashSet<string> strResultNames = new();
+    private HashSet<string> strResultFields = new();
+
     // Names of fixed-size arrays that own one contiguous SRAM block. The per-function scan
     // adds the locals a body subscripts with a non-constant index; the creation paths add the
     // arrays they emit ArrayStore init for -- a `self.buf = bytearray(n)` member, a grown

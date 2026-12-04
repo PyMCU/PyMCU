@@ -341,6 +341,18 @@ public partial class IRGenerator
             if (NameOf(cp.Src) is { } src && strIdHolders.Contains(src)) strIdHolders.Add(copyDst);
             else strIdHolders.Remove(copyDst);
         }
+        else if (strIdHolders.Count > 0)
+        {
+            // Any other write into the slot ends the fact: it holds a number now.
+            Val? written = inst switch
+            {
+                Unary x => x.Dst, Binary x => x.Dst, Bitcast x => x.Dst, LoadIndirect x => x.Dst,
+                IndirectCall x => x.Dst, BitCheck x => x.Dst, AugAssign x => x.Target,
+                ArrayLoad x => x.Dst, ArrayLoadFlash x => x.Dst, FlashLoadPtr x => x.Dst,
+                BytearrayLoad x => x.Dst, GcAlloc x => x.Dst, _ => null,
+            };
+            if (written != null && NameOf(written) is { } w) strIdHolders.Remove(w);
+        }
     }
 
     private void PropagateCtState(string src, string dst)

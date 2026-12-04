@@ -1290,6 +1290,7 @@ public partial class IRGenerator
             moduleFreeReadsByPrefix[currentModulePrefix] = readByFunctions;
         NarrowLiteralOnlyGlobals(ast);
         MarkStrGlobalsRebound(ast);
+        MarkStrResultBindings(ast);
     }
 
     /// The names a function or method of this module reads without binding them itself (or
@@ -1432,6 +1433,97 @@ public partial class IRGenerator
                 MarkMultiStr(key, multiStrCandidates[key]);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the names and fields this module binds from a call of a compiled function or method
+    /// that returns str (<see cref="strResultNames"/>, <see cref="strResultFields"/>). Such a
+    /// value is an interned id whose text is not known here and may be "", so a truth test of the
+    /// name compares it with the id of "". The scan reads every body whole, flow-insensitively,
+    /// so a join, a loop and a global bound in another function all count; a name that is also
+    /// bound to something that is not a str (a number, an augmented write) keeps its own truth.
+    /// </summary>
+    private void MarkStrResultBindings(ProgramNode ast)
+    {
+        var fns = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
+        // A callee counts only when every definition of that name returns str and none is
+        // @inline (an inline result is a text the compiler knows).
+        var strCallees = new HashSet<string>();
+        var otherCallees = new HashSet<string>();
+        foreach (var fn in fns)
+            (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
+        strCallees.ExceptWith(otherCallees);
+        if (strCallees.Count == 0) return;
+
+        bool IsStrCall(Expression? e) => e is CallExpr c && c.Callee switch
+        {
+            VariableExpr v => strCallees.Contains(v.Name),
+            MemberAccessExpr m => strCallees.Contains(m.Member),
+            _ => false,
+        };
+
+        var fieldOk = new Dictionary<string, bool>();
+        var namesOk = new Dictionary<string, bool>();
+        void Bind(Dictionary<string, bool> into, string key, Expression? value)
+        {
+            bool strish = IsStrCall(value) || value is StringLiteral;
+            bool neutral = value is VariableExpr or CallExpr or MemberAccessExpr or TernaryExpr or null;
+            if (IsStrCall(value)) { into[key] = into.GetValueOrDefault(key, true); return; }
+            if (!(strish || neutral)) into[key] = false;
+            else if (!into.ContainsKey(key)) into[key] = true;
+        }
+
+        var found = new HashSet<string>();
+        var foundFields = new HashSet<string>();
+        foreach (var fn in fns)
+        {
+            var declaredGlobal = new HashSet<string>();
+            CollectGlobalDeclarations(fn.Body, declaredGlobal);
+            // main's names live under `main.<n>` and, at the module's top level, under the global's.
+            string Key(string n) => declaredGlobal.Contains(n) ? currentModulePrefix + n : fn.Name + "." + n;
+            foreach (var st in TypeInference.WalkStatements(fn.Body))
+            {
+                switch (st)
+                {
+                    case AssignStmt { Target: VariableExpr v } a:
+                        Bind(namesOk, Key(v.Name), a.Value);
+                        if (IsStrCall(a.Value)) found.Add(Key(v.Name));
+                        break;
+                    case AssignStmt { Target: MemberAccessExpr m } a:
+                        Bind(fieldOk, m.Member, a.Value);
+                        if (IsStrCall(a.Value)) foundFields.Add(m.Member);
+                        break;
+                    case AnnAssign an:
+                        Bind(namesOk, Key(an.Target), an.Value);
+                        if (IsStrCall(an.Value)) found.Add(Key(an.Target));
+                        break;
+                    case VarDecl vd:
+                        Bind(namesOk, Key(vd.Name), vd.Init);
+                        if (IsStrCall(vd.Init)) found.Add(Key(vd.Name));
+                        break;
+                    case AugAssignStmt { Target: VariableExpr av }:
+                        namesOk[Key(av.Name)] = false;
+                        break;
+                    case AugAssignStmt { Target: MemberAccessExpr am }:
+                        fieldOk[am.Member] = false;
+                        break;
+                }
+            }
+        }
+        foreach (var k in found)
+        {
+            if (!namesOk.GetValueOrDefault(k, true)) continue;
+            strResultNames.Add(k);
+            if (k.StartsWith("main.", StringComparison.Ordinal)) strResultNames.Add(currentModulePrefix + k[5..]);
+            // A module str global another function binds from a call has no single text to fold.
+            if (strConstantVariables.Remove(k))
+            {
+                variableTypes[k] = DataType.UINT16;
+                if (mutableGlobals.ContainsKey(k)) mutableGlobals[k] = DataType.UINT16;
+            }
+        }
+        foreach (var f in foundFields)
+            if (fieldOk.GetValueOrDefault(f, true)) strResultFields.Add(f);
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>
