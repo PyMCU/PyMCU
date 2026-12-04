@@ -275,6 +275,20 @@ public class ModuleCodeIgnoresEntryGlobalsTests
         Assert.Contains("mc_v", Reads(ir, "ma_f"));
     }
 
+    // The bound body of an imported module's method is lowered in that module's frame, so it
+    // reads the module's own globals; in the entry file's frame they were invisible to it and
+    // the shared body was abandoned for a per-site expansion.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnImportedModulesSharedMethodBodyReadsItsOwnModulesGlobals(bool cpython)
+    {
+        var ir = Gen(cpython, "import mb\ns = mb.Sink()\ns.put(1)\ns.put(2)\ns.put(3)\n",
+            ("mb", U8 + "LIM: uint8 = 5\nclass Sink:\n    def __init__(self):\n        self.buf = bytearray(4)\n"
+                 + "        self.n = 0\n        self.total = 0\n    def put(self, v: uint8) -> None:\n"
+                 + "        self.buf[self.n] = v\n        self.n = self.n + 1\n"
+                 + "        self.total = self.total + v + LIM\n        self.total = self.total + self.n\n"));
+        Assert.Contains(ir.Functions, f => f.Name == "_bound_s_put");
+    }
+
     private const string ListMsg = "module-level list literal";
 
     private const string Fns = "def s():\n    L[0] = 3\ndef g() -> uint8:\n    return L[0]\n";
