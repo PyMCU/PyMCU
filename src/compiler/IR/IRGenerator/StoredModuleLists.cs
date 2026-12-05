@@ -42,6 +42,10 @@ public partial class IRGenerator
 
         var stored = new Dictionary<(string Mod, string Name), List<DataType>>();
         void Note((string, string) k, DataType t) { if (!stored.TryGetValue(k, out var l)) stored[k] = l = new(); l.Add(t); }
+        // `L[0] = M[1]` stores a read of another candidate: L must hold whatever M ends up holding,
+        // which is only known once every store has been seen. (To, From) pairs, resolved at the end.
+        var reads = new List<((string, string) To, (string, string) From)>();
+        var readCands = new HashSet<(string, string)>();
         foreach (var (key, ast) in files)
         {
             // `from m import L [as K]` binds K to m's L; `import m [as q]` binds q to m.
@@ -106,7 +110,9 @@ public partial class IRGenerator
                             : modTypes.TryGetValue(v.Name, out var mt) ? Known(mt) : null;
                     case CallExpr { Callee: VariableExpr f }:
                         return Known(f.Name) ?? (fnRet.TryGetValue(f.Name, out var rt) ? Known(rt) : null);
-                    case IndexExpr { Target: VariableExpr iv } when candidates.ContainsKey((key, iv.Name)):
+                    case IndexExpr { Target: VariableExpr iv } when candidates.ContainsKey((key, iv.Name))
+                            && !scopeLocals.Contains(iv.Name) && !scope.ContainsKey(iv.Name):
+                        readCands.Add((key, iv.Name));
                         return DataType.VOID;
                     case IndexExpr { Target: VariableExpr tv } when scopeLocals.Contains(tv.Name)
                             && localValues.TryGetValue(tv.Name, out var tvals) && tvals.All(x => x is TupleExpr):
@@ -199,6 +205,14 @@ public partial class IRGenerator
                 if (k is { } kk) (inFunction ? frameAliases : moduleAliases)[t.Name] = kk;
             }
 
+            void NoteStore((string, string) k, Expression? value)
+            {
+                readCands.Clear();
+                var t = Typed(value);
+                foreach (var r in readCands) if (r != k) reads.Add((k, r));
+                Note(k, t);
+            }
+
             void Store(Expression target, Expression? value, HashSet<string> shadow)
             {
                 switch (target)
@@ -212,14 +226,14 @@ public partial class IRGenerator
                     case IndexExpr { Target: VariableExpr av }
                         when (frameAliases.TryGetValue(av.Name, out var viaAlias)
                               || moduleAliases.TryGetValue(av.Name, out viaAlias)):
-                        Note(viaAlias, Typed(value));
+                        NoteStore(viaAlias, value);
                         break;
                     case IndexExpr { Target: VariableExpr v } when !shadow.Contains(v.Name):
-                        Note(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), Typed(value));
+                        NoteStore(fromNames.TryGetValue(v.Name, out var from) ? from : (key, v.Name), value);
                         break;
                     case IndexExpr { Target: MemberAccessExpr { Object: VariableExpr m } ma }
                         when !shadow.Contains(m.Name) && modAlias.TryGetValue(m.Name, out var mod):
-                        Note((mod, ma.Member), Typed(value));
+                        NoteStore((mod, ma.Member), value);
                         break;
                 }
             }
@@ -316,20 +330,42 @@ public partial class IRGenerator
             inFunction = false;
         }
 
-        foreach (var (name, (ast, at, litType)) in candidates.Select(kv => (kv.Key, kv.Value)))
+        // The element type each stored candidate ends up with: the literal's, widened by every value
+        // stored into it, then by what the candidates it copies from hold, to a fixpoint (a read of
+        // a list nothing stores into holds its literal's type). A float source into an integer list
+        // keeps the refusal: the literal is left alone.
+        var elem = new Dictionary<(string, string), DataType>();
+        var refused = new HashSet<(string, string)>();
+        DataType Seed(string litType, IEnumerable<DataType> stores)
+        {
+            var wide = litType == "float" ? DataType.FLOAT : DataTypeExtensions.StringToDataType(litType);
+            foreach (var t in stores.Where(t => t != DataType.VOID && t != DataType.FLOAT))
+                wide = wide == DataType.FLOAT ? wide : DataTypeExtensions.GetPromotedType(wide, t);
+            return wide;
+        }
+        foreach (var (name, (_, _, litType)) in candidates.Select(kv => (kv.Key, kv.Value)))
         {
             if (!stored.TryGetValue(name, out var types)) continue;
-            // A float stored into an integer list would change the representation of every
-            // element: the literal keeps its located refusal.
-            string type = litType;
-            if (type != "float" && types.Contains(DataType.FLOAT)) continue;
-            if (type != "float")
+            if (litType != "float" && types.Contains(DataType.FLOAT)) { refused.Add(name); continue; }
+            elem[name] = Seed(litType, types);
+        }
+        for (bool grew = true; grew; )
+        {
+            grew = false;
+            foreach (var (to, from) in reads)
             {
-                var wide = DataTypeExtensions.StringToDataType(type);
-                foreach (var t in types.Where(t => t != DataType.VOID))
-                    wide = DataTypeExtensions.GetPromotedType(wide, t);
-                type = TypeName(wide);
+                if (!elem.TryGetValue(to, out var cur) || refused.Contains(to)) continue;
+                var src = elem.TryGetValue(from, out var e) ? e : DataTypeExtensions.StringToDataType(candidates[from].Type);
+                if (src == DataType.FLOAT && cur != DataType.FLOAT) { refused.Add(to); grew = true; continue; }
+                if (cur == DataType.FLOAT) continue;
+                var next = DataTypeExtensions.GetPromotedType(cur, src);
+                if (next != cur) { elem[to] = next; grew = true; }
             }
+        }
+        foreach (var (name, (ast, at, litType)) in candidates.Select(kv => (kv.Key, kv.Value)))
+        {
+            if (!elem.TryGetValue(name, out var wide) || refused.Contains(name)) continue;
+            string type = litType == "float" ? "float" : TypeName(wide);
             var asg = (AssignStmt)ast.GlobalStatements[at];
             int n = ((ListExpr)asg.Value).Elements.Count;
             ast.GlobalStatements[at] = new AnnAssign(name.Name, $"{type}[{n}]", asg.Value)

@@ -39,19 +39,31 @@ public static class StarImportExpander
     /// Replaces the star in <paramref name="imp"/> with the names <paramref name="module"/>
     /// exports. Idempotent: a node whose star has already been expanded is left alone.
     /// </summary>
-    public static void Expand(ImportStmt imp, ProgramNode module)
+    public static void Expand(ImportStmt imp, ProgramNode module, ProgramNode? importer = null)
     {
         if (!IsStar(imp)) return;
 
         imp.Symbols.Clear();
-        imp.Symbols.AddRange(ExportedNames(module));
+        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer, imp.Line));
         imp.WasStarImport = true;
+    }
+
+    /// <summary>
+    /// Adds what <paramref name="module"/> offers now to an already-expanded star. The first
+    /// expansion ran on the module as loaded, before its compile-time branches were taken, so a
+    /// name it imports inside one (`if __CHIP__.name == ...: from x import f`) was not offered yet.
+    /// </summary>
+    public static void Refresh(ImportStmt imp, ProgramNode module, ProgramNode? importer = null)
+    {
+        if (!imp.WasStarImport) return;
+        foreach (var n in ExportedNames(module, includeImports: true, importer, imp.Line))
+            if (!imp.Symbols.Contains(n)) imp.Symbols.Add(n);
     }
 
     /// <summary>
     /// The names `from module import *` binds, in source order and without duplicates.
     /// </summary>
-    public static List<string> ExportedNames(ProgramNode module)
+    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false, ProgramNode? importer = null, int afterLine = 0)
     {
         var declared = DeclaredAll(module);
         if (declared != null) return declared;
@@ -82,8 +94,41 @@ public static class StarImportExpander
             }
         }
 
+        // A name the module imports is part of what it offers, as in Python, when the module is a
+        // dispatcher whose surface IS what it imports (the PIC UART facades pick the chip's
+        // entry points in a compile-time `if`). Only a `from` import of another module counts;
+        // pymcu.types is left out, because its names are already bound to the same thing in
+        // every file and re-binding them from here could only shadow the importer's own.
+        foreach (var imp in includeImports ? module.Imports : new List<ImportStmt>())
+        {
+            if (imp.Symbols.Count == 0 || imp.ModuleName == "pymcu.types" || imp.ModuleName == "pymcu.chips")
+                continue;
+            foreach (var sym in imp.Symbols)
+                if (sym != Star)
+                {
+                    string bound = imp.Aliases.TryGetValue(sym, out var alias) ? alias : sym;
+                    // A name the module only re-exports is the importer's to redefine: in Python its
+                    // own later `def` wins, and offering it here would collide with that definition.
+                    if (importer == null || !DefinesAtTopLevel(importer, bound, afterLine)) Add(bound);
+                }
+        }
+
         return names;
     }
+
+    // Only a binding written AFTER the star import line wins over it, as in Python; one written
+    // before is rebound by the star, and the name stays offered so the importer's rebind-order
+    // rule decides what happens to it.
+    private static bool DefinesAtTopLevel(ProgramNode ast, string name, int afterLine) =>
+        ast.Functions.Any(f => f.Name == name && f.Line > afterLine) || ast.GlobalStatements.Any(st => st.Line > afterLine && st switch
+        {
+            ClassDef c => c.Name == name,
+            FunctionDef f => f.Name == name,
+            AssignStmt { Target: VariableExpr v } => v.Name == name,
+            AnnAssign a => a.Target == name,
+            VarDecl d => d.Name == name,
+            _ => false,
+        });
 
     // `__all__ = ["a", "b"]` at module level. Honoured exactly, including underscore names
     // and names the module imported: an explicit export list is the module saying what its

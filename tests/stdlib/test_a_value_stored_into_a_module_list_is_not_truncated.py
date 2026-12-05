@@ -51,6 +51,10 @@ def element_type(tmp_path: Path, body: str, py_parser: bool):
     pytest.param("def g():\n    return 70000\ndef f(p: uint32):\n    L[0] = g()\n", True,
                  id="call-of-an-unannotated-function"),
     pytest.param("def f(p: uint32):\n    v = 5\n    L[0] = v\n", False, id="small-local"),
+    pytest.param("M = [4, 5, 6]\ndef f(p: uint32):\n    L[0] = M[1]\n    M[2] = 70000\n", True,
+                 id="copy-of-a-list-stored-wide-later"),
+    pytest.param("M = [4, 5, 6]\ndef f(p: uint32):\n    L[0] = M[1]\n    M[2] = 7\n", False,
+                 id="copy-of-a-list-stored-small"),
 ])
 def test_a_value_stored_into_a_module_list_is_not_truncated(tmp_path, py_parser, body, wide):
     types = element_type(tmp_path, body, py_parser)

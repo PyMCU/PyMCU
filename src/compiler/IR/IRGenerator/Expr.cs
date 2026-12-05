@@ -4459,7 +4459,7 @@ public partial class IRGenerator
                     if (ni < 0) ni += nameSeq.Count;
                     if (ni < 0 || ni >= nameSeq.Count)
                         throw new IndexError(
-                            $"array index {ni} out of range for size {nameSeq.Count}",
+                            $"array index {ni} out of range for size {nameSeq.Count}" + ExtendNote(ve.Name),
                             expr.Line > 0 ? expr.Line : lastLine, expr.Column);
                     return VisitExpression(nameSeq[ni]);
                 }
@@ -4605,7 +4605,7 @@ public partial class IRGenerator
                     if (modIdxConst < 0) modIdxConst += modValues.Count;
                     if (modIdxConst < 0 || modIdxConst >= modValues.Count)
                         throw new IndexError(
-                            $"array index {(modIdx as Constant)!.Value} out of range for size {modValues.Count}",
+                            $"array index {(modIdx as Constant)!.Value} out of range for size {modValues.Count}" + ExtendNote(ve.Name),
                             expr.Line > 0 ? expr.Line : lastLine, expr.Column);
                     return new Constant(modValues[modIdxConst]);
                 }

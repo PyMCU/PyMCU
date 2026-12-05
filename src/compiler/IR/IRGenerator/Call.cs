@@ -244,7 +244,10 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + varE.Name : varE.Name);
             callee = loopFunctionAliases.TryGetValue(fnAliasKey, out var boundFn)
                 ? boundFn
-                : ResolveCallee(varE.Name);
+                : ModuleFnAlias(varE.Name) is { } moduleBoundFn
+                  && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
+                    ? moduleBoundFn
+                    : ResolveCallee(varE.Name);
         }
         else if (expr.Callee is MemberAccessExpr memC)
         {
@@ -400,6 +403,20 @@ public partial class IRGenerator
                     }) is { } idxElems)
                     return EmitConstSeqIndex(expr, memC, idxElems);
 
+                // `L.reverse()` / `L.sort()` on a list literal fixed at compile time or on a
+                // fixed-size array: no lowering reorders one in place. Said here, before the
+                // receiver is evaluated, because the fall-through names a different cause
+                // ("'L' is an integer", or a call to a function `L_reverse` nothing defines).
+                if (memC.Member is "reverse" or "sort" && expr.Args.Count == 0
+                    && memC.Object is VariableExpr reorderVe
+                    && (IsCompileTimeList(reorderVe) || ResolveArrayVar(reorderVe.Name) != null))
+                    throw UserError(
+                        $"'{reorderVe.Name}.{memC.Member}()' is not supported: '{reorderVe.Name}' is a "
+                        + "list literal fixed at compile time or a fixed-size array, and nothing reorders one "
+                        + "in place. Write the elements in the order you need, or swap them by index "
+                        + $"(`{reorderVe.Name}[i], {reorderVe.Name}[j] = {reorderVe.Name}[j], {reorderVe.Name}[i]`).",
+                        memC);
+
                 // A generator constructed HERE is the receiver of a method call, and the
                 // protocol check below (RejectGeneratorProtocol) gives a better answer for that
                 // shape than the value-position refusal does: `counter().send(1)` should be told
@@ -468,7 +485,9 @@ public partial class IRGenerator
                                 EmitListStore(listVar, 0, new Constant(0));
                                 return new NoneVal();
                             default:
-                                throw UserError($"list.{memC.Member}(): method not supported", memC);
+                                throw UserError($"list.{memC.Member}(): method not supported. A run-time list has append() and "
+                                    + "clear() only; for the rest keep the elements in a fixed-size array "
+                                    + "(`x: uint8[N]`) and index it", memC);
                         }
                     }
 
@@ -893,10 +912,18 @@ public partial class IRGenerator
                         // the C# front end built without a line printed `main.py:-1`.
                         if (memC.Member is "append" or "pop" or "insert" or "remove" or "extend" or "clear")
                         {
-                            var at = UserError(
-                                $"'.{memC.Member}()' requires a typed list; an untyped '[]' has no " +
-                                "runtime list. Declare it like `x: list[uint8] = []`, or use a " +
-                                "fixed-size array `x: uint8[N]`.", expr.Line > 0 ? expr : memC);
+                            // A name bound to a compile-time list literal is not an untyped `[]`: the
+                            // literal is fixed while compiling, and the advice for `[]` does not apply.
+                            string untypedMsg = memC.Object is VariableExpr or MemberAccessExpr
+                                && IsCompileTimeList(memC.Object)
+                                ? $"'{ExprDisplayName(memC.Object, vObj.Name)}' is a list literal fixed at compile time, "
+                                  + $"and '.{memC.Member}()' cannot change it from here: only the module that "
+                                  + "defines it can grow it. Put the values you need in the "
+                                  + "literal, or build a run-time list in the function (`x = []` then append())."
+                                : $"'.{memC.Member}()' requires a typed list; an untyped '[]' has no " +
+                                  "runtime list. Declare it like `x: list[uint8] = []`, or use a " +
+                                  "fixed-size array `x: uint8[N]`.";
+                            var at = UserError(untypedMsg, expr.Line > 0 ? expr : memC);
                             throw new NameError(at.Message, at.Line, at.Column, at.Length)
                                 { File = at.File, LocationIsFinal = true };
                         }
@@ -14507,6 +14534,13 @@ public partial class IRGenerator
     /// grow one with, and taking the declared size in silence is how a driver writes past its
     /// own buffer.
     /// </summary>
+    private static string ExprDisplayName(Expression e, string fallback) => e switch
+    {
+        VariableExpr v => v.Name,
+        MemberAccessExpr { Object: VariableExpr o } m => o.Name + "." + m.Member,
+        _ => fallback,
+    };
+
     private Val EmitBufferExtend(string bufKey, CallExpr expr, MemberAccessExpr memC)
     {
         if (expr.Args.Count != 1)
@@ -14521,8 +14555,8 @@ public partial class IRGenerator
             ? extDeclT : new List<int>();
         if (!extDeclTokens.SequenceEqual(_runtimeBranchTokens))
             throw UserError(
-                $"{memC.Object}.extend() runs in a different context than where "
-                + $"'{memC.Object}' was declared -- inside a loop or conditional it would "
+                $"{ExprDisplayName(memC.Object, bufKey)}.extend() runs in a different context than where "
+                + $"'{ExprDisplayName(memC.Object, bufKey)}' was declared -- inside a loop or conditional it would "
                 + "grow the buffer a different number of times than the declaration runs, "
                 + "but a buffer's size is fixed while compiling. Build it at its final size "
                 + "and slice-assign into it, or keep a write index and store at it.",

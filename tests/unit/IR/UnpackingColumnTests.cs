@@ -47,9 +47,7 @@ public class UnpackingColumnTests
     //                    1
     //          1234567890123
     // line 6: "    a, *b = xs"   the source is at column 13
-    // line 6: "    a, b = xs"    the source is at column 12
     [InlineData("    a, *b = xs\n", 13, "starred unpacking target")]
-    [InlineData("    a, b = xs\n", 12, "must be a tuple literal")]
     public void UnpackingAnArrayByNamePointsAtTheArray(string line, int column, string fragment)
     {
         var ex = Fails(

@@ -63,9 +63,9 @@ public class TupleUnpackDiagnosticTests
     }
 
     [Fact]
-    public void UnpackingANamedArray_SaysThatIsWhatIsUnsupported()
+    public void UnpackingAListOfRunTimeLength_SaysThatIsWhatIsUnsupported()
     {
-        var msg = ErrorFor("    data: uint8[2] = [0, 1]\n    a, b = data\n");
+        var msg = ErrorFor("    data = [0]\n    data.append(1)\n    a, b = data\n");
 
         Assert.Contains("tuple literal", msg);
         Assert.Contains("index", msg);

@@ -1549,6 +1549,15 @@ public partial class IRGenerator
         // Only all-constant literals qualify: a list of instances is a different shape
         // with its own path. A list whose size cannot be read still asks for the
         // annotation by name; a non-constant tuple falls through to the value refusal.
+        // `ma.x = [..]` / `ma.x = (..)` names another module's global. The member-array path
+        // below would mint a second array under the flattened name that the module never reads.
+        if (stmt.Target is MemberAccessExpr { Object: VariableExpr listModVe } listModMem
+            && stmt.Value is ListExpr or TupleExpr && IsModuleReference(listModVe.Name, listModMem.Member))
+            throw UserError(
+                $"'{listModVe.Name}.{listModMem.Member}' is a global of another module, and a list or tuple "
+                + "cannot be stored into it from here: the module's own code reads storage typed by its own "
+                + "assignments. Assign it inside the module that defines it.", stmt.Value);
+
         if (stmt.Target is MemberAccessExpr listMem && stmt.Value is ListExpr or TupleExpr)
         {
             var fieldElems = stmt.Value is ListExpr fieldList
@@ -3337,10 +3346,69 @@ public partial class IRGenerator
         $"(`limit = {cls}.{member}`), or use a plain class attribute for a value meant to be " +
         "written.";
 
+    /// Whether `name.member` names a member of the module `name` (an import or its alias) rather
+    /// than a field of a local that shares the spelling.
+    private bool IsModuleReference(string name, string member) =>
+        modules.ContainsKey(name)
+        && (InstanceClassOfName(name) == null ? !LocalScopeBinds(name) : NamesAModuleMember(name, member));
+
     private void EmitMemberAssign(AssignStmt stmt, MemberAccessExpr memExpr2, Val value)
     {
         RejectAssignmentToAMethod(memExpr2);
         NoteFieldStore(memExpr2, stmt.Value, value);
+
+        // `m.x = v` / `import m as q; q.x = v`: a store into another module's global. It fell
+        // through to the field-store tracking below, which recorded the value as a constant and
+        // emitted nothing, so the module's own functions kept reading the old value.
+        if (memExpr2.Object is VariableExpr storeMod && IsModuleReference(storeMod.Name, memExpr2.Member))
+        {
+            string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
+                ? storeReal.Replace('.', '_') : storeMod.Name;
+            string storeKey = storeBase + "_" + memExpr2.Member;
+            if (moduleFnAliases.TryGetValue(storeKey, out var storeFn))
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "
+                    + "so it cannot be assigned from another module: a call through the name is lowered to a "
+                    + "direct call and never reads the assignment.", memExpr2);
+            if (mutableGlobals.TryGetValue(storeKey, out var storeType)
+                && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey))
+            {
+                // The module's own scan typed this global from the module's own assignments, which
+                // never saw this store, so only a value the slot's type holds is stored. A float into
+                // an integer slot, a str, a tuple, a list or None cannot be, and each used to be
+                // dropped or stored as an id.
+                bool holds = value is Constant or Variable or Temporary
+                    && stmt.Value is not (StringLiteral or TupleExpr or ListExpr or DictExpr or SetExpr)
+                    && !(GetValType(value) == DataType.FLOAT && storeType != DataType.FLOAT);
+                if (!holds)
+                    throw UserError(
+                        $"'{storeMod.Name}.{memExpr2.Member}' is a number slot of module '{storeBase}', typed by that "
+                        + "module's own assignments, so a store from another module can only put a number of that "
+                        + "kind in it (a float, str, tuple, list or None cannot be stored here). Assign it inside "
+                        + "the module that defines it, where its type is decided.", stmt.Value);
+                Emit(new Copy(value, new Variable(storeKey, storeType)));
+                constantVariables.Remove(storeKey);
+                return;
+            }
+            if (globals.ContainsKey(storeKey) || floatModuleConstants.ContainsKey(storeKey))
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is a compile-time constant of module '{storeBase}', "
+                    + "so a store from another module would change nothing the module's own code reads. "
+                    + "Assign it inside the module that defines it, or give it a value that changes "
+                    + "at run time.", memExpr2);
+            if (importedModuleAsts.TryGetValue(storeReal ?? storeMod.Name, out var storeAst))
+            {
+                if (!ModuleBindsName(storeAst, memExpr2.Member))
+                    throw UserError(
+                        $"a module attribute cannot be created from another module: '{storeBase}' binds no "
+                        + $"'{memExpr2.Member}'. Define '{memExpr2.Member}' in '{storeBase}' (a global with a "
+                        + "starting value) and assign it from here.", memExpr2);
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is bound in module '{storeBase}' to something that is not a "
+                    + "number slot (a function, class, list or instance), and a store from another module "
+                    + "would change nothing that module reads. Assign it inside that module.", memExpr2);
+            }
+        }
 
         // RFC 0009: an Optional field is phase 2 -- a field store that kept only the
         // payload would drop the tag silently, so the unnarrowed case refuses by name.
@@ -5295,8 +5363,20 @@ public partial class IRGenerator
     private readonly HashSet<IndexExpr> writtenSubscripts = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The subscript targets of every `x[i] = v` and `x[i] += v` the source files wrote.</summary>
+    /// The names `extend()` is called on anywhere in the program, as a statement.
+    private readonly HashSet<string> extendedNames = new();
+
+    /// What to add to a constant-index range error on a list the program extends somewhere: the
+    /// size seen here is the one the lowering has reached, and an extend lowered later (another
+    /// module's top level, a function not yet reached) has not been counted.
+    private string ExtendNote(string name) => !extendedNames.Contains(name) ? "" :
+        $". '{name}' is grown by an extend() elsewhere in the program, and the size known here is the one "
+        + "reached so far in lowering order, so a read of an element that extend adds is refused. "
+        + $"Declare the final size ('{name}: uint8[N] = [...]') or read it after the extend in the same module";
+
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
+        extendedNames.Clear();
         void Walk(IEnumerable<Statement> body)
         {
             foreach (var st in PyMCU.Frontend.TypeInference.WalkStatements(body))
@@ -5304,6 +5384,9 @@ public partial class IRGenerator
                 {
                     case AssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
                     case AugAssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "extend" } em } }:
+                        extendedNames.Add(em.Object is VariableExpr ev ? ev.Name
+                            : em.Object is MemberAccessExpr eam ? eam.Member : ""); break;
                     case FunctionDef fd: Walk(fd.Body.Statements); break;
                     case ClassDef cd: Walk(new[] { cd.Body }); break;
                 }
@@ -7956,6 +8039,15 @@ public partial class IRGenerator
     {
         var objVal = VisitExpression(mem.Object);
         string? baseName = objVal is Variable v ? v.Name : (objVal is Temporary t ? t.Name : "");
+
+        // `import m as q` then `q.L[i] = v`: the module's own array is filed under the real
+        // module name, the same resolution the plain read `q.L` applies (VisitMemberAccess).
+        if (mem.Object is VariableExpr aliasVe && modules.ContainsKey(aliasVe.Name)
+            && (InstanceClassOfName(aliasVe.Name) == null
+                ? !LocalScopeBinds(aliasVe.Name)
+                : NamesAModuleMember(aliasVe.Name, mem.Member))
+            && TryImportedAlias(aliasVe.Name, out var aliasMod) && aliasMod != null)
+            baseName = aliasMod.Replace('.', '_');
 
         // RFC 0001 Model A (factory handle) / RFC 0015: a single-field class whose one
         // field is a buffer collapses `self` to that field's own pointer value -- there is
@@ -11630,6 +11722,35 @@ public partial class IRGenerator
         {
             VisitTupleUnpack(new TupleUnpackStmt(
                 stmt.Targets, new TupleExpr(seqElements), stmt.StarredIndex)
+                { Line = stmt.Line, Column = stmt.Column, Length = stmt.Length });
+            return;
+        }
+
+        // `a, b = t` where `t = f()` bound the name to the call's tuple slots: the slots are
+        // the elements, read through the name's own `t__k` spellings. Same rewrite as above.
+        if (stmt.Value is VariableExpr namedTup && NamedTupleElemsOf(namedTup.Name) is { } namedElems)
+        {
+            VisitTupleUnpack(new TupleUnpackStmt(
+                stmt.Targets, new TupleExpr(namedElems), stmt.StarredIndex)
+                { Line = stmt.Line, Column = stmt.Column, Length = stmt.Length });
+            return;
+        }
+
+        // `a, b = t` where `t` is a fixed-size array or a tuple literal that held run-time values:
+        // its length is a compile-time fact, so the unpack reads its elements by constant index
+        // (snapshotted first, like any tuple literal). A heap list or a buffer parameter has no
+        // length known here and keeps the refusal below.
+        if (stmt.Value is VariableExpr arrVe && stmt.StarredIndex < 0
+            && ResolveArrayVar(arrVe.Name) is { } arrFixed && arrFixed.Size > 0
+            && !bytearrayParams.Contains(arrFixed.Name)
+            && !(variableTypes.TryGetValue(arrFixed.Name, out var arrVt) && arrVt == DataType.GC_REF)
+            && !listVarElemTypes.ContainsKey(arrFixed.Name))
+        {
+            var arrElems = Enumerable.Range(0, arrFixed.Size)
+                .Select(k => (Expression)new IndexExpr(arrVe, new IntegerLiteral(k)) { Line = arrVe.Line, Column = arrVe.Column })
+                .ToList();
+            VisitTupleUnpack(new TupleUnpackStmt(
+                stmt.Targets, new TupleExpr(arrElems), stmt.StarredIndex)
                 { Line = stmt.Line, Column = stmt.Column, Length = stmt.Length });
             return;
         }

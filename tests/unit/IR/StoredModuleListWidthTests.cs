@@ -110,4 +110,40 @@ public class StoredModuleListWidthTests
     public void ArithmeticOnTheListsOwnElementIsUnknownWidth(bool cpython) =>
         Assert.Equal(DataType.INT32, ElemOf(
             "L = [1, 2, 3]\ndef f():\n    L[0] = L[1] + 1\n" + Tail, cpython));
+
+    // `L[0] = M[1]` copies a value of M's element type: L holds whatever M ends up holding,
+    // however the stores into M are ordered against the read.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadOfAnotherStoredListTakesItsFinalWidth(bool cpython)
+    {
+        Assert.Equal(DataType.UINT32, ElemOf(
+            "L = [1, 2, 3]\nM = [4, 5, 6]\ndef f():\n    L[0] = M[1]\n    M[2] = 70000\n" + Tail, cpython));
+        Assert.Equal(DataType.UINT32, ElemOf(
+            "L = [1, 2, 3]\nM = [4, 5, 6]\ndef f():\n    M[2] = 70000\n    L[0] = M[1]\n" + Tail, cpython));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadOfAnotherStoredListWhoseStoresAreSmallStaysSmall(bool cpython) =>
+        Assert.Equal(DataType.UINT8, ElemOf(
+            "L = [1, 2, 3]\nM = [4, 5, 6]\ndef f():\n    L[0] = M[1]\n    M[2] = 7\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AChainOfCopiesCarriesTheWidestWidthBack(bool cpython) =>
+        Assert.Equal(DataType.UINT16, ElemOf(
+            "L = [1, 2]\nM = [3, 4]\nN = [5, 6]\ndef f():\n    L[0] = M[0]\n    M[1] = N[0]\n    N[1] = 300\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TwoListsCopyingEachOtherShareTheWiderWidth(bool cpython) =>
+        Assert.Equal(DataType.UINT16, ElemOf(
+            "L = [1, 2]\nM = [3, 4]\ndef f():\n    L[0] = M[0]\n    M[1] = L[1]\n    M[0] = 300\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReadOfAListNothingStoresIntoTakesItsLiteralWidth(bool cpython) =>
+        Assert.Equal(DataType.UINT32, ElemOf(
+            "L = [1, 2]\nM = [70000, 4]\ndef f():\n    L[0] = M[1]\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ALocalArrayNamedLikeAListIsNotThatList(bool cpython) =>
+        Assert.Equal(DataType.UINT32, ElemOf(
+            "L = [1, 2]\nM = [3, 4]\ndef f():\n    M: uint32[2] = [70000, 1]\n    L[0] = M[1]\n    M[0] = 1\n" + Tail, cpython));
 }

@@ -834,6 +834,8 @@ public partial class IRGenerator
         ScanLoopVarReadsAfter(mainAst, importedModules.Values);
         CollectWrittenSubscripts(mainAst, importedModules.Values);
         PromoteStoredModuleLists(mainAst, importedModules);
+        CollectModuleFunctionAliases(mainAst, importedModules);
+        RefuseMixedKindModuleGlobals(mainAst, importedModules);
         ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
@@ -3651,6 +3653,13 @@ public partial class IRGenerator
                     + "the handler.", at);
             }
 
+            // A read inside a loop of a name the same function assigns further down the body:
+            // the assignment IS written, so "never assigned" would be false. The local is made
+            // where its first assignment is lowered, which is below this read.
+            if (loopStack.Count > 0 && DefOfCurrentFunction() is { } readerFn
+                && AssignedInBody(readerFn).Contains(name))
+                throw UserError(UnboundLocalMessage(name, readerFn.Name, inLoop: true), at);
+
             throw UserError(
                 $"name '{name}' is not defined -- it is read here but never assigned, " +
                 "imported, or received as a parameter" + StarImportHint(name), at);
@@ -3840,6 +3849,26 @@ public partial class IRGenerator
     /// variableTypes alone, because the paths that legitimately reach the fallback file their
     /// bindings elsewhere (aliases, instance classes, arrays, literal params).
     /// </summary>
+    /// The def of the function being lowered, or null for a method, an expansion or module level.
+    private FunctionDef? DefOfCurrentFunction()
+    {
+        if (string.IsNullOrEmpty(currentFunction) || !string.IsNullOrEmpty(currentInlinePrefix)) return null;
+        var found = mainProgramAst.Functions.Where(f => f.Name == currentFunction).ToList();
+        foreach (var (key, ast) in importedModuleAsts)
+            found.AddRange(ast.Functions.Where(f => key.Replace('.', '_') + "_" + f.Name == currentFunction));
+        return found.Count == 1 ? found[0] : null;
+    }
+
+    private static HashSet<string> AssignedInBody(FunctionDef fn)
+    {
+        var bound = new HashSet<string>();
+        CollectAssignedNames(fn.Body, bound, intoNestedDefs: false);
+        var declared = new HashSet<string>();
+        CollectGlobalDeclarations(fn.Body, declared);
+        bound.ExceptWith(declared);
+        return bound;
+    }
+
     private bool IsNameKnownSomewhere(string qualified, string name, bool builtinsCount = true)
     {
         // Compiler-generated names (temporaries, anonymous constructor targets, inline result
@@ -4163,10 +4192,7 @@ public partial class IRGenerator
         // The flat table is the union of every file's imports: a module that did not import the
         // name has no binding for it, whatever another module imported under that spelling.
         string owner = LexicalModulePrefix();
-        // A star import is expanded from the names the exporter's own tree shows, which misses what
-        // it re-exports from a conditional import: such a module keeps the flat table.
         if (owner.Length > 0 && importedAliases.TryGetValue(name, out var flat)
-            && !ModuleHasStarImport(owner)
             && !(perModuleImportedAliases.TryGetValue(owner, out var ownerTable) && ownerTable.ContainsKey(name))
             && !(flat != null && (flat == "pymcu.arena"
                  || (flat.StartsWith("pymcu.", StringComparison.Ordinal) && CompilerNamedCallees.Contains(name)))))
@@ -4175,15 +4201,6 @@ public partial class IRGenerator
             return false;
         }
         return importedAliases.TryGetValue(name, out mod);
-    }
-
-    private HashSet<string>? _starImportingPrefixes;
-
-    private bool ModuleHasStarImport(string prefix)
-    {
-        _starImportingPrefixes ??= importedModuleAsts.Where(kv => kv.Value.Imports.Any(i => i.WasStarImport))
-            .Select(kv => kv.Key.Replace('.', '_') + "_").ToHashSet();
-        return _starImportingPrefixes.Contains(prefix);
     }
 
     private Dictionary<string, List<string>>? _prefixesBySourcePath;
