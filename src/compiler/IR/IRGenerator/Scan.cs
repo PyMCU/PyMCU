@@ -1711,7 +1711,7 @@ public partial class IRGenerator
     {
         if (st is not ClassDef cd) return;
         into.Add(cd.Name);
-        if (cd.Body is Block b) foreach (var m in b.Statements) CollectClassNames(m, into);
+        if (cd.Body is Block b) foreach (var m in TypeInference.WalkStatements(b.Statements)) CollectClassNames(m, into);
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>
