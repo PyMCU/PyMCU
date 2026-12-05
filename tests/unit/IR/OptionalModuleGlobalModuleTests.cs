@@ -91,4 +91,25 @@ public class OptionalModuleGlobalModuleTests
         Assert.Contains("import lib", ex.Message);
         Assert.Equal(3, ex.Line);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInstalledModulesTagIsWrittenAtStartupEvenForALiteralZero(bool cpython)
+    {
+        // A zero initialiser needs no write for a plain global, but an AVR register home is not zeroed
+        // at power-up and the tag's zero is the number member.
+        var ir = Gen(cpython, "x = 0\ndef clear():\n    global x\n    x = None\ndef use() -> uint8:\n    if x is None:\n        return 1\n    return x\n",
+            "import lib\nPORTB.value = lib.use()\nlib.clear()\nPORTB.value = lib.use()\n");
+        Writes(Body(ir, "lib___module_init"), "lib_x$tag", 0).Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInstalledModulesDeclaredOptionalKeepsItsMembersAtStartup(bool cpython)
+    {
+        var ir = Gen(cpython, "from typing import Optional\nx: Optional[uint8] = 5\ndef clear():\n    global x\n    x = None\n"
+            + "def use() -> uint8:\n    if x is None:\n        return 1\n    return x\n",
+            "import lib\nPORTB.value = lib.use()\nlib.clear()\nPORTB.value = lib.use()\n");
+        var init = Body(ir, "lib___module_init");
+        Writes(init, "lib_x", 5).Should().BeTrue();
+        Writes(init, "lib_x$tag", 0).Should().BeTrue();
+    }
 }

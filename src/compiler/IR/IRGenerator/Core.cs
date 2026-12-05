@@ -5354,7 +5354,10 @@ public partial class IRGenerator
         foreach (var st in modAst.GlobalStatements)
         {
             var (name, _, init) = BindingOf(st);
-            if (name != null && init != null && !IsLiteralZero(init)) needsWrite.Add(name);
+            // An optional module global needs its tag written even when the payload is a literal zero:
+            // an AVR register home is not zeroed at power-up, and the tag's zero is the number member.
+            if (name != null && init != null && (!IsLiteralZero(init) || IsTaggedGlobalKey(prefix + name)))
+                needsWrite.Add(name);
         }
 
         var body = new Block();
@@ -5385,9 +5388,9 @@ public partial class IRGenerator
             // only costs flash. `import sys` for `sys.implementation` must not pay for
             // `maxsize`.
             if (!ReferencedNames().Contains(name)) continue;
-            body.Statements.Add(string.IsNullOrEmpty(type) || st is not VarDecl
+            body.Statements.Add(string.IsNullOrEmpty(type) || st is not VarDecl declared
                 ? st
-                : new AnnAssign(name, type, init) { Line = st.Line, Column = st.Column });
+                : DeclarationInit(declared, key, st.Line, st.Column));
         }
         // A binding inside a block of that level (a try, an `if` the compiler could not fold)
         // is not lowered here: which branch would have run on import is not this pass's to
