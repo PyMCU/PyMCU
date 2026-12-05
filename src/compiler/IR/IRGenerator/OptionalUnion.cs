@@ -2227,11 +2227,12 @@ public partial class IRGenerator
     /// expression reads, when the expression is a bare unnarrowed optional name.
     /// Narrowed and provable-None names answer through the ordinary
     /// truthiness/None folds instead. noneIdx is -1 for a union without None.
-    private (Val tag, List<string> members, int noneIdx, string key)? LiveOptionalTag(Expression? e)
+    private (Val tag, List<string> members, int noneIdx, string key)? LiveOptionalTag(Expression? e, bool decidesATest = false)
     {
         if (e == null) return null;
         if (OptionalKeyOfExpr(e) is not { } key) return null;
-        if ((narrowedOptionals.ContainsKey(key) && !IsTaggedGlobalKey(key)) || noneValuedNames.Contains(key)) return null;
+        // A narrowing never decides a TEST of a global another frame may rewrite; reads still use it.
+        if ((narrowedOptionals.ContainsKey(key) && !(decidesATest && IsTaggedGlobalKey(key))) || noneValuedNames.Contains(key)) return null;
         if (!optionalTagSlots.TryGetValue(key, out var tag)) return null;
         if (!optionalMembersByName.TryGetValue(key, out var members) || members.Count == 0)
             return null;

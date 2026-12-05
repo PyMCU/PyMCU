@@ -133,4 +133,14 @@ public class OptionalModuleGlobalTests
         Body(ir, "main").OfType<Copy>().Any(c => c.Src is Constant { Value: 1 } && c.Dst is Variable { Name: "x$tag" })
             .Should().BeTrue("the `x = None` init of the tag must survive in main");
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ArithmeticOnANarrowedOptionalGlobalCompiles(bool cpython)
+    {
+        // The narrowing proves x is a number for the read; only a TEST of it is never folded. Treating
+        // the narrowed operand as live made the guarded-arithmetic lowering recurse without end.
+        var ir = Gen(cpython, Head + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n"
+            + "def use():\n    if x is not None:\n        PORTB.value = x + 1\nuse()\n");
+        TestsTag(ir, "use").Should().BeTrue();
+    }
 }

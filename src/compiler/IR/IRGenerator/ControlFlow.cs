@@ -222,14 +222,14 @@ public partial class IRGenerator
         // falsy whatever sits in the payload, and only a payload tag falls through to
         // the payload's own truthiness. Reading the payload under a None tag is the
         // exact garbage the tag exists to prevent.
-        if (LiveOptionalTag(cond) is { } optCond)
+        if (LiveOptionalTag(cond, decidesATest: true) is { } optCond)
         {
             Val optPayload = EvalOptionalCarry(cond);
             EmitOptionalTruthJump(optCond.tag, optPayload, optCond.members, targetLabel, jumpIfTrue);
             return 1;
         }
         if (cond is UnaryExpr { Op: AstUnOp.Not } notOpt
-            && LiveOptionalTag(notOpt.Operand) is { } notOptTag)
+            && LiveOptionalTag(notOpt.Operand, decidesATest: true) is { } notOptTag)
         {
             Val notPayload = EvalOptionalCarry(notOpt.Operand);
             EmitOptionalTruthJump(notOptTag.tag, notPayload, notOptTag.members, targetLabel, !jumpIfTrue);

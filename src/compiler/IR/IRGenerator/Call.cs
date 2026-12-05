@@ -10851,7 +10851,7 @@ public partial class IRGenerator
     {
         if (ValNameOf(v) is not { } vn || TagOfVal(v) is not { } vt) return false;
         if (noneValuedNames.Contains(vn)) { EmitStreamStr(writeStrFn, "None"); return true; }
-        if (narrowedOptionals.ContainsKey(vn) && !IsTaggedGlobalKey(vn)) return false;
+        if (narrowedOptionals.ContainsKey(vn)) return false;
         if (!optionalMembersByName.TryGetValue(vn, out var members)) return false;
         EmitOptionalStream(writeStrFn, floatFn, v, vt, members);
         return true;
