@@ -23,8 +23,10 @@ namespace PyMCU.IR.IRGenerator;
 
 public partial class IRGenerator
 {
-    // Function simple name -> the optional module globals a call to it may store (directly, through
-    // `global x` or `m.x = ...`, or through any function it calls). Over-approximated by simple name.
+    // Function simple name -> the optional module globals a call to it may store None into, or store
+    // something whose None-ness is unknown (directly, through `global x` or `m.x = ...`, or through any
+    // function it calls). A callee that only ever stores numbers is not here: it cannot end the proof
+    // that the global is not None. Over-approximated by simple name.
     private readonly Dictionary<string, HashSet<string>> taggedGlobalWriters = new();
 
     private void ComputeTaggedGlobalWriters(ProgramNode mainAst, Dictionary<ProgramNode, string> prefixes)
@@ -49,10 +51,14 @@ public partial class IRGenerator
             foreach (var n in nodes)
             {
                 Expression? target = n switch { AssignStmt a => a.Target, AugAssignStmt a => a.Target, _ => null };
+                // `x += 1` stores a number; any other kind of store is judged by its value.
+                bool numeric = n is AugAssignStmt || (n is AssignStmt asg && StoresANumber(fn, asg.Value, defs));
                 if (target is VariableExpr v && declared.Contains(v.Name) && optionalModuleGlobals.ContainsKey(prefix + v.Name))
-                    Add(fn.Name, prefix + v.Name);
+                {
+                    if (!numeric) Add(fn.Name, prefix + v.Name);
+                }
                 // `m.x = ...` from another module: the member name is all this pass can see.
-                else if (target is MemberAccessExpr m)
+                else if (target is MemberAccessExpr m && !numeric)
                     foreach (var (key, og) in optionalModuleGlobals)
                         if (og.Name == m.Member) Add(fn.Name, key);
             }
@@ -68,6 +74,34 @@ public partial class IRGenerator
                     if (!taggedGlobalWriters.TryGetValue(fn.Name, out var mine)) taggedGlobalWriters[fn.Name] = mine = new();
                     foreach (var k in keys) changed |= mine.Add(k);
                 }
+        }
+    }
+
+    /// <summary>
+    /// Whether the value a def stores is certainly a number: a literal, arithmetic, a register's
+    /// `.value`, a parameter annotated with a number type, or a call to a def whose return is a number.
+    /// Anything else (None, an Optional parameter, a name or call of unknown kind) may be None.
+    /// </summary>
+    private static bool StoresANumber(FunctionDef fn, Expression? v,
+        List<(FunctionDef Fn, string Prefix, List<ASTNode> Nodes)> defs)
+    {
+        static bool IsNumberType(string t) => DataTypeExtensions.StringToDataType(t)
+            is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32;
+        switch (v)
+        {
+            case IntegerLiteral or BooleanLiteral: return true;
+            case UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral }: return true;
+            case BinaryExpr b:
+                return b.Op is not (Frontend.BinaryOp.And or Frontend.BinaryOp.Or);
+            case MemberAccessExpr { Member: "value" }: return true;
+            case VariableExpr n:
+                return fn.Params.FirstOrDefault(p => p.Name == n.Name) is { UnionMembers: null } prm && IsNumberType(prm.Type);
+            case CallExpr { Callee: VariableExpr c }:
+            {
+                var callees = defs.Where(d => d.Fn.Name == c.Name).Select(d => d.Fn).ToList();
+                return callees.Count > 0 && callees.All(f => ReturnShape(f) == 'D');
+            }
+            default: return false;
         }
     }
 

@@ -316,6 +316,18 @@ public class OptionalModuleGlobalTests
     public void ACallThatDoesNotStoreTheGlobalKeepsTheNarrowing(bool cpython)
     {
         Gen(cpython, Narrowed("noop()"));
+        // setup() only ever stores numbers into x, so the proof that x is not None survives it.
+        Gen(cpython, Narrowed("setup(3)"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ACalleeThatMayStoreSomethingOfUnknownKindEndsTheNarrowing(bool cpython)
+    {
+        // `x = y` where y is not known to be a number may be None.
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head + "x = None\n"
+            + "def put(a: Optional[uint8]):\n    global x\n    x = a\n"
+            + "put(PORTB.value)\nif x is not None:\n    put(None)\n    PORTB.value = x\n"));
+        Assert.Contains("'x' may be None here", ex.Message);
     }
 
     // Every place that records a compile-time None fact for a name must keep it away from an optional
