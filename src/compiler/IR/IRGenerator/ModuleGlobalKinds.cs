@@ -11,7 +11,10 @@ public partial class IRGenerator
     /// by dropping the assignment, so the program kept the other value and every test of it
     /// answered for a state the program never reaches. The scan finds the mix up front and refuses
     /// it where the odd assignment is written; a flag beside the value is the form that compiles.
-    /// At the module's top level only literals are classified. A store inside a function that
+    /// At the module's top level a direct literal store is classified; any other store there (one
+    /// under an `if`, a loop or a `try`, or one of a value the compiler cannot fold) is classified
+    /// like a function's store, but only for a name some def reads or assigns: the module's own
+    /// flow carries the None state of a name no other frame sees. A store inside a function that
     /// declares the name `global` is classified further: a call to a function of this file reads
     /// its return shape (no value, a value or None, a number), and any other value is "some
     /// value". So `x = None` at module level with `global x; x = y + 1` in a function is
@@ -33,8 +36,30 @@ public partial class IRGenerator
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
             // name -> (kind, statement) for every assignment to a global of this file. Kinds: N None,
             // D number, S tuple or list, O a call that may hand back None, V any other value.
-            var sites = new Dictionary<string, List<(char Kind, Statement At, bool InFunction)>>();
-            void Site(string name, Expression? value, Statement at, bool inFunction)
+            var sites = new Dictionary<string, List<(char Kind, Statement At, bool InFunction, bool Deep)>>();
+            // Names a def of this file can reach as the module's: declared `global` there, or read
+            // there without being bound as that def's own local.
+            var seenByDef = new HashSet<string>();
+            foreach (var fn in AllDefs(ast))
+            {
+                var nodes = AstNodes(fn, descendIntoFunctions: true).ToList();
+                var bound = fn.Params.Select(p => p.Name).ToHashSet();
+                var declaredGlobal = nodes.OfType<GlobalStmt>().SelectMany(g => g.Names).ToHashSet();
+                foreach (var n in nodes)
+                    switch (n)
+                    {
+                        case AssignStmt { Target: VariableExpr t }: bound.Add(t.Name); break;
+                        case AugAssignStmt { Target: VariableExpr t }: bound.Add(t.Name); break;
+                        case VarDecl d: bound.Add(d.Name); break;
+                        case AnnAssign a: bound.Add(a.Target); break;
+                        case ForStmt f: bound.Add(f.VarName); break;
+                    }
+                bound.ExceptWith(declaredGlobal);
+                seenByDef.UnionWith(declaredGlobal);
+                foreach (var v in nodes.OfType<VariableExpr>())
+                    if (!bound.Contains(v.Name)) seenByDef.Add(v.Name);
+            }
+            void Site(string name, Expression? value, Statement at, bool inFunction, bool deep = false, bool classify = false)
             {
                 char k = value switch
                 {
@@ -44,7 +69,7 @@ public partial class IRGenerator
                     TupleExpr or ListExpr => 'S',
                     _ => '?',
                 };
-                if (k == '?' && inFunction && value != null)
+                if (k == '?' && (inFunction || deep || classify) && value != null)
                     k = value switch
                     {
                         CallExpr { Callee: VariableExpr { Name: var fnName } } when topDefs.TryGetValue(fnName, out var callee)
@@ -57,10 +82,20 @@ public partial class IRGenerator
                     };
                 if (k == '?') return;
                 if (!sites.TryGetValue(name, out var l)) sites[name] = l = new();
-                l.Add((k, at, inFunction));
+                l.Add((k, at, inFunction, deep));
             }
-            foreach (var st in ast.GlobalStatements)
-                if (st is AssignStmt { Target: VariableExpr v } a) Site(v.Name, a.Value, a, false);
+            var direct = new HashSet<Statement>(ast.GlobalStatements, ReferenceEqualityComparer.Instance);
+            var straightLine = new List<AssignStmt>();
+            foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
+            {
+                if (st is not AssignStmt { Target: VariableExpr v } a) continue;
+                bool literal = a.Value is NoneLiteral or IntegerLiteral or FloatLiteral or BooleanLiteral or TupleExpr or ListExpr
+                    or UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral or FloatLiteral };
+                if (direct.Contains(st) && literal) Site(v.Name, a.Value, a, false);
+                else if (!seenByDef.Contains(v.Name)) continue;
+                else if (direct.Contains(st)) straightLine.Add(a);
+                else Site(v.Name, a.Value, a, false, deep: true);
+            }
             foreach (var fn in AllDefs(ast))
             {
                 var declared = TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>()
@@ -69,6 +104,14 @@ public partial class IRGenerator
                 foreach (var st in TypeInference.WalkStatements(fn.Body.Statements))
                     if (st is AssignStmt { Target: VariableExpr v } a && declared.Contains(v.Name))
                         Site(v.Name, a.Value, a, true);
+            }
+            // A straight-line store at the top level is ordered with the module's other code, so it
+            // is left alone unless a def's store or a condition makes the order unknowable.
+            foreach (var a in straightLine)
+            {
+                var n = ((VariableExpr)a.Target).Name;
+                if (sites.TryGetValue(n, out var escaping) && escaping.Any(s => s.InFunction || s.Deep))
+                    Site(n, a.Value, a, false, classify: true);
             }
             foreach (var (name, siteList) in sites)
             {
@@ -84,7 +127,7 @@ public partial class IRGenerator
                         var dt = DataTypeExtensions.StringToDataType(ann);
                         if (dt is not (DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16
                             or DataType.UINT32 or DataType.INT32 or DataType.FLOAT)) continue;
-                        list = list.Append(('D', list[0].At, false)).ToList();
+                        list = list.Append(('D', list[0].At, false, false)).ToList();
                     }
                 }
                 // A declared Optional module global that a function assigns: its tag is not shared
@@ -95,11 +138,20 @@ public partial class IRGenerator
                         + "state is not shared between functions here, so this store would be dropped and `is None` "
                         + "tests would not see it. Keep a flag beside the value (`" + name + "_set = False`), or "
                         + "a sentinel value the program never stores, and test that instead.", inFn.At));
+                // The same for a store at the module's top level that the compiler cannot fold: the
+                // module's flow knows the tag, the function that reads the name does not.
+                if (optional && list.FirstOrDefault(s => s.Deep) is { At: not null } deepSite)
+                    throw InModule(module, UserError(
+                        $"'{name}' is declared Optional and assigned here from a value the compiler cannot fold "
+                        + "or under a condition, and a function reads it: the None state kept at module level is "
+                        + "not shared with that function, so its `is None` test would answer for a store this "
+                        + "one may have replaced. Keep a flag beside the value (`" + name + "_set = False`), or "
+                        + "a sentinel value the program never stores, and test that instead.", deepSite.At));
                 bool number = list.Any(s => s.Kind == 'D');
                 // None here and a value of any kind elsewhere: the same mix, with no number to name.
                 bool value = list.Any(s => s.Kind is 'V' or 'O');
                 if (!number && !(value && !optional)) continue;
-                foreach (var (kind, at, _) in list)
+                foreach (var (kind, at, _, _) in list)
                 {
                     if (kind == 'O' && number && !optional)
                         throw InModule(module, UserError(

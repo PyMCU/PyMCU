@@ -129,4 +129,56 @@ public class ModuleGlobalKindTests
         Assert.Contains("this call hands back None", ex.Message);
         Assert.Contains("_set = False", ex.Message);
     }
+
+    private const string UseX = "def use():\n    if x is None:\n        PORTB.value = 1\n    else:\n        PORTB.value = x\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANoneGlobalStoredUnderAConditionAndReadByAFunctionIsRefused(bool cpython)
+    {
+        // The function's test had no tag to read, so it took the module's `x = None` and always wrote 1.
+        var g = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n" + UseX + "use()\n"));
+        Assert.Contains("holds None here and another value elsewhere", g.Message);
+        Assert.Equal(2, g.Line);
+        // The same with the def written above the conditional store.
+        var h = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "x = None\n" + UseX + "if PORTB.value == 3:\n    x = PORTB.value\nuse()\n"));
+        Assert.Contains("holds None here and another value elsewhere", h.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ADeclaredOptionalGlobalStoredUnderAConditionAndReadByAFunctionIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "from pymcu.types import uint8\nfrom typing import Optional\n"
+            + "x: Optional[uint8] = None\nif PORTB.value == 3:\n    x = PORTB.value\n" + UseX + "use()\n"));
+        Assert.Contains("assigned here from a value the compiler cannot fold", ex.Message);
+        Assert.Equal(6, ex.Line);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANoneGlobalStoredUnderAConditionAndReadOnlyByTheModuleStillCompiles(bool cpython)
+    {
+        // No other frame sees the name: the module's own flow carries its None state.
+        Gen(cpython, Head + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n"
+            + "if x is None:\n    PORTB.value = 1\nelse:\n    PORTB.value = x\n");
+        // A function whose own local shares the spelling does not read the global.
+        Gen(cpython, Head + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n"
+            + "def other():\n    x = 5\n    PORTB.value = x\nif x is None:\n    PORTB.value = 1\nother()\n");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStraightLineNoneThenValueReadByADefStillCompiles(bool cpython)
+    {
+        // Ordered with the module's other code, and the def runs after both stores: nothing is lost.
+        Gen(cpython, Head + "x = None\nx = PORTB.value\n" + UseX + "use()\n");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANoneStoredByAFunctionIntoAGlobalInitialisedFromARegisterIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "x = PORTB.value\ndef clear():\n    global x\n    x = None\n" + UseX + "clear()\nuse()\n"));
+        Assert.Contains("holds None here and another value elsewhere", ex.Message);
+    }
 }
