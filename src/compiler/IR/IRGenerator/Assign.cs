@@ -3353,6 +3353,11 @@ public partial class IRGenerator
             string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
                 ? storeReal.Replace('.', '_') : storeMod.Name;
             string storeKey = storeBase + "_" + memExpr2.Member;
+            if (moduleFnAliases.TryGetValue(storeKey, out var storeFn))
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "
+                    + "so it cannot be assigned from another module: a call through the name is lowered to a "
+                    + "direct call and never reads the assignment.", memExpr2);
             if (mutableGlobals.TryGetValue(storeKey, out var storeType)
                 && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey)
                 && value is Constant or Variable or Temporary)

@@ -244,7 +244,10 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + varE.Name : varE.Name);
             callee = loopFunctionAliases.TryGetValue(fnAliasKey, out var boundFn)
                 ? boundFn
-                : ResolveCallee(varE.Name);
+                : ModuleFnAlias(varE.Name) is { } moduleBoundFn
+                  && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
+                    ? moduleBoundFn
+                    : ResolveCallee(varE.Name);
         }
         else if (expr.Callee is MemberAccessExpr memC)
         {
