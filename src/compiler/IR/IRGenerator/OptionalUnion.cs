@@ -3459,6 +3459,8 @@ public partial class IRGenerator
     /// </summary>
     private void EmitOptionalTagWrite(Variable target, Expression? valueExpr, Val value)
     {
+        if (optionalModuleGlobals.Count > 0 && IsTaggedGlobalKey(target.Name))
+            RefuseNonNumberStoreToSharedGlobal(target, valueExpr, value);
         Variable tagVar = TagStorageFor(target.Name);
 
         // The member list the target carries: its own declared union when it has
@@ -3494,7 +3496,9 @@ public partial class IRGenerator
         // A NoneVal value alone does NOT mean None -- a constructor call yields one too.
         // The SOURCE expression has to say None, the same rule noneValuedNames follows.
         if (valueExpr is NoneLiteral
-            || (valueExpr != null && IsNoneValued(valueExpr)))
+            || (valueExpr != null && IsNoneValued(valueExpr))
+            // A call whose body returns None on every path stores None: the result carries no tag.
+            || (valueExpr is CallExpr && ReferenceEquals(value, lastNoneCallResult) && IsTaggedGlobalKey(target.Name)))
         {
             if (noneIdx < 0)
                 throw UserError(

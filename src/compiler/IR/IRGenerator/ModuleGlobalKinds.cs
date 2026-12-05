@@ -25,7 +25,8 @@ public partial class IRGenerator
     {
         pendingOptionalGlobals.Clear();
         optionalModuleGlobals.Clear();
-        foreach (var (module, ast) in modules.Select(kv => (kv.Key, kv.Value)).Prepend((null!, mainAst)))
+        var files = modules.Select(kv => (Key: (string?)kv.Key, Ast: kv.Value)).Prepend((Key: (string?)null, Ast: mainAst)).ToList();
+        foreach (var (module, ast) in files)
         {
             var annotated = new Dictionary<string, string>();
             var annotatedMembers = new Dictionary<string, List<string>>();
@@ -167,23 +168,16 @@ public partial class IRGenerator
                         list = list.Append(('D', list[0].At, false, false)).ToList();
                     }
                 }
-                // A declared Optional module global that a function assigns: its tag is not shared
-                // between the functions, so the function's store and the tests of `is None` never meet.
-                if (optional && list.FirstOrDefault(s => s.InFunction) is { At: not null } inFn)
-                    throw InModule(module, UserError(
-                        $"'{name}' is declared Optional and assigned inside a function: a module global's None "
-                        + "state is not shared between functions here, so this store would be dropped and `is None` "
-                        + "tests would not see it. Keep a flag beside the value (`" + name + "_set = False`), or "
-                        + "a sentinel value the program never stores, and test that instead.", inFn.At));
                 // A name that is None on one path and a number on another, and that a def reads,
-                // keeps a tag byte beside its payload that every function sees.
+                // keeps a tag byte beside its payload that every function sees: stored from a def, or
+                // under a condition the module's own flow cannot order.
                 bool crossFrame = seenByDef.Contains(name);
                 annotatedInit.TryGetValue(name, out var declInit);
                 bool declaredValue = optional && declInit is not (null or NoneLiteral);
                 bool hasNone = optional || list.Any(s => s.Kind == 'N');
                 bool hasValue = declaredValue || list.Any(s => s.Kind is 'D' or 'V' or 'O');
                 bool sequence = list.Any(s => s.Kind == 'S');
-                if (crossFrame && hasNone && hasValue && !sequence && list.Any(s => s.Deep) && !list.Any(s => s.InFunction))
+                if (crossFrame && hasNone && hasValue && !sequence && list.Any(s => s.InFunction || s.Deep))
                 {
                     annotatedMembers.TryGetValue(name, out var declMembers);
                     bool numeric = declMembers == null || declMembers.Where(m => m != "None")
@@ -195,7 +189,9 @@ public partial class IRGenerator
                     {
                         // Only a store the module's own flow cannot see is a problem: the others keep
                         // the machinery a local optional uses.
-                        if (list.FirstOrDefault(s => s.InFunction || s.Deep) is { At: not null } far)
+                        var offending = list.FirstOrDefault(s => s.At is AssignStmt
+                            { Value: FloatLiteral or UnaryExpr { Operand: FloatLiteral } });
+                        if ((offending.At != null ? offending : list.FirstOrDefault(s => s.InFunction || s.Deep)) is { At: not null } far)
                             throw InModule(module, UserError(
                                 $"'{name}' can be None and is assigned here from another function (or from a value "
                                 + "the compiler cannot fold), and only an integer or bool module global can be None "
@@ -205,6 +201,7 @@ public partial class IRGenerator
                     }
                     else
                     {
+                        RefuseOtherBindingsOfSharedGlobal(module, ast, name);
                         var payload = declMembers != null ? UnionPayloadType(declMembers) : PayloadWidth(ev);
                         pendingOptionalGlobals.Add((ast, name, declMembers, payload));
                         continue;
@@ -214,32 +211,66 @@ public partial class IRGenerator
                 // None here and a value of any kind elsewhere: the same mix, with no number to name.
                 bool value = list.Any(s => s.Kind is 'V' or 'O');
                 if (!number && !(value && !optional)) continue;
-                foreach (var (kind, at, _, _) in list)
+                // A sequence is named first: it is the store with no representation here, whatever else the name holds.
+                foreach (var (kind, at, _, _) in list.OrderBy(s => s.Kind == 'S' ? 0 : 1))
                 {
                     if (kind == 'O' && number && !optional)
                         throw InModule(module, UserError(
                             $"'{name}' holds a number elsewhere and this call can hand back None, and a module "
-                            + "global keeps one kind of value: the None would be dropped and every `is None` test "
-                            + "would answer for a state the program does not reach. "
-                            + $"Keep a flag beside the value (`{name}_set = False`) and test that, or use a sentinel value the program never stores.", at));
+                            + "global that can be None has to say so: the None would be dropped and every `is None` "
+                            + "test would answer for a state the program does not reach. "
+                            + $"Declare it `{name}: Optional[{DeclaredNumberName(evidence, name)}] = ...` where it is first assigned.", at));
                     if (kind == 'N' && !optional && !number)
                         throw InModule(module, UserError(
-                            $"'{name}' holds None here and another value elsewhere, and a module global keeps one "
-                            + "kind of value: `is None` is decided for the None written here and no longer "
+                            $"'{name}' holds None here and another value elsewhere, and a module global that can "
+                            + "be None has to say so: `is None` is decided for the None written here and no longer "
                             + "follows the later assignment. "
-                            + $"Keep a flag beside the value (`{name}_set = False`) and test that, or use a sentinel value the program never stores.", at));
+                            + $"Declare it `{name}: Optional[{DeclaredNumberName(evidence, name)}] = None`, or use a separate name for the other value.", at));
                     if (kind == 'N' && !optional)
                         throw InModule(module, UserError(
-                            $"'{name}' holds a number elsewhere and None here, and a module global keeps one kind of "
-                            + "value: this assignment would be dropped and every `is None` test would answer for a "
-                            + "state the program does not reach. "
-                            + $"Keep a flag beside the value (`{name}_set = False`) and test that, or use a sentinel value the program never stores.", at));
+                            $"'{name}' holds a number elsewhere and None here, and a module global that can be "
+                            + "None has to say so: this assignment would be dropped and every `is None` test would "
+                            + "answer for a state the program does not reach. "
+                            + $"Declare it `{name}: Optional[{DeclaredNumberName(evidence, name)}] = ...` where it is first assigned.", at));
                     if (kind == 'S')
                         throw InModule(module, UserError(
                             $"'{name}' holds a number elsewhere and a tuple or list here, and a module global keeps "
                             + "one kind of value: this assignment would be dropped. Use a separate name for the "
                             + "sequence.", at));
                 }
+            }
+        }
+    }
+
+    private static string DeclaredNumberName(Dictionary<string, WidthEvidence> evidence, string name) =>
+        TypeName(evidence.TryGetValue(name, out var e) ? PayloadWidth(e) : DataType.INT32);
+
+    /// <summary>
+    /// A shared optional module global is stored by plain `x = ...` assignments. Any other form that
+    /// binds the name inside a def that declares it `global` (a loop variable, an unpacking target,
+    /// `with ... as`, a walrus) writes the payload without its tag, so it is refused where written.
+    /// </summary>
+    private void RefuseOtherBindingsOfSharedGlobal(string module, ProgramNode ast, string name)
+    {
+        foreach (var fn in AllDefs(ast))
+        {
+            var nodes = AstNodes(fn, descendIntoFunctions: false).ToList();
+            if (!nodes.OfType<GlobalStmt>().Any(g => g.Names.Contains(name))) continue;
+            foreach (var n in nodes)
+            {
+                bool binds = n switch
+                {
+                    ForStmt f => f.VarName == name || f.Var2Name == name,
+                    TupleUnpackStmt t => t.Targets.Contains(name),
+                    WithStmt w => w.AsName == name,
+                    WalrusExpr w => w.VarName == name,
+                    _ => false,
+                };
+                if (binds)
+                    throw InModule(module, UserError(
+                        $"'{name}' is a module global that can be None and is shared between functions; "
+                        + $"assign it with `{name} = ...` so its None state is kept. A loop variable, an "
+                        + "unpacking target, `with ... as` or `:=` would write the value and leave the tag stale.", n));
             }
         }
     }

@@ -97,6 +97,30 @@ public partial class IRGenerator
     }
 
     /// <summary>
+    /// A shared optional module global holds an integer or a bool (or None): a float, a str, a
+    /// sequence or an instance has no tag slot beside it, and the store would drop the tag.
+    /// </summary>
+    private void RefuseNonNumberStoreToSharedGlobal(Variable target, Expression? valueExpr, Val value)
+    {
+        string? kind = valueExpr switch
+        {
+            StringLiteral => "str",
+            TupleExpr or ListExpr => "tuple or list",
+            FloatLiteral => "float",
+            _ => null,
+        };
+        if (kind == null && value is not NoneVal && (value is FloatConstant || GetValType(value) == DataType.FLOAT)) kind = "float";
+        if (kind == null && valueExpr != null && valueExpr is not NoneLiteral && InstanceClassOfValueExpr(valueExpr) != null)
+            kind = "instance";
+        if (kind == null) return;
+        string name = optionalModuleGlobals.TryGetValue(target.Name, out var og) ? og.Name : target.Name;
+        throw UserError(
+            $"'{name}' can be None and is shared between functions, so it holds an integer or a bool here: "
+            + $"this store is a {kind}, which has no tag slot beside it. Use a separate name for the {kind}, "
+            + $"or keep a flag beside it (`{name}_set = False`) and test that.", valueExpr);
+    }
+
+    /// <summary>
     /// Records a compile-time None fact for a name, except for an optional module global: another
     /// frame may rewrite it, so no fact about it holds. Every site that adds one goes through here.
     /// </summary>

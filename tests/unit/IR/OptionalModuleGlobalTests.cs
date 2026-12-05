@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using FluentAssertions;
 using System.Linq;
+using PyMCU.Common;
 using PyMCU.Common.Models;
 using PyMCU.Frontend;
 using PyMCU.IR;
@@ -120,6 +121,10 @@ public class OptionalModuleGlobalTests
         // fact for such a name; a new add site that forgets the guard fails here.
         Gen(cpython, Head + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n"
             + UseX + site + "\nuse()\n");
+        // The same sites inside a function that stores the global.
+        string inFn = string.Join("\n", site.Replace("y = (x := None)", "x = None").Split('\n').Select(l => "    " + l));
+        Gen(cpython, Head + "x = None\nif PORTB.value == 3:\n    x = PORTB.value\n"
+            + "def poke():\n    global x\n" + inFn + "\n" + UseX + "poke()\nuse()\n");
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -132,6 +137,150 @@ public class OptionalModuleGlobalTests
         ir.Functions.Select(f => f.Name).Should().Contain("use", "the reader must stay a separate function for this test to mean something");
         Body(ir, "main").OfType<Copy>().Any(c => c.Src is Constant { Value: 1 } && c.Dst is Variable { Name: "x$tag" })
             .Should().BeTrue("the `x = None` init of the tag must survive in main");
+    }
+
+    // ---- a function assigns the global ----------------------------------------------------------
+
+    private const string Brief = "x = None\n"
+        + "def setup(a: uint8):\n    global x\n    x = a + 1\n"
+        + "def clear():\n    global x\n    x = None\n"
+        + UseX
+        + "use()\nsetup(PORTB.value)\nuse()\nclear()\nuse()\n";
+
+    private static bool Writes(List<Instruction> body, string dst, int? constant = null) =>
+        body.OfType<Copy>().Any(c => c.Dst is Variable v && v.Name == dst
+            && (constant == null || c.Src is Constant { Value: var k } && k == constant));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatAssignsANumberWritesThePayloadThenTheTag(bool cpython)
+    {
+        var ir = Gen(cpython, Head + Brief);
+        var setup = Body(ir, "setup");
+        int payload = setup.FindIndex(i => i is Copy { Dst: Variable { Name: "x" } });
+        int tag = setup.FindIndex(i => i is Copy { Src: Constant { Value: 0 }, Dst: Variable { Name: "x$tag" } });
+        Assert.True(payload >= 0 && tag > payload, "setup must store x, then mark the tag as the number member");
+        // 0 must not read as None: the test is on the tag, not on the payload.
+        TestsTag(ir, "use").Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionThatAssignsNoneWritesOnlyTheTag(bool cpython)
+    {
+        var clear = Body(Gen(cpython, Head + Brief), "clear");
+        Writes(clear, "x$tag", 1).Should().BeTrue();
+        Writes(clear, "x").Should().BeFalse("None has no payload; the old value stays and the tag says it is not read");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberAtModuleLevelThatAFunctionClearsIsTagged(bool cpython)
+    {
+        var ir = Gen(cpython, Head + "x = 5\ndef clear():\n    global x\n    x = None\n" + UseX + "use()\nclear()\nuse()\n");
+        var main = Body(ir, "main");
+        int payload = main.FindIndex(i => i is Copy { Src: Constant { Value: 5 }, Dst: Variable { Name: "x" } });
+        int tag = main.FindIndex(i => i is Copy { Src: Constant { Value: 0 }, Dst: Variable { Name: "x$tag" } });
+        Assert.True(payload >= 0 && tag > payload, "the module-level 5 must write the number tag, not leave BSS zero to say it");
+        Writes(Body(ir, "clear"), "x$tag", 1).Should().BeTrue();
+        TestsTag(ir, "use").Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ADeclaredOptionalAssignedByFunctionsSharesItsTag(bool cpython)
+    {
+        var ir = Gen(cpython, Head + "x: Optional[uint8] = None\n"
+            + "def setup(a: uint8):\n    global x\n    x = a\n"
+            + "def clear():\n    global x\n    x = None\n" + UseX + "setup(PORTB.value)\nuse()\nclear()\nuse()\n");
+        Writes(Body(ir, "main"), "x$tag", 1).Should().BeTrue();
+        Writes(Body(ir, "setup"), "x$tag", 0).Should().BeTrue();
+        Writes(Body(ir, "clear"), "x$tag", 1).Should().BeTrue();
+        TestsTag(ir, "use").Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInterruptThatSetsTheGlobalWhileMainWaitsForItReadsTheTagEveryIteration(bool cpython)
+    {
+        string src = "from pymcu.chips.atmega328p import PORTB\nfrom pymcu.types import uint8, interrupt\n"
+            + "x = None\n@interrupt(0x0020)\ndef on_tick():\n    global x\n    x = PORTB.value\n"
+            + "def main():\n    while x is None:\n        pass\n    if x is not None:\n        PORTB.value = x\nmain()\n";
+        var ir = Gen(cpython, src);
+        var main = Body(ir, "main");
+        int loop = main.FindIndex(i => i is Label);
+        int test = main.FindIndex(loop, i => i is Binary { Src1: Variable { Name: "x$tag" } });
+        int back = main.FindLastIndex(i => i is Jump);
+        Assert.True(loop >= 0 && test > loop && back > test, "the tag test sits inside the wait loop, after its label");
+        // The compiler shares x and its tag with the handler, which makes the tag a register on AVR.
+        var opt = PyMCU.IR.Optimizer.Optimize(ir);
+        opt.IsrSharedGlobals.Should().Contain("x$tag");
+        // Its init is in main and the reader is main itself, but the handler also writes it: the
+        // init must survive (an AVR register home starts undefined).
+        Body(opt, "main").OfType<Copy>().Any(c => c.Src is Constant { Value: 1 } && c.Dst is Variable { Name: "x$tag" })
+            .Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberZeroIsNotNone(bool cpython)
+    {
+        // The tag, not the payload, says None: the payload 0 after `setup(255)` (256 in the wide slot)
+        // or after `x = 0` must still take the not-None arm.
+        var ir = Gen(cpython, Head + "x = None\ndef zero():\n    global x\n    x = 0\n" + UseX + "zero()\nuse()\n");
+        Writes(Body(ir, "zero"), "x$tag", 0).Should().BeTrue();
+        Body(ir, "use").OfType<Binary>().Any(b => b.Src1 is Variable { Name: "x" }).Should().BeFalse(
+            "no test may read the payload to decide None");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ALiteralOnlyGlobalHasTheNarrowestPayloadAndAComputedOneTheWidest(bool cpython)
+    {
+        var narrow = Gen(cpython, Head + "x = None\ndef s():\n    global x\n    x = 7\n" + UseX + "s()\nuse()\n");
+        narrow.Globals.Single(g => g.Name == "x").Type.Should().Be(DataType.UINT8);
+        var wide = Gen(cpython, Head + Brief);
+        wide.Globals.Single(g => g.Name == "x").Type.Should().Be(DataType.INT32);
+        var mid = Gen(cpython, Head + "x = None\ndef s():\n    global x\n    x = 300\n" + UseX + "s()\nuse()\n");
+        mid.Globals.Single(g => g.Name == "x").Type.Should().Be(DataType.UINT16);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnOptionalGlobalDeclaredWithAWideAnnotationKeepsIt(bool cpython)
+    {
+        var ir = Gen(cpython, Head + "from pymcu.types import uint16\n"
+            + "x: Optional[uint16] = None\ndef s():\n    global x\n    x = 7\n" + UseX + "s()\nuse()\n");
+        ir.Globals.Single(g => g.Name == "x").Type.Should().Be(DataType.UINT16);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABindingFormThatWouldSkipTheTagIsRefused(bool cpython)
+    {
+        foreach (var body in new[] { "for x in range(3):\n        pass", "x, y = 1, 2", "with Cm() as x:\n        pass" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head + "class Cm:\n    def __enter__(self):\n        return 1\n    def __exit__(self, a, b, c):\n        pass\n"
+                + "x = None\ndef s():\n    global x\n    x = 1\n    " + body + "\n" + UseX + "s()\nuse()\n"));
+            Assert.Contains("assign it with `x = ...`", ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreOfAFloatStrOrSequenceIntoASharedOptionalGlobalIsRefusedWithTheReason(bool cpython)
+    {
+        foreach (var (value, reason) in new[]
+        {
+            ("1.5", "only an integer or bool module global can be None"),
+            ("\"ab\"", "this store is a str, which has no tag slot beside it"),
+            ("(1, 2)", "a tuple or list here"),
+            ("[1, 2]", "a tuple or list here"),
+        })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+                + "x = None\ndef s():\n    global x\n    x = 1\n    x = " + value + "\n" + UseX + "s()\nuse()\n"));
+            Assert.Contains(reason, ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ADeclaredFloatOptionalThatAFunctionAssignsIsRefusedWithTheReason(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "x: Optional[float] = None\ndef s():\n    global x\n    x = 1.5\n    pass\n"
+            + "def use():\n    if x is None:\n        PORTB.value = 1\ns()\nuse()\n"));
+        Assert.Contains("only an integer or bool module global can be None", ex.Message);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]

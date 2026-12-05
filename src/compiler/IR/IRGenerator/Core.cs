@@ -1356,6 +1356,9 @@ public partial class IRGenerator
         // In library mode (LibraryMode): behave exactly as before -- a synthetic main
         // is emitted only when there are executable top-level statements or when the
         // file is import-only (imports but no functions and no global statements).
+        // Before the entry file's module level is turned into main's body: the declarations in it
+        // are replayed as stores, and an optional module global's has to carry its member list.
+        RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
         bool hasExplicitMain = mainAst.Functions.Any(f => f.Name == "main");
         if (!hasExplicitMain)
         {
@@ -1485,7 +1488,7 @@ public partial class IRGenerator
                             && mutableGlobals.ContainsKey(d.Name)
                             && !globals.ContainsKey(d.Name))
                             (selfCall == null ? moduleInit : moduleTail)
-                                .Add(new AnnAssign(d.Name, d.VarType, d.Init));
+                                .Add(DeclarationInit(d, d.Name));
                         continue;
                     }
                     (selfCall == null ? moduleInit : moduleTail).Add(s);
@@ -1926,8 +1929,6 @@ public partial class IRGenerator
                 nameResolution.BuildAllDefs(
                     astToCanonicalPrefix.TryGetValue(modAst, out var dp) ? dp : "", modAst.GlobalStatements);
         }
-
-        RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
 
         var lowered = new Function?[functionsToCompile.Count];
         var lowerOrder = new List<int>(functionsToCompile.Count);
@@ -5174,6 +5175,18 @@ public partial class IRGenerator
         return moduleName;
     }
 
+    /// <summary>
+    /// A module-level `x: T = v` replayed as the store that initialises its global. An optional
+    /// module global keeps its member list, so the replay writes the tag as well as the payload;
+    /// any other declaration lowers exactly as it always did.
+    /// </summary>
+    private AnnAssign DeclarationInit(VarDecl d, string key, int line = 0, int column = 0)
+    {
+        var init = new AnnAssign(d.Name, d.VarType, d.Init) { Line = line, Column = column };
+        if (d.UnionMembers != null && IsTaggedGlobalKey(key)) init.UnionMembers = d.UnionMembers;
+        return init;
+    }
+
     private bool IsTopLevelPureDeclaration(Statement s)
     {
         // Imports and class definitions are scanned before IR generation and have no
@@ -5277,7 +5290,7 @@ public partial class IRGenerator
                     // rewrite the value never reaches the global it declares.
                     if (d.Init != null && mutableGlobals.ContainsKey(prefix + d.Name)
                         && !globals.ContainsKey(prefix + d.Name))
-                        body.Statements.Add(new AnnAssign(d.Name, d.VarType, d.Init));
+                        body.Statements.Add(DeclarationInit(d, prefix + d.Name));
                     continue;
                 }
                 body.Statements.Add(st);
