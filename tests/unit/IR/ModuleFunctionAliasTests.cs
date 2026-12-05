@@ -73,4 +73,61 @@ public class ModuleFunctionAliasTests
         var ir = Gen(cpython, Fns + "cb = h1\ndef run(cb: Callable):\n    cb()\ndef main():\n    run(h2)\nmain()\n");
         Assert.DoesNotContain("h1", CalleesOf(ir, "run"));
     }
+
+    // Every shape below either reaches the function CPython calls or is refused; none may call
+    // a different one.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABindingLoweredAfterTheCallerStillReachesItsFunction(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "def f():\n    cb()\ncb = h1\nf()\n");
+        Assert.Equal(new[] { "h1" }, CalleesOf(ir, "f"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStraightLineRebindingIsRefusedNotResolvedToTheFirstFunction(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            Fns + "cb = h1\ndef f():\n    cb()\nf()\ncb = h2\nf()\n"));
+        Assert.Contains("rebound", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ARunTimeConditionalBindingIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            Fns + "g: uint8 = 0\nif g > 3:\n    cb = h1\nelse:\n    cb = h2\ndef f():\n    cb()\nf()\n"));
+        Assert.DoesNotContain("'h1' then", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AParameterOrLocalNamedLikeTheBindingIsNeverTheFunction(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "cb = h1\ndef g(cb: uint8):\n    return cb + 1\n"
+            + "def k():\n    cb = 5\n    return cb\nx: uint8 = g(2) + k()\n");
+        Assert.Empty(CalleesOf(ir, "g"));
+        Assert.Empty(CalleesOf(ir, "k"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void EachFileCallsItsOwnBinding(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "import ma\ncb = h1\ndef f():\n    cb()\nf()\nma.run()\n",
+            ("ma", "def other():\n    pass\ncb = other\ndef run():\n    cb()\n"));
+        Assert.Equal(new[] { "h1" }, CalleesOf(ir, "f"));
+        Assert.Equal(new[] { "ma_other" }, CalleesOf(ir, "ma_run"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasOfAnAliasOrACopyOfTheNameIsRefusedNotMisresolved(bool cpython)
+    {
+        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "a = h1\nb = a\ndef f():\n    b()\nf()\n"));
+        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "cb = h1\nx = cb\nx()\n"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ImportingTheBoundNameIsRefusedNotCalledThroughTheWrongFile(bool cpython)
+    {
+        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from ma import cb\ncb()\n",
+            ("ma", "def h1():\n    pass\ncb = h1\n")));
+    }
 }
