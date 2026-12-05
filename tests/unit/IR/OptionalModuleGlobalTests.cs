@@ -360,4 +360,62 @@ public class OptionalModuleGlobalTests
         raw.Should().BeEmpty("a site that adds a None fact for an arbitrary key must call NoteNoneValued, "
             + "or an optional module global would fold a test another function can change");
     }
+
+    // ---- reads of an optional global that is not narrowed ------------------------------------------
+
+    private static string ReadsOf(string stmt) => Head + "x = None\n"
+        + "def put(a: uint8):\n    global x\n    x = a\n"
+        + "def use():\n    " + stmt + "\n"
+        + "put(PORTB.value)\nuse()\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void EqualityWithAnOptionalGlobalAnswersFromTheTagBeforeItReadsThePayload(bool cpython)
+    {
+        foreach (var (stmt, noneAnswer) in new[]
+        {
+            ("if x == 0:\n        PORTB.value = 1", 0),
+            ("if x != 0:\n        PORTB.value = 1", 1),
+            ("if x == PORTB.value:\n        PORTB.value = 1", 0),
+        })
+        {
+            var use = Body(Gen(cpython, ReadsOf(stmt)), "use");
+            int guard = use.FindIndex(i => i is JumpIfNotEqual { Src1: Variable { Name: "x$tag" } });
+            int payload = use.FindIndex(i => i is Binary { Src1: Variable { Name: "x" } });
+            Assert.True(guard >= 0 && payload > guard, stmt + ": the tag test comes before the payload compare");
+            use.OfType<Copy>().Any(c => c.Src is Constant k && k.Value == noneAnswer).Should().BeTrue(
+                stmt + ": None answers " + noneAnswer + " without a fault");
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TruthOfAnOptionalGlobalTestsTheTagFirst(bool cpython)
+    {
+        foreach (var stmt in new[]
+        {
+            "if x:\n        PORTB.value = 1", "while x:\n        PORTB.value = 1", "if not x:\n        PORTB.value = 1",
+            "PORTB.value = 1 if x else 2",
+        })
+        {
+            var use = Body(Gen(cpython, ReadsOf(stmt)), "use");
+            use.Any(i => i is JumpIfEqual { Src1: Variable { Name: "x$tag" } } or JumpIfNotEqual { Src1: Variable { Name: "x$tag" } }
+                or Binary { Src1: Variable { Name: "x$tag" } }).Should().BeTrue(stmt);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ArithmeticOnAnUnnarrowedOptionalGlobalRaisesTypeErrorWhenNone(bool cpython)
+    {
+        // CPython raises TypeError for None + 1; the lowering guards on the tag and signals the error.
+        var use = Body(Gen(cpython, ReadsOf("z = x + 1\n    PORTB.value = z")), "use");
+        use.Any(i => i.GetType().Name == "SignalError").Should().BeTrue();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void EqualityWithAnOptionalLocalKeepsItsRefusal(bool cpython)
+    {
+        // An Optional local is refused (oracle probe 406 pins that); only a shared global is decided.
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head + "def get(a: uint8):\n    if a > 3:\n        return a\n    return None\n"
+            + "def main():\n    x = get(PORTB.value)\n    if x == 0:\n        PORTB.value = 1\nmain()\n"));
+        Assert.Contains("may be None here", ex.Message);
+    }
 }

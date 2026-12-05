@@ -4041,7 +4041,8 @@ public partial class IRGenerator
         List<GuardedOperand> operands,
         List<List<string>> memberNames,
         Func<Expression[], int[], Val?> emitLeaf,
-        Func<string?[], string> raiseMessage)
+        Func<string?[], string> raiseMessage,
+        int? noneLeafResult = null)
     {
         // Enumerate every member combination, optional operands first so a leaf's
         // check order reads left-to-right the way the operands do.
@@ -4071,7 +4072,16 @@ public partial class IRGenerator
 
             Val? result = null;
             List<string>? leafMembers = null;
-            if (raises)
+            if (raises && noneLeafResult is { } noneAnswer)
+            {
+                // `==` / `!=` never fault on None: the answer is known without touching the payload.
+                var answer = MakeTemp(DataType.UINT8);
+                Emit(new Copy(new Constant(noneAnswer), answer));
+                result = answer;
+                leafMembers = GuardedLeafMembers(answer);
+                raises = false;
+            }
+            else if (raises)
             {
                 var names = new string?[operands.Count];
                 for (int k = 0; k < operands.Count; ++k)
@@ -4396,9 +4406,12 @@ public partial class IRGenerator
             or AstBinOp.Div or AstBinOp.FloorDiv or AstBinOp.Mod or AstBinOp.Pow;
         bool isCmp = expr.Op is AstBinOp.Less or AstBinOp.LessEq
             or AstBinOp.Greater or AstBinOp.GreaterEq;
-        if (!isArith && !isCmp) return null;
+        // `x == 0` / `x != 0` on a live optional module global: None is never equal to a number, no fault.
+        bool isEq = expr.Op is AstBinOp.Equal or AstBinOp.NotEqual;
+        if (!isArith && !isCmp && !isEq) return null;
         if (!CouldBeGuardedOperand(expr.Left) && !CouldBeGuardedOperand(expr.Right))
             return null;
+        if (isEq && (expr.Left is NoneLiteral || expr.Right is NoneLiteral)) return null;
 
         var lhs = ClassifyGuardedOperand(expr.Left);
         var rhs = ClassifyGuardedOperand(expr.Right);
@@ -4418,6 +4431,20 @@ public partial class IRGenerator
                     : expr.Right) { Line = expr.Line });
         }
 
+        // Two live Optionals compared with each other keep their refusal: None == None is True.
+        // Only for an optional module global: an Optional local keeps its refusal (oracle probe 406
+        // pins `pos != last` as one, and a comparison of two Optionals is not decided here either).
+        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone || (lhs.IsOptional && rhs.IsOptional)
+                     || !IsTaggedGlobalKey(lhs.IsOptional ? lhs.Key : rhs.Key)))
+        {
+            if (lhs.Evaluated == null && rhs.Evaluated == null) return null;
+            return VisitExpression(new BinaryExpr(
+                lhs.Evaluated != null ? new PreEvaluatedExpr(lhs.Evaluated, null) { Line = expr.Left.Line } : expr.Left,
+                expr.Op,
+                rhs.Evaluated != null ? new PreEvaluatedExpr(rhs.Evaluated, null) { Line = expr.Right.Line } : expr.Right)
+                { Line = expr.Line });
+        }
+
         var ops = new List<GuardedOperand> { lhs, rhs };
         var names = new List<List<string>>
         {
@@ -4430,7 +4457,8 @@ public partial class IRGenerator
                 var leafExpr = new BinaryExpr(exprs[0], expr.Op, exprs[1]) { Line = expr.Line };
                 return VisitExpression(leafExpr);
             },
-            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!));
+            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!),
+            noneLeafResult: isEq ? (expr.Op == AstBinOp.NotEqual ? 1 : 0) : null);
     }
 
     /// <summary>
