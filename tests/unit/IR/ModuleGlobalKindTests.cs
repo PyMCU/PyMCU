@@ -12,7 +12,7 @@ namespace PyMCU.UnitTests;
 /// <summary>
 /// A module global holds one kind of value. A number global that is assigned None or a tuple
 /// somewhere else was lowered by dropping that assignment; it is refused where it is written,
-/// and the Optional spelling that compiles is named. Read under both front ends.
+/// and the flag spelling that compiles is named. Read under both front ends.
 /// </summary>
 public class ModuleGlobalKindTests
 {
@@ -34,7 +34,7 @@ public class ModuleGlobalKindTests
         var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
             + "x = 0\ndef setn():\n    global x\n    x = None\ndef main():\n    setn()\n    if x is None:\n        PORTB.value = 1\nmain()\n"));
         Assert.Contains("holds a number elsewhere and None here", ex.Message);
-        Assert.Contains("Optional[", ex.Message);
+        Assert.Contains("_set = False", ex.Message);
         Assert.Equal(5, ex.Line);
     }
 
@@ -55,11 +55,13 @@ public class ModuleGlobalKindTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void ADeclaredOptionalGlobalTakesNoneAndANumber(bool cpython)
+    public void ADeclaredOptionalGlobalAssignedInAFunctionIsRefused(bool cpython)
     {
-        var ir = Gen(cpython, Head
-            + "x: Optional[uint8] = 0\ndef setn():\n    global x\n    x = None\ndef main():\n    setn()\n    if x is None:\n        PORTB.value = 1\nmain()\n");
-        Assert.Contains(ir.Functions, f => f.Name == "main");
+        // The declared form lowered the function's store to nothing and folded every `is None`.
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head
+            + "x: Optional[uint8] = 0\ndef setn():\n    global x\n    x = None\ndef main():\n    setn()\n    if x is None:\n        PORTB.value = 1\nmain()\n"));
+        Assert.Contains("declared Optional and assigned inside a function", ex.Message);
+        Assert.Equal(5, ex.Line);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -77,7 +79,7 @@ public class ModuleGlobalKindTests
     public void ANoneGlobalFilledByArithmeticInAFunctionIsRefused(bool cpython)
     {
         var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "x = None\n" + Rest("", "a + 1")));
-        Assert.Contains("Optional[", ex.Message);
+        Assert.Contains("_set = False", ex.Message);
         Assert.Equal(1, ex.Line);
     }
 
@@ -86,10 +88,10 @@ public class ModuleGlobalKindTests
     {
         var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
             "x = None\n" + Rest("def g() -> uint8:\n    return 9\n", "g()")));
-        Assert.Contains("Optional[", ex.Message);
+        Assert.Contains("_set = False", ex.Message);
         var named = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "x = None\n" + Rest("", "a")));
         Assert.Contains("holds None here and another value elsewhere", named.Message);
-        Assert.Contains("Optional[uint8] = None", named.Message);
+        Assert.Contains("_set = False", named.Message);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -106,7 +108,7 @@ public class ModuleGlobalKindTests
         var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
             "x = 0\n" + Rest("def f(a: uint8) -> Optional[uint8]:\n    if a > 3:\n        return a\n    return None\n", "f(a)")));
         Assert.Contains("this call can hand back None", ex.Message);
-        Assert.Contains("Optional[", ex.Message);
+        Assert.Contains("_set = False", ex.Message);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -114,8 +116,6 @@ public class ModuleGlobalKindTests
     {
         Gen(cpython, "x = 0\n" + Rest("def f(a: uint8) -> uint8:\n    return a\n", "f(a)"));
         Gen(cpython, "x = 0\n" + Rest("", "a + 1"));
-        Gen(cpython, "x: Optional[uint8] = None\n" + Rest("", "a + 1"));
-        Gen(cpython, "x: Optional[uint8] = 0\n" + Rest("def f(a: uint8) -> Optional[uint8]:\n    if a > 3:\n        return a\n    return None\n", "f(a)"));
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -127,6 +127,6 @@ public class ModuleGlobalKindTests
         var ex = Assert.ThrowsAny<CompilerError>(() => new IRGenerator().Generate(main,
             new Dictionary<string, ProgramNode> { ["lib8"] = lib }, new DeviceConfig { Arch = "avr", Chip = "atmega328p" }));
         Assert.Contains("this call hands back None", ex.Message);
-        Assert.Contains("Optional[", ex.Message);
+        Assert.Contains("_set = False", ex.Message);
     }
 }

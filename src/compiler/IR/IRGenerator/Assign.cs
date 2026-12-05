@@ -2833,8 +2833,8 @@ public partial class IRGenerator
             && !classNames.Contains(noneFn) && !classFieldLayout.ContainsKey(noneFn))
             throw UserError(
                 $"'{varExpr.Name}' is a module global and this call hands back None: the assignment "
-                + "would be dropped and the global would keep its old value. Declare it "
-                + $"`{varExpr.Name}: Optional[uint8] = ...` (or the type you need) where it is defined.", stmt);
+                + "would be dropped and the global would keep its old value. Keep a flag beside the value "
+                + $"(`{varExpr.Name}_set = False`) and test that, or use a sentinel value the program never stores.", stmt);
 
         // RFC 0001 Model B (register handle): `x = make()` where make is a non-@inline
         // factory returning a single-field ZCA (VisitReturn already lowers the callee's
