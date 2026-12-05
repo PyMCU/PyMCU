@@ -251,6 +251,7 @@ public partial class IRGenerator
             foreach (var k in valueTrackingAliases) variableAliases.Remove(k);
             valueTrackingAliases.Clear();
         }
+        if (optionalModuleGlobals.Count > 0 && inst is Call or IndirectCall) EndNarrowingAcrossCall(inst);
         NoteInstructionForIndexChecks(inst);
         // RFC 0015: a Copy moves the pointer half of a buffer pair, so the
         // length fact rides with it -- the pair is a VALUE, not a name
@@ -1359,6 +1360,7 @@ public partial class IRGenerator
         // Before the entry file's module level is turned into main's body: the declarations in it
         // are replayed as stores, and an optional module global's has to carry its member list.
         RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
+        if (optionalModuleGlobals.Count > 0) ComputeTaggedGlobalWriters(mainAst, astToCanonicalPrefix);
         bool hasExplicitMain = mainAst.Functions.Any(f => f.Name == "main");
         if (!hasExplicitMain)
         {

@@ -292,4 +292,29 @@ public class OptionalModuleGlobalTests
             + "def use():\n    if x is not None:\n        PORTB.value = x + 1\nuse()\n");
         TestsTag(ir, "use").Should().BeTrue();
     }
+
+    // ---- a call that may store the global ends its narrowing --------------------------------------
+
+    private static string Narrowed(string call) => Head + "x = None\n"
+        + "def setup(a: uint8):\n    global x\n    x = a\n"
+        + "def clear():\n    global x\n    x = None\n"
+        + "def outer():\n    clear()\n"
+        + "def noop():\n    PORTB.value = 2\n"
+        + "setup(PORTB.value)\nif x is not None:\n    " + call + "\n    PORTB.value = x\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ACallThatStoresTheGlobalEndsItsNarrowing(bool cpython)
+    {
+        foreach (var call in new[] { "clear()", "outer()" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Narrowed(call)));
+            Assert.Contains("'x' may be None here", ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ACallThatDoesNotStoreTheGlobalKeepsTheNarrowing(bool cpython)
+    {
+        Gen(cpython, Narrowed("noop()"));
+    }
 }
