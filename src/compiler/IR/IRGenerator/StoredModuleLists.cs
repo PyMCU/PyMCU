@@ -70,6 +70,12 @@ public partial class IRGenerator
                 .ToDictionary(g => g.Key, g => g.First().ReturnType ?? "");
             var scope = new Dictionary<string, string>();
             var scopeLocals = new HashSet<string>();
+            // Every value the function binds an unannotated local to (null: a value the scan cannot
+            // read, a tuple target or a loop over something that is not a range).
+            var localValues = new Dictionary<string, List<Expression?>>();
+            var inferring = new HashSet<string>();
+            // Unannotated parameters: the language's untyped `int`, which is int16 (StringToDataType).
+            var untypedParams = new HashSet<string>();
 
             static DataType? Known(string? t)
             {
@@ -96,7 +102,7 @@ public partial class IRGenerator
                         return DataType.FLOAT;
                     case VariableExpr v:
                         if (scope.TryGetValue(v.Name, out var lt)) return Known(lt);
-                        return scopeLocals.Contains(v.Name) ? null
+                        return scopeLocals.Contains(v.Name) ? LocalType(v.Name)
                             : modTypes.TryGetValue(v.Name, out var mt) ? Known(mt) : null;
                     case CallExpr { Callee: VariableExpr f }:
                         return Known(f.Name) ?? (fnRet.TryGetValue(f.Name, out var rt) ? Known(rt) : null);
@@ -121,10 +127,30 @@ public partial class IRGenerator
                     default: return null;
                 }
             }
-            // An unannotated run-time integer has no width the scan can know. The language's own
-            // untyped `int` is int16 (StringToDataType), wider than the uint8 an untyped slot starts
-            // at before inference and the width seeds widen it.
-            DataType Typed(Expression? v) => v == null ? DataType.INT16 : TypeOf(v) ?? DataType.INT16;
+            // What an unannotated local holds: the widest type of the values the function binds it
+            // to, null when one of them cannot be read here. A self-reference (`v += 1`) adds nothing.
+            DataType? LocalType(string name)
+            {
+                bool untyped = untypedParams.Contains(name);
+                if (!localValues.TryGetValue(name, out var vals)) return untyped ? DataType.INT16 : null;
+                if (!inferring.Add(name)) return DataType.VOID;
+                try
+                {
+                    DataType acc = untyped ? DataType.INT16 : DataType.VOID;
+                    foreach (var x in vals)
+                    {
+                        if (x == null || TypeOf(x) is not { } t) return null;
+                        if (t != DataType.VOID) acc = acc == DataType.VOID ? t : DataTypeExtensions.GetPromotedType(acc, t);
+                    }
+                    return acc;
+                }
+                finally { inferring.Remove(name); }
+            }
+            // A value whose width the scan cannot know (a field, a subscript, a call of an
+            // unannotated function) gets the widest element, which cannot truncate it. A
+            // narrower guess stored 70000 into an int16 element in silence; the annotated list
+            // (`L: list[uint8] = [...]`) is how the program keeps the element small.
+            DataType Typed(Expression? v) => v == null ? DataType.INT32 : TypeOf(v) ?? DataType.INT32;
 
             // `M = L` binds a second name to the same list: a store through M is a store into L, which
             // the subscript scan cannot attribute without the binding. A binding alone stores nothing
@@ -188,6 +214,21 @@ public partial class IRGenerator
                 var body = fd.Body.Statements;
                 var local = new HashSet<string>(outer);
                 local.UnionWith(fd.Params.Select(p => p.Name));
+                var savedScope = new Dictionary<string, string>(scope);
+                var savedLocals = new HashSet<string>(scopeLocals);
+                var savedUntyped = new HashSet<string>(untypedParams);
+                var savedValues = localValues.ToDictionary(kv => kv.Key, kv => kv.Value);
+                localValues.Clear();
+                void Value(string n, Expression? e)
+                {
+                    if (!localValues.TryGetValue(n, out var l)) localValues[n] = l = new();
+                    l.Add(e);
+                }
+                void ValueOf(Expression? target, Expression? e)
+                {
+                    if (target is VariableExpr tv) Value(tv.Name, e);
+                    else if (target is TupleExpr tt) foreach (var el in tt.Elements) ValueOf(el, null);
+                }
                 void Bound(Expression? e)
                 {
                     if (e is VariableExpr v) local.Add(v.Name);
@@ -196,19 +237,33 @@ public partial class IRGenerator
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
                     {
-                        case AssignStmt a: Bound(a.Target); break;
-                        case AugAssignStmt a: Bound(a.Target); break;
+                        case AssignStmt a: Bound(a.Target); ValueOf(a.Target, a.Value); break;
+                        case AugAssignStmt a: Bound(a.Target); ValueOf(a.Target, a.Value); break;
                         case AnnAssign a: local.Add(a.Target); break;
                         case VarDecl d: local.Add(d.Name); break;
-                        case ForStmt f: local.Add(f.VarName); local.Add(f.Var2Name); break;
-                        case TupleUnpackStmt u: local.UnionWith(u.Targets); break;
-                        case WithStmt w: local.Add(w.AsName); break;
+                        case ForStmt f:
+                            local.Add(f.VarName); local.Add(f.Var2Name);
+                            if (f.Iterable == null)
+                            {
+                                Value(f.VarName, f.RangeStart ?? new IntegerLiteral(0));
+                                Value(f.VarName, f.RangeStop);
+                            }
+                            else Value(f.VarName, null);
+                            if (f.Var2Name.Length > 0) Value(f.Var2Name, null);
+                            break;
+                        case TupleUnpackStmt u:
+                            local.UnionWith(u.Targets);
+                            foreach (var t in u.Targets) Value(t, null);
+                            break;
+                        case WithStmt w: local.Add(w.AsName); Value(w.AsName, null); break;
                         case FunctionDef nested: local.Add(nested.Name); break;
                     }
                 foreach (var g in TypeInference.WalkStatements(body).OfType<GlobalStmt>())
                     local.ExceptWith(g.Names);
                 scope.Clear(); scopeLocals.Clear(); frameAliases.Clear(); bool wasInFunction = inFunction; inFunction = true;
-                foreach (var p in fd.Params) if (p.Type.Length > 0) scope[p.Name] = p.Type;
+                untypedParams.Clear();
+                foreach (var p in fd.Params)
+                    if (p.Type.Length > 0) scope[p.Name] = p.Type; else untypedParams.Add(p.Name);
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
                     {
@@ -218,6 +273,10 @@ public partial class IRGenerator
                 scopeLocals.UnionWith(local.Where(n => !scope.ContainsKey(n)));
                 Walk(body, local);
                 inFunction = wasInFunction;
+                scope.Clear(); foreach (var kv in savedScope) scope[kv.Key] = kv.Value;
+                scopeLocals.Clear(); scopeLocals.UnionWith(savedLocals);
+                untypedParams.Clear(); untypedParams.UnionWith(savedUntyped);
+                localValues.Clear(); foreach (var kv in savedValues) localValues[kv.Key] = kv.Value;
             }
 
             scope.Clear(); scopeLocals.Clear(); inFunction = false;
