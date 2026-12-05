@@ -835,6 +835,7 @@ public partial class IRGenerator
         CollectWrittenSubscripts(mainAst, importedModules.Values);
         PromoteStoredModuleLists(mainAst, importedModules);
         CollectModuleFunctionAliases(mainAst, importedModules);
+        RefuseMixedKindModuleGlobals(mainAst, importedModules);
         ScanModuleConstLists(mainAst, importedModules);
 
         // Does ANY handler in the program bind a name with `as`? A raise records the address
