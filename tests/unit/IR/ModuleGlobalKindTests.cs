@@ -68,4 +68,65 @@ public class ModuleGlobalKindTests
         Gen(cpython, Head + "x = 0\ndef sets():\n    global x\n    x = 5\ndef main():\n    sets()\n    PORTB.value = x\nmain()\n");
         Gen(cpython, Head + "t = (1, 2)\ndef sett():\n    global t\n    t = (3, 4)\ndef main():\n    sett()\nmain()\n");
     }
+
+    private static string Rest(string fnDef, string setBody) => Head + fnDef
+        + "def sets(a: uint8):\n    global x\n    x = " + setBody + "\ndef main():\n    sets(PORTB.value)\n"
+        + "    if x is None:\n        PORTB.value = 1\nmain()\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANoneGlobalFilledByArithmeticInAFunctionIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "x = None\n" + Rest("", "a + 1")));
+        Assert.Contains("Optional[", ex.Message);
+        Assert.Equal(1, ex.Line);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANoneGlobalFilledByACallOrANameInAFunctionIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "x = None\n" + Rest("def g() -> uint8:\n    return 9\n", "g()")));
+        Assert.Contains("Optional[", ex.Message);
+        var named = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "x = None\n" + Rest("", "a")));
+        Assert.Contains("holds None here and another value elsewhere", named.Message);
+        Assert.Contains("Optional[uint8] = None", named.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberGlobalFilledByACallThatReturnsNoneIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "x = 0\n" + Rest("def f():\n    return None\n", "f()")));
+        Assert.Contains("holds a number elsewhere and None here", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberGlobalFilledByACallThatMayReturnNoneIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "x = 0\n" + Rest("def f(a: uint8) -> Optional[uint8]:\n    if a > 3:\n        return a\n    return None\n", "f(a)")));
+        Assert.Contains("this call can hand back None", ex.Message);
+        Assert.Contains("Optional[", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberGlobalFilledByNumbersStillCompiles(bool cpython)
+    {
+        Gen(cpython, "x = 0\n" + Rest("def f(a: uint8) -> uint8:\n    return a\n", "f(a)"));
+        Gen(cpython, "x = 0\n" + Rest("", "a + 1"));
+        Gen(cpython, "x: Optional[uint8] = None\n" + Rest("", "a + 1"));
+        Gen(cpython, "x: Optional[uint8] = 0\n" + Rest("def f(a: uint8) -> Optional[uint8]:\n    if a > 3:\n        return a\n    return None\n", "f(a)"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANumberGlobalFilledByAnImportedNoneCallIsRefusedAtTheStore(bool cpython)
+    {
+        var lib = Parse("def noop():\n    return None\n", cpython);
+        var main = Parse(Head + "from lib8 import noop\nx = 0\ndef sets():\n    global x\n    x = noop()\n"
+            + "def main():\n    sets()\n    if x is None:\n        PORTB.value = 1\nmain()\n", cpython);
+        var ex = Assert.ThrowsAny<CompilerError>(() => new IRGenerator().Generate(main,
+            new Dictionary<string, ProgramNode> { ["lib8"] = lib }, new DeviceConfig { Arch = "avr", Chip = "atmega328p" }));
+        Assert.Contains("this call hands back None", ex.Message);
+        Assert.Contains("Optional[", ex.Message);
+    }
 }

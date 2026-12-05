@@ -2820,6 +2820,22 @@ public partial class IRGenerator
             && (IsOptionalCapableName(optTgt.Name, varExpr.Name) || TagOfVal(value) != null))
             EmitOptionalTagWrite(optTgt, stmt.Value, value);
 
+        // A call that hands back None, stored into a module global from inside a function: the
+        // store lowers to nothing (None has no byte), so the global keeps its old value and every
+        // later `is None` test answers for a state the program does not reach. The prepass
+        // refuses the calls it can read; this one catches the rest (an imported function).
+        if (value is NoneVal && stmt.Value is CallExpr { Callee: VariableExpr noneCallee } && target is Variable noneStoreTgt
+            && mutableGlobals.ContainsKey(noneStoreTgt.Name) && !AtModuleLevelScope
+            && !IsOptionalCapableName(noneStoreTgt.Name, varExpr.Name)
+            && !noneValuedNames.Contains(noneStoreTgt.Name)
+            && ResolveCallee(noneCallee.Name) is { } noneFn
+            && (functionParams.ContainsKey(noneFn) || inlineFunctions.ContainsKey(noneFn))
+            && !classNames.Contains(noneFn) && !classFieldLayout.ContainsKey(noneFn))
+            throw UserError(
+                $"'{varExpr.Name}' is a module global and this call hands back None: the assignment "
+                + "would be dropped and the global would keep its old value. Declare it "
+                + $"`{varExpr.Name}: Optional[uint8] = ...` (or the type you need) where it is defined.", stmt);
+
         // RFC 0001 Model B (register handle): `x = make()` where make is a non-@inline
         // factory returning a single-field ZCA (VisitReturn already lowers the callee's
         // body to hand back the field as a scalar; see Statements.cs). `x` IS that scalar,
