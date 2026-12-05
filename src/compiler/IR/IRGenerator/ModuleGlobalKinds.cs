@@ -234,7 +234,7 @@ public partial class IRGenerator
                     {
                         RefuseOtherBindingsOfSharedGlobal(module, ast, name);
                         var payload = declMembers != null ? UnionPayloadType(declMembers) : PayloadWidth(ev);
-                        pendingOptionalGlobals.Add((ast, name, declMembers, payload));
+                        pendingOptionalGlobals.Add((ast, name, declMembers, payload, PayloadWidth(ev, ignoreUnknown: true)));
                         continue;
                     }
                 }
@@ -280,7 +280,7 @@ public partial class IRGenerator
     /// </summary>
     private void RefuseFromImportOfSharedGlobals(List<(string? Key, ProgramNode Ast)> files)
     {
-        foreach (var (ast, name, _, _) in pendingOptionalGlobals)
+        foreach (var (ast, name, _, _, _) in pendingOptionalGlobals)
         {
             string? owner = files.First(f => ReferenceEquals(f.Ast, ast)).Key;
             if (owner == null) continue;
@@ -336,9 +336,9 @@ public partial class IRGenerator
         public List<DataType> Calls = new();
     }
 
-    private static DataType PayloadWidth(WidthEvidence e)
+    private static DataType PayloadWidth(WidthEvidence e, bool ignoreUnknown = false)
     {
-        if (e.Unknown) return DataType.INT32;
+        if (e.Unknown && !ignoreUnknown) return DataType.INT32;
         DataType w = e.Lo >= 0
             ? (e.Hi <= 255 ? DataType.UINT8 : e.Hi <= 65535 ? DataType.UINT16 : DataType.UINT32)
             : (e.Lo >= -128 && e.Hi <= 127 ? DataType.INT8 : e.Lo >= -32768 && e.Hi <= 32767 ? DataType.INT16 : DataType.INT32);

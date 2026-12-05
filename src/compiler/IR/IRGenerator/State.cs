@@ -524,7 +524,7 @@ public partial class IRGenerator
     // Empty for every program that has none, which is what keeps those programs' IR unchanged.
     private sealed record OptionalGlobal(string Prefix, string Name, List<string> Members, bool Declared, DataType Width);
     private readonly Dictionary<string, OptionalGlobal> optionalModuleGlobals = new();
-    private readonly List<(ProgramNode Ast, string Name, List<string>? Declared, DataType Width)> pendingOptionalGlobals = new();
+    private readonly List<(ProgramNode Ast, string Name, List<string>? Declared, DataType Width, DataType Start)> pendingOptionalGlobals = new();
     private bool IsTaggedGlobalKey(string? key) =>
         key != null && optionalModuleGlobals.Count > 0 && optionalModuleGlobals.ContainsKey(key);
 

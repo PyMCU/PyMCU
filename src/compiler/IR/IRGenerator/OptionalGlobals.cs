@@ -32,11 +32,14 @@ public partial class IRGenerator
     /// </summary>
     private void RegisterOptionalModuleGlobals(ProgramNode mainAst, Dictionary<ProgramNode, string> prefixes)
     {
-        foreach (var (ast, name, declared, width) in pendingOptionalGlobals)
+        foreach (var (ast, name, declared, width, start) in pendingOptionalGlobals)
         {
             string prefix = ReferenceEquals(ast, mainAst) ? "" : prefixes.TryGetValue(ast, out var p) ? p : "";
             string key = prefix + name;
-            DataType slot = width;
+            // An inferred payload starts at what its literals need and widens the way any unannotated
+            // slot does: a store that does not fit asks for a wider one and the next run declares it.
+            // Without the width machinery (unit tests) it takes the widest the evidence allows.
+            DataType slot = declared == null && WidthSeeds != null ? InferredSlot(key, start) : width;
             if (mutableGlobals.TryGetValue(key, out var scanned) && scanned.SizeOf() > slot.SizeOf()) slot = scanned;
             var members = declared ?? new List<string> { TypeName(slot), "None" };
             optionalModuleGlobals[key] = new OptionalGlobal(prefix, name, members, declared != null, slot);

@@ -169,6 +169,34 @@ def test_another_modules_optional_global_is_read_and_stored_through_the_module(t
     assert "optlib_x$tag" in [g["name"] for g in mir["globals"]]
 
 
+def payload_type(tmp_path: Path, name: str = "x") -> int:
+    import json
+    mir = json.loads((tmp_path / "o.mir").read_text())
+    return next(g["type"] for g in mir["globals"] if g["name"] == name)
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("store", ["PORTB.value", "a + 1", "a * 300", "5", "300"])
+def test_an_optional_global_gets_the_width_a_plain_global_with_the_same_stores_gets(tmp_path, py_parser, store):
+    body = (f"def setup(a: uint8):\n    global x\n    x = {store}\n"
+            "def use():\n    if x is None:\n        PORTB.value = 1\n    else:\n        PORTB.value = x\n"
+            "setup(PORTB.value)\nuse()\n")
+    proc = build(tmp_path, "x = None\n" + body, py_parser)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    optional = payload_type(tmp_path)
+    proc = build(tmp_path, "x = 0\n" + body, py_parser)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert optional == payload_type(tmp_path), "same stores, same slot as an unannotated global"
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_an_optional_global_stored_a_plus_one_keeps_the_wide_value(tmp_path, py_parser):
+    proc = build(tmp_path, "x = None\ndef setup(a: uint8):\n    global x\n    x = a + 1\n"
+                 "def use():\n    if x is not None:\n        PORTB.value = x\nsetup(PORTB.value)\nuse()\n", py_parser)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert payload_type(tmp_path) == 2, "uint16: 255 + 1 must read 256, not 0"
+
+
 @pytest.mark.parametrize("py_parser", FRONTENDS)
 def test_a_global_that_only_holds_numbers_still_compiles(tmp_path, py_parser):
     proc = build(tmp_path, "x = 0\ndef setup(a: uint8):\n    global x\n    x = a + 1\n"
