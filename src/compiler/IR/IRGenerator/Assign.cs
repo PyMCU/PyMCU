@@ -3342,6 +3342,33 @@ public partial class IRGenerator
         RejectAssignmentToAMethod(memExpr2);
         NoteFieldStore(memExpr2, stmt.Value, value);
 
+        // `m.x = v` / `import m as q; q.x = v`: a store into another module's global. It fell
+        // through to the field-store tracking below, which recorded the value as a constant and
+        // emitted nothing, so the module's own functions kept reading the old value.
+        if (memExpr2.Object is VariableExpr storeMod && modules.ContainsKey(storeMod.Name)
+            && (InstanceClassOfName(storeMod.Name) == null
+                ? !LocalScopeBinds(storeMod.Name)
+                : NamesAModuleMember(storeMod.Name, memExpr2.Member)))
+        {
+            string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
+                ? storeReal.Replace('.', '_') : storeMod.Name;
+            string storeKey = storeBase + "_" + memExpr2.Member;
+            if (mutableGlobals.TryGetValue(storeKey, out var storeType)
+                && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey)
+                && value is Constant or Variable or Temporary)
+            {
+                Emit(new Copy(value, new Variable(storeKey, storeType)));
+                constantVariables.Remove(storeKey);
+                return;
+            }
+            if (globals.ContainsKey(storeKey) || floatModuleConstants.ContainsKey(storeKey))
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is a compile-time constant of module '{storeBase}', "
+                    + "so a store from another module would change nothing the module's own code reads. "
+                    + "Assign it inside the module that defines it, or give it a value that changes "
+                    + "at run time.", memExpr2);
+        }
+
         // RFC 0009: an Optional field is phase 2 -- a field store that kept only the
         // payload would drop the tag silently, so the unnarrowed case refuses by name.
         // A union field DOES carry a tag byte, so the store below keeps it honest.
@@ -7956,6 +7983,15 @@ public partial class IRGenerator
     {
         var objVal = VisitExpression(mem.Object);
         string? baseName = objVal is Variable v ? v.Name : (objVal is Temporary t ? t.Name : "");
+
+        // `import m as q` then `q.L[i] = v`: the module's own array is filed under the real
+        // module name, the same resolution the plain read `q.L` applies (VisitMemberAccess).
+        if (mem.Object is VariableExpr aliasVe && modules.ContainsKey(aliasVe.Name)
+            && (InstanceClassOfName(aliasVe.Name) == null
+                ? !LocalScopeBinds(aliasVe.Name)
+                : NamesAModuleMember(aliasVe.Name, mem.Member))
+            && TryImportedAlias(aliasVe.Name, out var aliasMod) && aliasMod != null)
+            baseName = aliasMod.Replace('.', '_');
 
         // RFC 0001 Model A (factory handle) / RFC 0015: a single-field class whose one
         // field is a buffer collapses `self` to that field's own pointer value -- there is
