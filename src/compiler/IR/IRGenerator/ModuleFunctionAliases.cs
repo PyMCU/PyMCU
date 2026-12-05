@@ -69,7 +69,7 @@ public partial class IRGenerator
                     aliases[tv.Name] = sv.Name;
             if (aliases.Count == 0) continue;
 
-            foreach (var fn in ast.Functions)
+            foreach (var fn in AllDefs(ast))
             {
                 var globalsHere = TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>()
                     .SelectMany(g => g.Names).Where(aliases.ContainsKey).ToHashSet();
@@ -95,5 +95,26 @@ public partial class IRGenerator
             }
             foreach (var (n, f) in aliases) moduleFnAliases[prefix + n] = prefix + f;
         }
+    }
+
+    /// Every def the file holds at any depth: top-level functions, methods of classes (nested
+    /// classes included) and defs nested in another def. Each is checked on its own body.
+    private static IEnumerable<FunctionDef> AllDefs(ProgramNode ast)
+    {
+        var seen = new HashSet<FunctionDef>(ReferenceEqualityComparer.Instance);
+        var found = new List<FunctionDef>();
+        void Visit(IEnumerable<Statement> body)
+        {
+            foreach (var st in TypeInference.WalkStatements(body))
+                switch (st)
+                {
+                    case FunctionDef fd when seen.Add(fd): found.Add(fd); Visit(fd.Body.Statements); break;
+                    case ClassDef cd: Visit(new[] { cd.Body }); break;
+                }
+        }
+        foreach (var fn in ast.Functions)
+            if (seen.Add(fn)) { found.Add(fn); Visit(fn.Body.Statements); }
+        Visit(ast.GlobalStatements);
+        return found;
     }
 }

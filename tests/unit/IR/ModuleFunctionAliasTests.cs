@@ -130,4 +130,27 @@ public class ModuleFunctionAliasTests
         Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from ma import cb\ncb()\n",
             ("ma", "def h1():\n    pass\ncb = h1\n")));
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodOrANestedClassMethodThatReBindsTheNameIsRefused(bool cpython)
+    {
+        foreach (var cls in new[]
+        {
+            "class C:\n    def m(self):\n        global cb\n        cb = h1\n",
+            "class C:\n    class D:\n        def m(self):\n            global cb\n            cb = h1\n",
+        })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "cb = h2\n" + cls + "cb()\n"));
+            Assert.Contains("bound to the function 'h2' at compile time", ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlineDefNestedInAnotherDefThatReBindsTheNameIsRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from pymcu.types import inline\n" + Fns
+            + "cb = h2\n@inline\ndef outer():\n    @inline\n    def inner():\n        global cb\n        cb = h1\n"
+            + "    inner()\nouter()\ncb()\n"));
+        Assert.Contains("bound to the function 'h2' at compile time", ex.Message);
+    }
 }
