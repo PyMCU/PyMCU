@@ -5,21 +5,22 @@ namespace PyMCU.IR.IRGenerator;
 public partial class IRGenerator
 {
     /// <summary>
-    /// A module global holds ONE kind of value here: a number slot, or an Optional the program
-    /// declared. `x = 0` at module level with `global x; x = None` in a function (or the other way
-    /// round), and a tuple or list assigned to a global that holds numbers elsewhere, were lowered
-    /// by dropping the assignment, so the program kept the other value and every test of it
-    /// answered for a state the program never reaches. The scan finds the mix up front and refuses
-    /// it where the odd assignment is written; a flag beside the value is the form that compiles.
+    /// A module global that is None on one path and a number on another, and that more than one
+    /// frame touches, is an optional module global: it keeps a tag byte beside its payload that
+    /// every function shares (OptionalGlobals.cs). `x = 0` at module level with `global x; x = None`
+    /// in a function, the other way round, a declared `x: Optional[uint8]` that a function assigns,
+    /// and a store under a condition that a def tests, were lowered by dropping the assignment, so
+    /// the program kept the other value and every test of it answered for a state the program
+    /// never reaches. The scan finds them up front and registers them; it refuses where written
+    /// what has no tag slot (a float, str, tuple, list or instance next to a None) and the module-
+    /// only `x = None` ... `x = 5` that is not declared Optional.
     /// At the module's top level a direct literal store is classified; any other store there (one
-    /// under an `if`, a loop or a `try`, or one of a value the compiler cannot fold) is classified
-    /// like a function's store, but only for a name some def reads or assigns: the module's own
-    /// flow carries the None state of a name no other frame sees. A store inside a function that
-    /// declares the name `global` is classified further: a call to a function of this file reads
-    /// its return shape (no value, a value or None, a number), and any other value is "some
-    /// value". So `x = None` at module level with `global x; x = y + 1` in a function is
-    /// refused too: the `is None` test folded for the module-level None and answered for it
-    /// after the function had run.
+    /// under an `if`, a loop or a `try`) is classified like a function's store, but only for a name
+    /// some def reads or assigns: the module's own flow carries the None state of a name no other
+    /// frame sees, and a straight-line store is ordered with the rest of the module's code. A
+    /// store inside a function that declares the name `global`, or `m.x = ...` from another module,
+    /// is classified further: a call to a function of this file reads its return shape (no value,
+    /// a value or None, a number), and any other value is "some value" the store site checks.
     /// </summary>
     private void RefuseMixedKindModuleGlobals(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> modules)
     {
