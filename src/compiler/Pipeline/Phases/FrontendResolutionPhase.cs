@@ -104,6 +104,8 @@ public class FrontendResolutionPhase(
                     if (StarImportExpander.IsStar(imp)
                         && context.NamedModules.TryGetValue(imp.ModuleName, out var loaded))
                         StarImportExpander.Expand(imp, loaded);
+                    else if (imp.WasStarImport && context.NamedModules.TryGetValue(imp.ModuleName, out var expanded))
+                        StarImportExpander.Refresh(imp, expanded);
 
                     if (processedModules.Contains(imp.ModuleName)) continue;
 

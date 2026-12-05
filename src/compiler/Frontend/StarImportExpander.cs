@@ -44,14 +44,26 @@ public static class StarImportExpander
         if (!IsStar(imp)) return;
 
         imp.Symbols.Clear();
-        imp.Symbols.AddRange(ExportedNames(module));
+        imp.Symbols.AddRange(ExportedNames(module, includeImports: true));
         imp.WasStarImport = true;
+    }
+
+    /// <summary>
+    /// Adds what <paramref name="module"/> offers now to an already-expanded star. The first
+    /// expansion ran on the module as loaded, before its compile-time branches were taken, so a
+    /// name it imports inside one (`if __CHIP__.name == ...: from x import f`) was not offered yet.
+    /// </summary>
+    public static void Refresh(ImportStmt imp, ProgramNode module)
+    {
+        if (!imp.WasStarImport) return;
+        foreach (var n in ExportedNames(module, includeImports: true))
+            if (!imp.Symbols.Contains(n)) imp.Symbols.Add(n);
     }
 
     /// <summary>
     /// The names `from module import *` binds, in source order and without duplicates.
     /// </summary>
-    public static List<string> ExportedNames(ProgramNode module)
+    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false)
     {
         var declared = DeclaredAll(module);
         if (declared != null) return declared;
@@ -80,6 +92,19 @@ public static class StarImportExpander
                 case AnnAssign ann: Add(ann.Target); break;
                 case AssignStmt { Target: VariableExpr v }: Add(v.Name); break;
             }
+        }
+
+        // A name the module imports is part of what it offers, as in Python, when the module is a
+        // dispatcher whose surface IS what it imports (the PIC UART facades pick the chip's
+        // entry points in a compile-time `if`). Only a `from` import of another module counts;
+        // pymcu.types is left out, because its names are already bound to the same thing in
+        // every file and re-binding them from here could only shadow the importer's own.
+        foreach (var imp in includeImports ? module.Imports : new List<ImportStmt>())
+        {
+            if (imp.Symbols.Count == 0 || imp.ModuleName == "pymcu.types" || imp.ModuleName == "pymcu.chips")
+                continue;
+            foreach (var sym in imp.Symbols)
+                if (sym != Star) Add(imp.Aliases.TryGetValue(sym, out var alias) ? alias : sym);
         }
 
         return names;

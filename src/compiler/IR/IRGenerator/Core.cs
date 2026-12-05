@@ -4164,10 +4164,7 @@ public partial class IRGenerator
         // The flat table is the union of every file's imports: a module that did not import the
         // name has no binding for it, whatever another module imported under that spelling.
         string owner = LexicalModulePrefix();
-        // A star import is expanded from the names the exporter's own tree shows, which misses what
-        // it re-exports from a conditional import: such a module keeps the flat table.
         if (owner.Length > 0 && importedAliases.TryGetValue(name, out var flat)
-            && !ModuleHasStarImport(owner)
             && !(perModuleImportedAliases.TryGetValue(owner, out var ownerTable) && ownerTable.ContainsKey(name))
             && !(flat != null && (flat == "pymcu.arena"
                  || (flat.StartsWith("pymcu.", StringComparison.Ordinal) && CompilerNamedCallees.Contains(name)))))
@@ -4176,15 +4173,6 @@ public partial class IRGenerator
             return false;
         }
         return importedAliases.TryGetValue(name, out mod);
-    }
-
-    private HashSet<string>? _starImportingPrefixes;
-
-    private bool ModuleHasStarImport(string prefix)
-    {
-        _starImportingPrefixes ??= importedModuleAsts.Where(kv => kv.Value.Imports.Any(i => i.WasStarImport))
-            .Select(kv => kv.Key.Replace('.', '_') + "_").ToHashSet();
-        return _starImportingPrefixes.Contains(prefix);
     }
 
     private Dictionary<string, List<string>>? _prefixesBySourcePath;
