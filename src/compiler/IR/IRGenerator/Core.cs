@@ -1927,6 +1927,8 @@ public partial class IRGenerator
                     astToCanonicalPrefix.TryGetValue(modAst, out var dp) ? dp : "", modAst.GlobalStatements);
         }
 
+        RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
+
         var lowered = new Function?[functionsToCompile.Count];
         var lowerOrder = new List<int>(functionsToCompile.Count);
         var initFirst = new List<int>();

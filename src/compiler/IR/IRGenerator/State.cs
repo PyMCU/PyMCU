@@ -518,6 +518,16 @@ public partial class IRGenerator
     private HashSet<string> reassignedGlobals = new();
     private HashSet<string> functionWrittenGlobals = new();
 
+    // Module globals that are None on one path and a number on another AND that more than one
+    // frame reads or writes. Key: the storage key (module prefix + name). Each carries a tag byte
+    // beside its payload, shared by every function: `<key>$tag` holds the union-member index.
+    // Empty for every program that has none, which is what keeps those programs' IR unchanged.
+    private sealed record OptionalGlobal(string Prefix, string Name, List<string> Members, bool Declared, DataType Width);
+    private readonly Dictionary<string, OptionalGlobal> optionalModuleGlobals = new();
+    private readonly List<(ProgramNode Ast, string Name, List<string>? Declared, DataType Width)> pendingOptionalGlobals = new();
+    private bool IsTaggedGlobalKey(string? key) =>
+        key != null && optionalModuleGlobals.Count > 0 && optionalModuleGlobals.ContainsKey(key);
+
     // Constructor calls whose RESULT is held in a field that some method writes through, and
     // which have no name of their own: the inner call of `obj = Outer(Inner(0))`. The scan pass
     // can see that `Outer.go()` writes `inner_v`, but the instance holding that `v` is not named

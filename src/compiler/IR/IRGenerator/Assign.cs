@@ -2710,7 +2710,7 @@ public partial class IRGenerator
             floatConstantVariables.Remove(rebindQ);
             if (value is NoneVal)
             {
-                noneValuedNames.Add(rebindQ);
+                NoteNoneValued(rebindQ);
                 return;
             }
             noneValuedNames.Remove(rebindQ);
@@ -2884,7 +2884,7 @@ public partial class IRGenerator
                 // `w = alarm.wake_alarm`: a module global or a field the marks call None.
                 || (stmt.Value is MemberAccessExpr && IsNoneValued(stmt.Value, bareNameFallback: false)))
             {
-                if (!IsTaggedGlobalKey(noneTgt.Name)) noneValuedNames.Add(noneTgt.Name);
+                NoteNoneValued(noneTgt.Name);
             }
             else if (value is not NoneVal) noneValuedNames.Remove(noneTgt.Name);
         }
@@ -7425,10 +7425,10 @@ public partial class IRGenerator
                     $"None is not a value of type {stmt.VarType}; None is only valid for " +
                     "comparisons (is/== None) and optional reference parameters",
                     stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
-            string qn = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + stmt.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + stmt.Name : stmt.Name);
-            noneValuedNames.Add(qn);
+            // The key every other binding of this name writes: a module-level declaration binds
+            // the module global of the same name, not a `main.x` that nothing reads.
+            string qn = QualifyBoundName(stmt.Name);
+            NoteNoneValued(qn);
             if (stmt.UnionMembers != null)
             {
                 Variable tagVar = TagStorageFor(qn);

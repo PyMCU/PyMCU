@@ -453,7 +453,8 @@ public partial class IRGenerator
     private void MarkOptionalNone(string storageName)
     {
         narrowedOptionals.Remove(storageName);
-        noneValuedNames.Add(storageName);
+        // A module global another function may rewrite is never None at compile time.
+        NoteNoneValued(storageName);
     }
 
     // ── the decision-2 gate ─────────────────────────────────────────────────
@@ -2230,7 +2231,7 @@ public partial class IRGenerator
     {
         if (e == null) return null;
         if (OptionalKeyOfExpr(e) is not { } key) return null;
-        if (narrowedOptionals.ContainsKey(key) || noneValuedNames.Contains(key)) return null;
+        if ((narrowedOptionals.ContainsKey(key) && !IsTaggedGlobalKey(key)) || noneValuedNames.Contains(key)) return null;
         if (!optionalTagSlots.TryGetValue(key, out var tag)) return null;
         if (!optionalMembersByName.TryGetValue(key, out var members) || members.Count == 0)
             return null;
@@ -2566,7 +2567,7 @@ public partial class IRGenerator
                 if (idx == NoneIndex(isa.members))
                 {
                     narrowedOptionals.Remove(isa.key);
-                    noneValuedNames.Add(isa.key);
+                    NoteNoneValued(isa.key);
                 }
                 else
                 {
@@ -2582,7 +2583,7 @@ public partial class IRGenerator
             if (proveNone)
             {
                 narrowedOptionals.Remove(subj.key);
-                noneValuedNames.Add(subj.key);
+                NoteNoneValued(subj.key);
             }
             else if (optionalMembersByName.TryGetValue(subj.key, out var sm))
             {
@@ -3765,7 +3766,9 @@ public partial class IRGenerator
 
         string? vName = optV is Variable vv ? vv.Name
             : optV is Temporary tv ? tv.Name : null;
-        if (vName != null && narrowedOptionals.ContainsKey(vName))
+        // A narrowing never decides the test of a global another frame may rewrite: an ISR or a
+        // callee can store None between the proof and the test.
+        if (vName != null && narrowedOptionals.ContainsKey(vName) && !IsTaggedGlobalKey(vName))
             return new Constant(isIs ? 0 : 1);
         int noneIdx = NoneIndexOfVal(optV);
         if (noneIdx < 0)

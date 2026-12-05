@@ -23,14 +23,26 @@ public partial class IRGenerator
     /// </summary>
     private void RefuseMixedKindModuleGlobals(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> modules)
     {
+        pendingOptionalGlobals.Clear();
+        optionalModuleGlobals.Clear();
         foreach (var (module, ast) in modules.Select(kv => (kv.Key, kv.Value)).Prepend((null!, mainAst)))
         {
             var annotated = new Dictionary<string, string>();
+            var annotatedMembers = new Dictionary<string, List<string>>();
+            var annotatedInit = new Dictionary<string, Expression?>();
             foreach (var st in ast.GlobalStatements)
                 switch (st)
                 {
-                    case AnnAssign a: annotated[a.Target] = a.UnionMembers != null ? "Optional[" + a.Annotation + "]" : a.Annotation; break;
-                    case VarDecl d: annotated[d.Name] = d.UnionMembers != null ? "Optional[" + d.VarType + "]" : d.VarType; break;
+                    case AnnAssign a:
+                        annotated[a.Target] = a.UnionMembers != null ? "Optional[" + a.Annotation + "]" : a.Annotation;
+                        if (a.UnionMembers != null) annotatedMembers[a.Target] = a.UnionMembers;
+                        annotatedInit[a.Target] = a.Value;
+                        break;
+                    case VarDecl d:
+                        annotated[d.Name] = d.UnionMembers != null ? "Optional[" + d.VarType + "]" : d.VarType;
+                        if (d.UnionMembers != null) annotatedMembers[d.Name] = d.UnionMembers;
+                        annotatedInit[d.Name] = d.Init;
+                        break;
                 }
             var topDefs = ast.Functions.GroupBy(f => f.Name)
                 .Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
@@ -59,6 +71,30 @@ public partial class IRGenerator
                 foreach (var v in nodes.OfType<VariableExpr>())
                     if (!bound.Contains(v.Name)) seenByDef.Add(v.Name);
             }
+            // What the payload slot of a name that may be None has to hold, from every number it is
+            // stored: the range of the literals, the declared type of a call, or "unknown" (a value
+            // computed at run time, which takes the widest slot).
+            var evidence = new Dictionary<string, WidthEvidence>();
+            void NoteWidthEvidence(string name, Expression? value)
+            {
+                if (!evidence.TryGetValue(name, out var e)) evidence[name] = e = new WidthEvidence();
+                switch (value)
+                {
+                    case IntegerLiteral il: e.Lo = Math.Min(e.Lo, il.Value); e.Hi = Math.Max(e.Hi, il.Value); break;
+                    case BooleanLiteral: e.Hi = Math.Max(e.Hi, 1); break;
+                    case FloatLiteral: e.Float = true; break;
+                    case UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral nl }: e.Lo = Math.Min(e.Lo, -nl.Value); break;
+                    case UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: FloatLiteral }: e.Float = true; break;
+                    case CallExpr { Callee: VariableExpr { Name: var fnName } }
+                        when topDefs.TryGetValue(fnName, out var callee) && ReturnShape(callee) == 'D'
+                            && DataTypeExtensions.StringToDataType(callee.ReturnType ?? "") is
+                                (DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32) and var rt:
+                        e.Calls.Add(rt); break;
+                    case CallExpr { Callee: VariableExpr { Name: var fn2 } }
+                        when topDefs.TryGetValue(fn2, out var callee2) && callee2.ReturnType == "float": e.Float = true; break;
+                    default: e.Unknown = true; break;
+                }
+            }
             void Site(string name, Expression? value, Statement at, bool inFunction, bool deep = false, bool classify = false)
             {
                 char k = value switch
@@ -81,6 +117,7 @@ public partial class IRGenerator
                         _ => 'V',
                     };
                 if (k == '?') return;
+                if (k is 'D' or 'V' or 'O') NoteWidthEvidence(name, value);
                 if (!sites.TryGetValue(name, out var l)) sites[name] = l = new();
                 l.Add((k, at, inFunction, deep));
             }
@@ -138,15 +175,41 @@ public partial class IRGenerator
                         + "state is not shared between functions here, so this store would be dropped and `is None` "
                         + "tests would not see it. Keep a flag beside the value (`" + name + "_set = False`), or "
                         + "a sentinel value the program never stores, and test that instead.", inFn.At));
-                // The same for a store at the module's top level that the compiler cannot fold: the
-                // module's flow knows the tag, the function that reads the name does not.
-                if (optional && list.FirstOrDefault(s => s.Deep) is { At: not null } deepSite)
-                    throw InModule(module, UserError(
-                        $"'{name}' is declared Optional and assigned here from a value the compiler cannot fold "
-                        + "or under a condition, and a function reads it: the None state kept at module level is "
-                        + "not shared with that function, so its `is None` test would answer for a store this "
-                        + "one may have replaced. Keep a flag beside the value (`" + name + "_set = False`), or "
-                        + "a sentinel value the program never stores, and test that instead.", deepSite.At));
+                // A name that is None on one path and a number on another, and that a def reads,
+                // keeps a tag byte beside its payload that every function sees.
+                bool crossFrame = seenByDef.Contains(name);
+                annotatedInit.TryGetValue(name, out var declInit);
+                bool declaredValue = optional && declInit is not (null or NoneLiteral);
+                bool hasNone = optional || list.Any(s => s.Kind == 'N');
+                bool hasValue = declaredValue || list.Any(s => s.Kind is 'D' or 'V' or 'O');
+                bool sequence = list.Any(s => s.Kind == 'S');
+                if (crossFrame && hasNone && hasValue && !sequence && list.Any(s => s.Deep) && !list.Any(s => s.InFunction))
+                {
+                    annotatedMembers.TryGetValue(name, out var declMembers);
+                    bool numeric = declMembers == null || declMembers.Where(m => m != "None")
+                        .All(m => m == "bool" || DataTypeExtensions.StringToDataType(m)
+                            is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16
+                            or DataType.UINT32 or DataType.INT32);
+                    var ev = evidence.TryGetValue(name, out var evv) ? evv : new WidthEvidence();
+                    if (!numeric || ev.Float)
+                    {
+                        // Only a store the module's own flow cannot see is a problem: the others keep
+                        // the machinery a local optional uses.
+                        if (list.FirstOrDefault(s => s.InFunction || s.Deep) is { At: not null } far)
+                            throw InModule(module, UserError(
+                                $"'{name}' can be None and is assigned here from another function (or from a value "
+                                + "the compiler cannot fold), and only an integer or bool module global can be None "
+                                + "and be shared between functions: a float, str, tuple, list, bytearray or instance "
+                                + "has no tag slot beside it. Use a separate name for the value, or keep a flag "
+                                + $"beside it (`{name}_set = False`) and test that.", far.At));
+                    }
+                    else
+                    {
+                        var payload = declMembers != null ? UnionPayloadType(declMembers) : PayloadWidth(ev);
+                        pendingOptionalGlobals.Add((ast, name, declMembers, payload));
+                        continue;
+                    }
+                }
                 bool number = list.Any(s => s.Kind == 'D');
                 // None here and a value of any kind elsewhere: the same mix, with no number to name.
                 bool value = list.Any(s => s.Kind is 'V' or 'O');
@@ -179,6 +242,30 @@ public partial class IRGenerator
                 }
             }
         }
+    }
+
+    /// The narrowest slot that holds every number a name that may be None is stored: its literals
+    /// by range, its calls by declared type, and the widest slot when any store is computed.
+    private sealed class WidthEvidence
+    {
+        public long Lo, Hi;
+        public bool Unknown, Float;
+        public List<DataType> Calls = new();
+    }
+
+    private static DataType PayloadWidth(WidthEvidence e)
+    {
+        if (e.Unknown) return DataType.INT32;
+        DataType w = e.Lo >= 0
+            ? (e.Hi <= 255 ? DataType.UINT8 : e.Hi <= 65535 ? DataType.UINT16 : DataType.UINT32)
+            : (e.Lo >= -128 && e.Hi <= 127 ? DataType.INT8 : e.Lo >= -32768 && e.Hi <= 32767 ? DataType.INT16 : DataType.INT32);
+        foreach (var c in e.Calls)
+        {
+            if (c.SizeOf() > w.SizeOf()) w = c;
+            else if (c.SizeOf() == w.SizeOf() && c != w)
+                w = w.SizeOf() >= 4 ? DataType.INT32 : (w.SizeOf() == 2 ? DataType.INT32 : DataType.INT16);
+        }
+        return w;
     }
 
     /// <summary>

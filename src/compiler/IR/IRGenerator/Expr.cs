@@ -110,7 +110,7 @@ public partial class IRGenerator
             // is re-stamped below, and the scalar-view mask the same.
             ForgetBindingFacts(walrus.VarName);
             if (walrus.Value is NoneLiteral || IsNoneValued(walrus.Value))
-                noneValuedNames.Add(key);
+                NoteNoneValued(key);
             else if (rhs is not NoneVal) noneValuedNames.Remove(key);
             // A walrus rebinds its own name, so whichever of "proven scalar" / "is a
             // buffer" an EARLIER binding left behind must go first (PyMCU-review round
@@ -1455,6 +1455,9 @@ public partial class IRGenerator
         }
 
         if (e is not VariableExpr ve) return false;
+
+        // An optional module global is never None at compile time: another frame may rewrite it.
+        if (optionalModuleGlobals.Count > 0 && IsTaggedGlobalKey(OptionalKeyOf(ve.Name))) return false;
 
         string q = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name
