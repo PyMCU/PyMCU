@@ -93,4 +93,21 @@ public class StoredModuleListWidthTests
     public void ALoopVariableOfALargeRangeGivesAWideElement(bool cpython) =>
         Assert.Equal(DataType.UINT16, ElemOf(
             "L = [1, 2, 3]\ndef f():\n    for i in range(1000):\n        L[0] = i\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ASwapOfTheListsOwnElementsKeepsTheLiteralWidth(bool cpython)
+    {
+        Assert.Equal(DataType.UINT8, ElemOf("L = [7, 8]\ndef f():\n    L[0], L[1] = L[1], L[0]\n" + Tail, cpython));
+        Assert.Equal(DataType.UINT8, ElemOf("L = [7, 8]\ndef f():\n    t = L[1]\n    L[1] = L[0]\n    L[0] = t\n" + Tail, cpython));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnElementOfAnAnnotatedArrayContributesItsDeclaredType(bool cpython) =>
+        Assert.Equal(DataType.UINT16, ElemOf(
+            "M: uint16[2] = [1, 2]\nL = [1, 2, 3]\ndef f():\n    L[0] = M[1]\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ArithmeticOnTheListsOwnElementIsUnknownWidth(bool cpython) =>
+        Assert.Equal(DataType.INT32, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    L[0] = L[1] + 1\n" + Tail, cpython));
 }

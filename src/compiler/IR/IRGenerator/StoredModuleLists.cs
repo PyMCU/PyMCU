@@ -108,6 +108,28 @@ public partial class IRGenerator
                         return Known(f.Name) ?? (fnRet.TryGetValue(f.Name, out var rt) ? Known(rt) : null);
                     case IndexExpr { Target: VariableExpr iv } when candidates.ContainsKey((key, iv.Name)):
                         return DataType.VOID;
+                    case IndexExpr { Target: VariableExpr tv } when scopeLocals.Contains(tv.Name)
+                            && localValues.TryGetValue(tv.Name, out var tvals) && tvals.All(x => x is TupleExpr):
+                    {
+                        // An element of a local tuple (the temp a multiple assignment `L[0], L[1] = L[1], L[0]`
+                        // is rewritten through) is as wide as the widest member of every tuple bound to it.
+                        DataType acc = DataType.VOID;
+                        foreach (var el in tvals.SelectMany(x => ((TupleExpr)x!).Elements))
+                        {
+                            if (TypeOf(el) is not { } et) return null;
+                            if (et != DataType.VOID) acc = acc == DataType.VOID ? et : DataTypeExtensions.GetPromotedType(acc, et);
+                        }
+                        return acc;
+                    }
+                    case IndexExpr { Target: VariableExpr av }:
+                    {
+                        // An element of an annotated array or list is its declared element type.
+                        string? ann = scope.TryGetValue(av.Name, out var sa) ? sa
+                            : !scopeLocals.Contains(av.Name) && modTypes.TryGetValue(av.Name, out var ma) ? ma : null;
+                        int lb = ann?.IndexOf('[') ?? -1;
+                        if (ann == null || lb < 0 || !ann.EndsWith(']')) return null;
+                        return Known(ann.StartsWith("list[", StringComparison.Ordinal) ? ann[5..^1] : ann[..lb]);
+                    }
                     case TernaryExpr t:
                         return TypeOf(t.TrueVal) is { } ta && TypeOf(t.FalseVal) is { } tb
                             ? DataTypeExtensions.GetPromotedType(ta, tb) : null;
@@ -119,7 +141,8 @@ public partial class IRGenerator
                         }
                         catch (Exception) { }
                         if (TypeOf(b.Left) is not { } l || TypeOf(b.Right) is not { } r) return null;
-                        if (l == DataType.VOID || r == DataType.VOID) return l == DataType.VOID ? r : l;
+                        // The read of the list's own element in arithmetic (`L[1] + 1`) is as wide as the sum.
+                        if (l == DataType.VOID || r == DataType.VOID) return null;
                         var pt = DataTypeExtensions.GetPromotedType(l, r);
                         return b.Op is Frontend.BinaryOp.Add or Frontend.BinaryOp.Sub or Frontend.BinaryOp.Mul
                             or Frontend.BinaryOp.LShift ? Bump(pt) : pt;
@@ -143,7 +166,7 @@ public partial class IRGenerator
                     {
                         bool simple = x is IntegerLiteral or FloatLiteral or BooleanLiteral
                             or UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral or FloatLiteral }
-                            or CallExpr { Callee: VariableExpr }
+                            or CallExpr { Callee: VariableExpr } or IndexExpr { Target: VariableExpr }
                             || x is VariableExpr xv && xv.Name != name;
                         if (!simple || TypeOf(x!) is not { } t) return null;
                         if (t != DataType.VOID) acc = acc == DataType.VOID ? t : DataTypeExtensions.GetPromotedType(acc, t);
@@ -259,7 +282,9 @@ public partial class IRGenerator
                             break;
                         case TupleUnpackStmt u:
                             local.UnionWith(u.Targets);
-                            foreach (var t in u.Targets) Value(t, null);
+                            for (int ti = 0; ti < u.Targets.Count; ti++)
+                                Value(u.Targets[ti], u.Value is TupleExpr ut && u.StarredIndex < 0
+                                    && ut.Elements.Count == u.Targets.Count ? ut.Elements[ti] : null);
                             break;
                         case WithStmt w: local.Add(w.AsName); Value(w.AsName, null); break;
                         case FunctionDef nested: local.Add(nested.Name); break;
