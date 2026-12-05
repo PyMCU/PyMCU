@@ -247,7 +247,10 @@ public partial class IRGenerator
                 : ModuleFnAlias(varE.Name) is { } moduleBoundFn
                   && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
                     ? moduleBoundFn
-                    : ResolveCallee(varE.Name);
+                    : ImportedModuleFnAlias(varE.Name) is { } importedBoundFn
+                      && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
+                        ? importedBoundFn
+                        : ResolveCallee(varE.Name);
         }
         else if (expr.Callee is MemberAccessExpr memC)
         {
@@ -1730,6 +1733,16 @@ public partial class IRGenerator
                 throw UserError($"'{shown}' is runtime reflection, which PyMCU does not support " +
                                 "(attributes are resolved at compile time); access the attribute directly, " +
                                 "or dispatch on an explicit type-tag field", expr.Callee);
+
+            // `if c: cb = h1` / `else: cb = h2` at module level, where the condition is not known at
+            // compile time: the name is bound to one function or the other when the program runs.
+            if (expr.Callee is VariableExpr condVe
+                && ModuleScopedKey(condVe.Name, moduleFnAliasesByRuntimeCondition.Contains) != null)
+                throw UserError(
+                    $"'{condVe.Name}' is bound to different functions depending on a run-time condition, so "
+                    + "a call through it is not resolved at compile time. Make the condition a compile-time "
+                    + "constant (a module name assigned a literal once), or keep the choice in a variable "
+                    + "and branch on it at the call (`if sel == 1: h1()`).", expr.Callee);
 
             // The name came from an import, so the module is known and so are its exports:
             // "(typo, or a missing import?)" sends the reader to check an import that is right

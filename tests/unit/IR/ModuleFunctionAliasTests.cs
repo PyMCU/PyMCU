@@ -125,10 +125,11 @@ public class ModuleFunctionAliasTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void ImportingTheBoundNameIsRefusedNotCalledThroughTheWrongFile(bool cpython)
+    public void ImportingTheBoundNameCallsTheFunctionOfTheFileThatBoundIt(bool cpython)
     {
-        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from ma import cb\ncb()\n",
-            ("ma", "def h1():\n    pass\ncb = h1\n")));
+        var ir = Gen(cpython, "from ma import cb\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n",
+            ("ma", "def h1():\n    pass\ncb = h1\n"));
+        Assert.Equal(new[] { "ma_h1" }, CalleesOf(ir, "other"));
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -152,5 +153,35 @@ public class ModuleFunctionAliasTests
             + "cb = h2\n@inline\ndef outer():\n    @inline\n    def inner():\n        global cb\n        cb = h1\n"
             + "    inner()\nouter()\ncb()\n"));
         Assert.Contains("bound to the function 'h2' at compile time", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnIfThatFoldsBindsTheNameToTheArmItTakes(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "SEL = 1\nif SEL:\n    cb = h1\nelse:\n    cb = h2\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n");
+        Assert.Equal(new[] { "h1" }, CalleesOf(ir, "other"));
+        ir = Gen(cpython, Fns + "SEL = 2\nif SEL == 1:\n    cb = h1\nelif SEL == 2:\n    cb = h2\nelse:\n    cb = h1\n"
+            + "def other():\n    cb()\ndef main():\n    other()\nmain()\n");
+        Assert.Equal(new[] { "h2" }, CalleesOf(ir, "other"));
+        ir = Gen(cpython, Fns + "SEL = 0\nif SEL:\n    cb = h1\nelse:\n    cb = h2\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n");
+        Assert.Equal(new[] { "h2" }, CalleesOf(ir, "other"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnIfThatDoesNotFoldIsRefusedWithTheTrueReason(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "from pymcu.chips.atmega328p import PORTB\n" + Fns
+            + "if PORTB.value:\n    cb = h1\nelse:\n    cb = h2\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n"));
+        Assert.Contains("depending on a run-time condition", ex.Message);
+        Assert.DoesNotContain("undefined function", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANameBoundInAnImportedModuleIsCalledThroughTheImport(bool cpython)
+    {
+        var ir = Gen(cpython, "from ma import cb\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n",
+            ("ma", "n: uint8 = 0\ndef h2():\n    global n\n    n = 2\ncb = h2\n"));
+        Assert.Equal(new[] { "ma_h2" }, CalleesOf(ir, "other"));
     }
 }
