@@ -87,6 +87,18 @@ public partial class IRGenerator
         return moduleConstLists.ContainsKey(name) ? name : null;
     }
 
+    /// A list literal fixed while compiling: a name bound to one, or a module's top-level one
+    /// reached by name or as `module.L`.
+    private bool IsCompileTimeList(Expression e)
+    {
+        if (ResolveConstSequenceExpr(e) != null) return true;
+        if (e is VariableExpr v) return !LocalScopeBinds(v.Name) && ModuleConstListKey(v.Name) != null;
+        return e is MemberAccessExpr { Object: VariableExpr m } ma
+            && moduleConstLists.ContainsKey(
+                (TryImportedAlias(m.Name, out var real) && real != null ? real : m.Name).Replace('.', '_')
+                + "_" + ma.Member);
+    }
+
     private List<int>? ModuleConstListValues(string name)
         => ModuleConstListKey(name) is { } key ? moduleConstLists[key] : null;
 

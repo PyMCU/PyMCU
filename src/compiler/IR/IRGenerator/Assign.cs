@@ -5327,8 +5327,20 @@ public partial class IRGenerator
     private readonly HashSet<IndexExpr> writtenSubscripts = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The subscript targets of every `x[i] = v` and `x[i] += v` the source files wrote.</summary>
+    /// The names `extend()` is called on anywhere in the program, as a statement.
+    private readonly HashSet<string> extendedNames = new();
+
+    /// What to add to a constant-index range error on a list the program extends somewhere: the
+    /// size seen here is the one the lowering has reached, and an extend lowered later (another
+    /// module's top level, a function not yet reached) has not been counted.
+    private string ExtendNote(string name) => !extendedNames.Contains(name) ? "" :
+        $". '{name}' is grown by an extend() elsewhere in the program, and the size known here is the one "
+        + "reached so far in lowering order, so a read of an element that extend adds is refused. "
+        + $"Declare the final size ('{name}: uint8[N] = [...]') or read it after the extend in the same module";
+
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
+        extendedNames.Clear();
         void Walk(IEnumerable<Statement> body)
         {
             foreach (var st in PyMCU.Frontend.TypeInference.WalkStatements(body))
@@ -5336,6 +5348,9 @@ public partial class IRGenerator
                 {
                     case AssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
                     case AugAssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "extend" } em } }:
+                        extendedNames.Add(em.Object is VariableExpr ev ? ev.Name
+                            : em.Object is MemberAccessExpr eam ? eam.Member : ""); break;
                     case FunctionDef fd: Walk(fd.Body.Statements); break;
                     case ClassDef cd: Walk(new[] { cd.Body }); break;
                 }
