@@ -967,12 +967,18 @@ public partial class IRGenerator
         // The scan names classes bare; the generator may prefix them with the module's.
         if (!string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal))
             cls = cls[currentModulePrefix.Length..];
-        for (int depth = 0; depth < 20 && cls != null; depth++)
-        {
-            if (strResultFields.TryGetValue(cls + "." + m.Member, out var isStr)) return isStr;
-            cls = strClassBases.TryGetValue(cls, out var bases) && bases.Count > 0 ? bases[0] : null;
-        }
-        return false;
+        return StrFieldOfClass(cls, m.Member, 0) == true;
+    }
+
+    /// The class that stores the field answers for it; the bases are searched in order, every one
+    /// of them. Null when no class in the chain stores it.
+    private bool? StrFieldOfClass(string cls, string member, int depth)
+    {
+        if (strResultFields.TryGetValue(cls + "." + member, out var isStr)) return isStr;
+        if (depth >= 20 || !strClassBases.TryGetValue(cls, out var bases)) return null;
+        foreach (var b in bases)
+            if (StrFieldOfClass(b, member, depth + 1) is { } r) return r;
+        return null;
     }
 
     private bool HoldsStrId(Expression e)
@@ -985,6 +991,10 @@ public partial class IRGenerator
             if (!variableTypes.ContainsKey(currentFunction + "." + sv.Name)
                 && strResultNames.Contains(currentModulePrefix + sv.Name)) return true;
         }
+        // An expansion's local is `inlineN.f.name`: the scan keyed it by the function it is bound in.
+        if (e is VariableExpr iv && !string.IsNullOrEmpty(currentInlinePrefix)
+            && currentInlinePrefix.TrimEnd('.') is var inlinePath && inlinePath.LastIndexOf('.') >= 0
+            && strResultNames.Contains(inlinePath[(inlinePath.LastIndexOf('.') + 1)..] + "." + iv.Name)) return true;
         if (strIdHolders.Count == 0) return false;
         (VariableExpr? root, List<string> fields) = e switch
         {

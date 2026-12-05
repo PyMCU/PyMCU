@@ -1447,11 +1447,13 @@ public partial class IRGenerator
     {
         var fns = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
         // A callee counts only when every definition of that name returns str and none is
-        // @inline (an inline result is a text the compiler knows).
+        // @inline (an inline result is a text the compiler knows). Every file of the program
+        // answers for the name: a str function of an imported module is called from this one.
         var strCallees = new HashSet<string>();
         var otherCallees = new HashSet<string>();
-        foreach (var fn in fns)
-            (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
+        foreach (var file in importedModuleAsts.Values.Prepend(mainProgramAst))
+            foreach (var fn in file.Functions.Concat(TypeInference.ClassMethods(file)))
+                (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
         strCallees.ExceptWith(otherCallees);
         if (strCallees.Count == 0) return;
 
@@ -1520,13 +1522,16 @@ public partial class IRGenerator
     /// Fields keyed by the class that owns them: `self.f = ...` written in a method of class C
     /// is (C, f). A field is a str result when some store of it is a call of a str-returning
     /// callee and no store is anything but a str, a name or a call. A store through any other
-    /// receiver is not recorded (the class is not known here).
+    /// receiver (`o.f = g()`) does not know its class here: it is held in
+    /// <see cref="strFieldOtherStores"/> and answered for every class that has a field of that
+    /// name once every module has been scanned (<see cref="ResolveStrFieldOtherStores"/>).
     /// </summary>
     private void MarkStrResultFields(ProgramNode ast, Func<Expression?, bool> isStrCall,
                                      Action<Dictionary<string, bool>, string, Expression?> bind)
     {
-        var ok = new Dictionary<string, bool>();
-        var found = new HashSet<string>();
+        var ok = strFieldOk;
+        var found = strFieldFound;
+        strFieldBind = bind;
         void Walk(Statement st)
         {
             if (st is not ClassDef cls || cls.Body is not Block body) return;
@@ -1555,8 +1560,58 @@ public partial class IRGenerator
             }
         }
         foreach (var st in ast.GlobalStatements) Walk(st);
-        // every class that mentions the field answers for it: true only for a str result
-        foreach (var kv in ok) strResultFields[kv.Key] = kv.Value && found.Contains(kv.Key);
+
+        // Stores through a receiver that is not `self`: in a function, a method of another
+        // class, or the module's top level.
+        void Other(Statement body)
+        {
+            foreach (var w in TypeInference.WalkStatements(body))
+                switch (w)
+                {
+                    case AssignStmt { Target: MemberAccessExpr m } a when m.Object is not VariableExpr { Name: "self" }:
+                        strFieldOtherStores.Add((m.Member, a.Value, isStrCall(a.Value), false));
+                        break;
+                    case AugAssignStmt { Target: MemberAccessExpr am } when am.Object is not VariableExpr { Name: "self" }:
+                        strFieldOtherStores.Add((am.Member, null, false, true));
+                        break;
+                }
+        }
+        foreach (var fn in ast.Functions.Concat(TypeInference.ClassMethods(ast))) Other(fn.Body);
+        foreach (var st in ast.GlobalStatements) if (st is not ClassDef) Other(st);
+        PublishStrResultFields();
+    }
+
+    // "Class.field" -> every store the classes make into it is a str, a name or a call (false:
+    // some store is something else), and the fields some store of which is a str-returning call.
+    private Dictionary<string, bool> strFieldOk = new();
+    private HashSet<string> strFieldFound = new();
+    private Action<Dictionary<string, bool>, string, Expression?>? strFieldBind;
+    private List<(string Member, Expression? Value, bool IsStrCall, bool Aug)> strFieldOtherStores = new();
+
+    private void PublishStrResultFields()
+    {
+        foreach (var kv in strFieldOk) strResultFields[kv.Key] = kv.Value && strFieldFound.Contains(kv.Key);
+    }
+
+    /// <summary>
+    /// Applies the stores through a receiver other than `self` to every class that has a field
+    /// of that name: with the class unknown, each such class answers for the store. Run once,
+    /// after every module has been scanned.
+    /// </summary>
+    private void ResolveStrFieldOtherStores()
+    {
+        if (strFieldBind == null) return;
+        foreach (var (member, value, isCall, aug) in strFieldOtherStores)
+            foreach (var key in strFieldOk.Keys.Where(k => k.EndsWith("." + member, StringComparison.Ordinal)).ToList())
+            {
+                if (aug) strFieldOk[key] = false;
+                else
+                {
+                    strFieldBind(strFieldOk, key, value);
+                    if (isCall) strFieldFound.Add(key);
+                }
+            }
+        PublishStrResultFields();
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>

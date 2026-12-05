@@ -1310,6 +1310,7 @@ public partial class IRGenerator
                 topLevelInstanceTargets.Add(tlTv.Name);
 
         ScanGlobals(mainAst);
+        ResolveStrFieldOtherStores();
         ScanFunctions(mainAst);
         // Whole-program write-count pre-scan for the proven power-of-two modulo rewrite
         // (Expr.cs). Purely structural, over the AST only -- see ProvenDivisors.cs.
