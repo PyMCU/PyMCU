@@ -80,6 +80,26 @@ public class StarImportOffersImportedNamesTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
+    public void APlainModuleImportIsABindingTheStarCarries(bool cpython)
+    {
+        var m = Parse("import mc as q\nimport md\nimport me as _p\nimport pkg.sub\nfrom mc import f\n", cpython);
+
+        Assert.Equal(new List<(string, string)> { ("q", "mc"), ("md", "md") }, StarImportExpander.ModuleBindings(m));
+        Assert.Equal(new List<string> { "f" }, StarImportExpander.ExportedNames(m, includeImports: true));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAllListDecidesWhichModuleBindingsTheStarCarries(bool cpython)
+    {
+        var m = Parse("import mc as q\nimport md as _p\n__all__ = [\"_p\"]\n", cpython);
+
+        Assert.Equal(new List<(string, string)> { ("_p", "md") }, StarImportExpander.ModuleBindings(m));
+        var imp = new ImportStmt("m", new List<string> { "*" });
+        StarImportExpander.Expand(imp, m);
+        Assert.Empty(imp.Symbols);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
     public void ABindingWrittenBeforeTheStarDoesNotHideTheName(bool cpython)
     {
         var imp = new ImportStmt("m", new List<string> { "*" }) { Line = 2 };

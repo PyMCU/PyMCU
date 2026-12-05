@@ -95,7 +95,23 @@ public class DependencyGraphBuilder(IModuleLoader moduleLoader) : IDependencyGra
                 // `from m import *`: replace the star with the names m exports, now that m's
                 // AST is in hand. Everything downstream binds a symbol LIST, so a star left
                 // in place imported nothing at all.
+                bool wasStar = StarImportExpander.IsStar(imp);
                 StarImportExpander.Expand(imp, importedAst, currentAst);
+                // The star carries the module's own `import x as q` bindings too: the importer
+                // gets the same `import` statements, so `q.X` resolves through its own imports.
+                if (wasStar)
+                    foreach (var (alias, target) in StarImportExpander.ModuleBindings(importedAst))
+                    {
+                        var carried = new ImportStmt(target, new List<string>(), 0)
+                        {
+                            ModuleAlias = alias == target ? "" : alias,
+                            Line = imp.Line,
+                            Column = imp.Column,
+                            InFunctionScope = imp.InFunctionScope,
+                        };
+                        currentAst.Imports.Add(carried);
+                        allImports.Add(carried);
+                    }
 
                 // `from <package> import <submodule>` -- the first line of every Adafruit
                 // guide, and the layout those packages exist for. Only the names of the

@@ -44,8 +44,36 @@ public static class StarImportExpander
         if (!IsStar(imp)) return;
 
         imp.Symbols.Clear();
-        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer, imp.Line));
+        // A name `__all__` lists that the module binds with `import x as q` is a module, not a
+        // symbol to look up inside it: it comes through ModuleBindings instead.
+        var moduleNames = ModuleBindings(module).Select(b => b.Alias).ToHashSet(StringComparer.Ordinal);
+        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer, imp.Line)
+            .Where(n => !moduleNames.Contains(n)));
         imp.WasStarImport = true;
+    }
+
+    /// <summary>
+    /// The plain `import x` / `import x as q` bindings of <paramref name="module"/> a star import
+    /// of it carries, as CPython does: the name it binds (`q`, or `x`) and the module it stands
+    /// for. A name with a leading underscore is private unless `__all__` lists it, and a module
+    /// that declares `__all__` offers exactly that list. A dotted `import a.b` binds the package
+    /// `a`, which is left out.
+    /// </summary>
+    public static List<(string Alias, string Module)> ModuleBindings(ProgramNode module)
+    {
+        var declared = DeclaredAll(module);
+        var found = new List<(string Alias, string Module)>();
+        foreach (var imp in module.Imports)
+        {
+            if (imp.Symbols.Count != 0 || imp.InFunctionScope || imp.IsOptional || imp.ModuleName == "pymcu.types"
+                || imp.ModuleName == "pymcu.chips")
+                continue;
+            string alias = string.IsNullOrEmpty(imp.ModuleAlias) ? imp.ModuleName : imp.ModuleAlias;
+            if (alias.Contains('.') || found.Any(f => f.Alias == alias)) continue;
+            if (declared != null ? !declared.Contains(alias) : alias[0] == '_') continue;
+            found.Add((alias, imp.ModuleName));
+        }
+        return found;
     }
 
     /// <summary>
