@@ -876,6 +876,7 @@ public partial class IRGenerator
         // The truth of a str held at run time. The slot holds the text's interned id, which is
         // never zero (ids start above the byte range), so testing the slot answered true for
         // the empty string. A slot that can hold "" is tested as `s != ""`.
+        RefuseAmbiguousStrField(cond is UnaryExpr { Op: AstUnOp.Not } notAmb ? notAmb.Operand : cond);
         if (LowerRuntimeStrTruth(cond) is { } strTruth) return strTruth;
         // A `str` parameter of a compiled function is the flash address of the text, which is
         // never zero either; the text is empty when its first byte is the terminator.
@@ -939,9 +940,9 @@ public partial class IRGenerator
     /// Whether a name or field is a slot that took a compiled function's str result
     /// (<see cref="strIdHolders"/>). Resolved by name only, so nothing is visited or emitted.
     /// </summary>
-    private bool StrResultFieldOf(MemberAccessExpr m)
+    private string? StrFieldReceiverClass(MemberAccessExpr m)
     {
-        if (strResultFields.Count == 0 || m.Object is not VariableExpr root) return false;
+        if (m.Object is not VariableExpr root) return null;
         string? cls = null;
         foreach (string prefix in new[]
                  {
@@ -963,10 +964,16 @@ public partial class IRGenerator
             foreach (var cn in classNames)
                 if (currentFunction.StartsWith(cn + "_", StringComparison.Ordinal)
                     && (cls == null || cn.Length > cls.Length)) cls = cn;
-        if (cls == null) return false;
+        if (cls == null) return null;
         // The scan names classes bare; the generator may prefix them with the module's.
         if (!string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal))
             cls = cls[currentModulePrefix.Length..];
+        return cls;
+    }
+
+    private bool StrResultFieldOf(MemberAccessExpr m)
+    {
+        if (strResultFields.Count == 0 || StrFieldReceiverClass(m) is not { } cls) return false;
         return StrFieldOfClass(cls, m.Member, 0) == true;
     }
 
@@ -979,6 +986,21 @@ public partial class IRGenerator
         foreach (var b in bases)
             if (StrFieldOfClass(b, member, depth + 1) is { } r) return r;
         return null;
+    }
+
+    /// A str-returning call was stored into this field through a receiver whose class the scan could
+    /// not tell, so no class is marked and its truth cannot be tested as a str's: refuse, never guess.
+    private void RefuseAmbiguousStrField(Expression e)
+    {
+        if (e is not MemberAccessExpr m || strFieldAmbiguous.Count + strFieldAmbiguousMembers.Count == 0
+            || StrFieldReceiverClass(m) is not { } cls) return;
+        string shown = !string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal)
+            ? cls[currentModulePrefix.Length..] : cls;
+        if (!strFieldAmbiguous.Contains(shown + "." + m.Member) && !strFieldAmbiguousMembers.Contains(m.Member)) return;
+        throw UserError($"the field '{m.Member}' is stored the result of a call that returns str through a receiver "
+            + "whose class is not known here, and more than one class has a field of that name, so a truth test "
+            + "of it cannot tell an empty text from a number. Bind the receiver to a name from its constructor "
+            + "call or annotate it with its class, or give the field a different name in each class", e);
     }
 
     private bool HoldsStrId(Expression e)

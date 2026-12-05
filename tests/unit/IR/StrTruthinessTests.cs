@@ -390,4 +390,59 @@ public class StrTruthinessTests
             + "def main():\n    y: uint8 = f(1)\nmain()\n", cpython));
         Assert.Contains("'r'", ex.Message);
     }
+
+    private const string TwoNameClasses =
+        "class A:\n    def __init__(self):\n        self.name = \"x\"\n"
+        + "class B:\n    def __init__(self, n: uint8):\n        self.name = n\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAKnownReceiverMarksOnlyThatClass(bool cpython)
+    {
+        var ir = Gen(StrPick + TwoNameClasses + "a = A()\nb = B(0)\ndef wr():\n    a.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if b.name:\n        return 1\n    return 0\n"
+                     + "def rda() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr()\n    x: uint8 = rd()\n    y: uint8 = rda()\nmain()\n", cpython);
+        Assert.False(ComparesWithEmptyId(Body(ir, "rd")));
+        Assert.Contains(Body(ir, "rd"), i => i is JumpIfZero { Condition: Variable { Name: "b_name" } });
+        Assert.True(ComparesWithEmptyId(Body(ir, "rda")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReceiverBoundFromAConstructorInTheSameFunctionIsKnown(bool cpython)
+    {
+        var ir = Gen(StrPick + TwoNameClasses + "def main():\n    a = A()\n    b = B(0)\n    a.name = pick(1)\n"
+                     + "    x: uint8 = 0\n    y: uint8 = 0\n    if b.name:\n        x = 1\n    if a.name:\n        y = 1\n"
+                     + "main()\n", cpython);
+        Assert.Single(Body(ir, "main"), i => i is JumpIfNotEqual { Src2: Constant { Value: 256 } });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAReceiverOfUnknownClassIsRefusedWhenSeveralClassesHaveTheField(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick + TwoNameClasses + "a = A()\nb = B(0)\n"
+            + "def wr(o):\n    o.name = pick(1)\n"
+            + "def rd() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+            + "def main():\n    wr(a)\n    x: uint8 = rd()\nmain()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAReceiverOfUnknownClassTakesTheOnlyClassWithTheField(bool cpython)
+    {
+        var ir = Gen(StrPick + "class A:\n    def __init__(self):\n        self.name = \"x\"\na = A()\n"
+                     + "def wr(o):\n    o.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr(a)\n    x: uint8 = rd()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+    }
+
+    // A field no method of the class declares cannot be stored from outside at all: it is refused.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldOnlyEverStoredFromOutsideIsRefusedAtTheStore(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick
+            + "class O:\n    def __init__(self):\n        self.k: uint8 = 1\no = O()\n"
+            + "def wr():\n    o.name = pick(1)\nwr()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
 }
