@@ -64,3 +64,14 @@ def test_a_star_importer_cannot_call_a_name_only_another_module_imported(tmp_pat
     assert proc.returncode != 0
     assert "user.py:3" in proc.stdout + proc.stderr
     assert "'g'" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_an_importers_own_def_wins_over_a_name_the_star_only_re_exports(tmp_path, py_parser):
+    proc = build(tmp_path, "def f() -> int:\n    return 9\ndef h() -> int:\n    return f()\n", py_parser)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ir = json.loads((tmp_path / "o.mir").read_text())
+    calls = {i["functionName"] for fn in ir["functions"] if fn["name"] == "user_h"
+             for i in fn["body"] if i["$t"] == "call"}
+    assert calls <= {"user_f"}

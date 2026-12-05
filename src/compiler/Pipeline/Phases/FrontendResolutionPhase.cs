@@ -103,9 +103,9 @@ public class FrontendResolutionPhase(
                     // module already loaded, so expand it before the already-processed skip.
                     if (StarImportExpander.IsStar(imp)
                         && context.NamedModules.TryGetValue(imp.ModuleName, out var loaded))
-                        StarImportExpander.Expand(imp, loaded);
+                        StarImportExpander.Expand(imp, loaded, item.Node);
                     else if (imp.WasStarImport && context.NamedModules.TryGetValue(imp.ModuleName, out var expanded))
-                        StarImportExpander.Refresh(imp, expanded);
+                        StarImportExpander.Refresh(imp, expanded, item.Node);
 
                     if (processedModules.Contains(imp.ModuleName)) continue;
 

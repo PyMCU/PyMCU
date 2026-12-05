@@ -53,4 +53,28 @@ public class StarImportOffersImportedNamesTests
 
         Assert.Equal(new List<string> { "own", "f" }, imp.Symbols);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReExportedNameTheImporterDefinesItselfIsNotOffered(bool cpython)
+    {
+        var imp = new ImportStmt("m", new List<string> { "*" });
+        var importer = Parse("from m import *\ndef f():\n    pass\n", cpython);
+
+        StarImportExpander.Expand(imp, Parse(M, cpython), importer);
+
+        Assert.DoesNotContain("f", imp.Symbols);
+        Assert.Contains("own", imp.Symbols);
+        Assert.Contains("h", imp.Symbols);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANameTheModuleDefinesItselfIsStillOfferedWhateverTheImporterDoes(bool cpython)
+    {
+        var imp = new ImportStmt("m", new List<string> { "*" });
+        var importer = Parse("from m import *\ndef own():\n    pass\n", cpython);
+
+        StarImportExpander.Expand(imp, Parse(M, cpython), importer);
+
+        Assert.Contains("own", imp.Symbols);
+    }
 }

@@ -39,12 +39,12 @@ public static class StarImportExpander
     /// Replaces the star in <paramref name="imp"/> with the names <paramref name="module"/>
     /// exports. Idempotent: a node whose star has already been expanded is left alone.
     /// </summary>
-    public static void Expand(ImportStmt imp, ProgramNode module)
+    public static void Expand(ImportStmt imp, ProgramNode module, ProgramNode? importer = null)
     {
         if (!IsStar(imp)) return;
 
         imp.Symbols.Clear();
-        imp.Symbols.AddRange(ExportedNames(module, includeImports: true));
+        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer));
         imp.WasStarImport = true;
     }
 
@@ -53,17 +53,17 @@ public static class StarImportExpander
     /// expansion ran on the module as loaded, before its compile-time branches were taken, so a
     /// name it imports inside one (`if __CHIP__.name == ...: from x import f`) was not offered yet.
     /// </summary>
-    public static void Refresh(ImportStmt imp, ProgramNode module)
+    public static void Refresh(ImportStmt imp, ProgramNode module, ProgramNode? importer = null)
     {
         if (!imp.WasStarImport) return;
-        foreach (var n in ExportedNames(module, includeImports: true))
+        foreach (var n in ExportedNames(module, includeImports: true, importer))
             if (!imp.Symbols.Contains(n)) imp.Symbols.Add(n);
     }
 
     /// <summary>
     /// The names `from module import *` binds, in source order and without duplicates.
     /// </summary>
-    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false)
+    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false, ProgramNode? importer = null)
     {
         var declared = DeclaredAll(module);
         if (declared != null) return declared;
@@ -104,11 +104,28 @@ public static class StarImportExpander
             if (imp.Symbols.Count == 0 || imp.ModuleName == "pymcu.types" || imp.ModuleName == "pymcu.chips")
                 continue;
             foreach (var sym in imp.Symbols)
-                if (sym != Star) Add(imp.Aliases.TryGetValue(sym, out var alias) ? alias : sym);
+                if (sym != Star)
+                {
+                    string bound = imp.Aliases.TryGetValue(sym, out var alias) ? alias : sym;
+                    // A name the module only re-exports is the importer's to redefine: in Python its
+                    // own later `def` wins, and offering it here would collide with that definition.
+                    if (importer == null || !DefinesAtTopLevel(importer, bound)) Add(bound);
+                }
         }
 
         return names;
     }
+
+    private static bool DefinesAtTopLevel(ProgramNode ast, string name) =>
+        ast.Functions.Any(f => f.Name == name) || ast.GlobalStatements.Any(st => st switch
+        {
+            ClassDef c => c.Name == name,
+            FunctionDef f => f.Name == name,
+            AssignStmt { Target: VariableExpr v } => v.Name == name,
+            AnnAssign a => a.Target == name,
+            VarDecl d => d.Name == name,
+            _ => false,
+        });
 
     // `__all__ = ["a", "b"]` at module level. Honoured exactly, including underscore names
     // and names the module imported: an explicit export list is the module saying what its
