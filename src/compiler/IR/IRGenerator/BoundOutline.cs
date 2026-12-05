@@ -1381,8 +1381,14 @@ public partial class IRGenerator
                             .ToList();
         NoteStrParamSlots(synthName, func, userParams);
         functionReturnTypes[synthName] = func.ReturnType;
+        // The frame of the method's own module: a method is registered under its class's prefix
+        // (`ma_Dev_`) and the scan keeps no table entry for it, so the prefix is read off the
+        // name. An entry file's class keeps the empty prefix its bound body always had.
         functionModulePrefix[synthName] =
-            functionModulePrefix.TryGetValue(callee, out var mp) ? mp : "";
+            functionModulePrefix.TryGetValue(callee, out var mp) ? mp
+            : callee.EndsWith(func.Name, StringComparison.Ordinal)
+              && ModulePrefixOfKey(callee[..^func.Name.Length]).Length > 0
+                ? callee[..^func.Name.Length] : "";
         methodInstanceTypes[synthName] =
             methodInstanceTypes.TryGetValue(callee, out var mit) ? mit : cls;
         if (functionReturnMembers.TryGetValue(callee, out var rm))

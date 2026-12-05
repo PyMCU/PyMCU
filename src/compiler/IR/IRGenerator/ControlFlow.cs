@@ -1026,8 +1026,13 @@ public partial class IRGenerator
             slot = VisitExpression(e);
         else return null;
         // An id is wider than a byte: a byte-wide slot a name-based fact reached is a number.
+        // A field of a class every store of which is a str result is the exception: the class
+        // says what the slot holds wherever the slot is read, including the parameter a method
+        // compiled on its own is handed the field through (it is no id holder by flow).
+        bool classProvenField = e is MemberAccessExpr fieldOfClass && StrResultFieldOf(fieldOfClass);
         if (slot is not (Variable or Temporary)
-            || byName && slot is Variable { Type: not (DataType.UNKNOWN or DataType.UINT16) } unproven
+            || byName && !classProvenField
+               && slot is Variable { Type: not (DataType.UNKNOWN or DataType.UINT16) } unproven
                && !strIdHolders.Contains(unproven.Name))
         {
             if (!byName) return null;
