@@ -127,8 +127,10 @@ public partial class IRGenerator
                     default: return null;
                 }
             }
-            // What an unannotated local holds: the widest type of the values the function binds it
-            // to, null when one of them cannot be read here. A self-reference (`v += 1`) adds nothing.
+            // What an unannotated local holds: the widest type of the values it is bound to, null
+            // (unknown) when any binding is not a literal, a name, a call or a range bound. Arithmetic,
+            // an augmented write or a self-reference in a binding makes the width the compiled local
+            // ends up with depend on inference this scan does not run.
             DataType? LocalType(string name)
             {
                 bool untyped = untypedParams.Contains(name);
@@ -139,7 +141,11 @@ public partial class IRGenerator
                     DataType acc = untyped ? DataType.INT16 : DataType.VOID;
                     foreach (var x in vals)
                     {
-                        if (x == null || TypeOf(x) is not { } t) return null;
+                        bool simple = x is IntegerLiteral or FloatLiteral or BooleanLiteral
+                            or UnaryExpr { Op: Frontend.UnaryOp.Negate, Operand: IntegerLiteral or FloatLiteral }
+                            or CallExpr { Callee: VariableExpr }
+                            || x is VariableExpr xv && xv.Name != name;
+                        if (!simple || TypeOf(x!) is not { } t) return null;
                         if (t != DataType.VOID) acc = acc == DataType.VOID ? t : DataTypeExtensions.GetPromotedType(acc, t);
                     }
                     return acc;
@@ -238,7 +244,7 @@ public partial class IRGenerator
                     switch (st)
                     {
                         case AssignStmt a: Bound(a.Target); ValueOf(a.Target, a.Value); break;
-                        case AugAssignStmt a: Bound(a.Target); ValueOf(a.Target, a.Value); break;
+                        case AugAssignStmt a: Bound(a.Target); ValueOf(a.Target, null); break;
                         case AnnAssign a: local.Add(a.Target); break;
                         case VarDecl d: local.Add(d.Name); break;
                         case ForStmt f:

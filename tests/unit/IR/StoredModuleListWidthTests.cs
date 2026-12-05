@@ -63,4 +63,34 @@ public class StoredModuleListWidthTests
     public void ALoopCounterStoredIntoTheListKeepsTheElementSmall(bool cpython) =>
         Assert.Equal(DataType.UINT8, ElemOf(
             "L = [1, 2, 3]\ndef f():\n    for i in range(3):\n        L[i] = i\n" + Tail, cpython));
+
+    // A binding that is arithmetic, an augmented write or a self-reference leaves the width of the
+    // compiled local to inference this scan does not run: the element must hold any value.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAugmentedLocalGetsAnElementThatCannotTruncateIt(bool cpython) =>
+        Assert.Equal(DataType.INT32, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    v = 200\n    v += 100\n    L[0] = v\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ALocalRebuiltFromItselfGetsAnElementThatCannotTruncateIt(bool cpython)
+    {
+        Assert.Equal(DataType.INT32, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    v = 200\n    v = v + 100\n    L[0] = v\n" + Tail, cpython));
+        Assert.Equal(DataType.INT32, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    v = 100\n    for i in range(3):\n        v = v * 2\n    L[0] = v\n" + Tail, cpython));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ASumOfTwoByteNamesGetsAnElementThatCannotTruncateIt(bool cpython) =>
+        Assert.Equal(DataType.INT32, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    a: uint8 = 200\n    b: uint8 = 100\n    v = a + b\n    L[0] = v\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANegativeLiteralLocalGivesASignedElement(bool cpython) =>
+        Assert.Equal(DataType.INT16, ElemOf("L = [1, 2, 3]\ndef f():\n    v = -1\n    L[0] = v\n" + Tail, cpython));
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ALoopVariableOfALargeRangeGivesAWideElement(bool cpython) =>
+        Assert.Equal(DataType.UINT16, ElemOf(
+            "L = [1, 2, 3]\ndef f():\n    for i in range(1000):\n        L[0] = i\n" + Tail, cpython));
 }
