@@ -60,4 +60,23 @@ public class ModuleMemberStoreTests
         var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "import ma as q\nq.X = 3\n", Ma));
         Assert.Contains("compile-time constant", ex.Message);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AValueTheSlotCannotHoldIsRefusedNotDropped(bool cpython)
+    {
+        foreach (var v in new[] { "2.5", "\"s\"", "(1, 2)", "[1, 2]", "None" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "import ma as q\nq.x = " + v + "\n", Ma));
+            Assert.Contains("q.x", ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ACallResultOrASubscriptIsStored(bool cpython)
+    {
+        var ir = Gen(cpython, "import ma\ndef g() -> uint8:\n    return 4\nma.x = g()\nma.x = ma.L[1]\n", Ma);
+        var stores = ir.Functions.Where(f => f.Name == "main").SelectMany(f => f.Body)
+            .OfType<Copy>().Count(c => c.Dst is Variable { Name: "ma_x" });
+        Assert.Equal(2, stores);
+    }
 }

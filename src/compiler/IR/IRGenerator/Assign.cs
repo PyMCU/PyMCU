@@ -1549,6 +1549,15 @@ public partial class IRGenerator
         // Only all-constant literals qualify: a list of instances is a different shape
         // with its own path. A list whose size cannot be read still asks for the
         // annotation by name; a non-constant tuple falls through to the value refusal.
+        // `ma.x = [..]` / `ma.x = (..)` names another module's global. The member-array path
+        // below would mint a second array under the flattened name that the module never reads.
+        if (stmt.Target is MemberAccessExpr { Object: VariableExpr listModVe } listModMem
+            && stmt.Value is ListExpr or TupleExpr && IsModuleReference(listModVe.Name, listModMem.Member))
+            throw UserError(
+                $"'{listModVe.Name}.{listModMem.Member}' is a global of another module, and a list or tuple "
+                + "cannot be stored into it from here: the module's own code reads storage typed by its own "
+                + "assignments. Assign it inside the module that defines it.", stmt.Value);
+
         if (stmt.Target is MemberAccessExpr listMem && stmt.Value is ListExpr or TupleExpr)
         {
             var fieldElems = stmt.Value is ListExpr fieldList
@@ -3337,6 +3346,12 @@ public partial class IRGenerator
         $"(`limit = {cls}.{member}`), or use a plain class attribute for a value meant to be " +
         "written.";
 
+    /// Whether `name.member` names a member of the module `name` (an import or its alias) rather
+    /// than a field of a local that shares the spelling.
+    private bool IsModuleReference(string name, string member) =>
+        modules.ContainsKey(name)
+        && (InstanceClassOfName(name) == null ? !LocalScopeBinds(name) : NamesAModuleMember(name, member));
+
     private void EmitMemberAssign(AssignStmt stmt, MemberAccessExpr memExpr2, Val value)
     {
         RejectAssignmentToAMethod(memExpr2);
@@ -3345,10 +3360,7 @@ public partial class IRGenerator
         // `m.x = v` / `import m as q; q.x = v`: a store into another module's global. It fell
         // through to the field-store tracking below, which recorded the value as a constant and
         // emitted nothing, so the module's own functions kept reading the old value.
-        if (memExpr2.Object is VariableExpr storeMod && modules.ContainsKey(storeMod.Name)
-            && (InstanceClassOfName(storeMod.Name) == null
-                ? !LocalScopeBinds(storeMod.Name)
-                : NamesAModuleMember(storeMod.Name, memExpr2.Member)))
+        if (memExpr2.Object is VariableExpr storeMod && IsModuleReference(storeMod.Name, memExpr2.Member))
         {
             string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
                 ? storeReal.Replace('.', '_') : storeMod.Name;
@@ -3359,9 +3371,21 @@ public partial class IRGenerator
                     + "so it cannot be assigned from another module: a call through the name is lowered to a "
                     + "direct call and never reads the assignment.", memExpr2);
             if (mutableGlobals.TryGetValue(storeKey, out var storeType)
-                && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey)
-                && value is Constant or Variable or Temporary)
+                && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey))
             {
+                // The module's own scan typed this global from the module's own assignments, which
+                // never saw this store, so only a value the slot's type holds is stored. A float into
+                // an integer slot, a str, a tuple, a list or None cannot be, and each used to be
+                // dropped or stored as an id.
+                bool holds = value is Constant or Variable or Temporary
+                    && stmt.Value is not (StringLiteral or TupleExpr or ListExpr or DictExpr or SetExpr)
+                    && !(GetValType(value) == DataType.FLOAT && storeType != DataType.FLOAT);
+                if (!holds)
+                    throw UserError(
+                        $"'{storeMod.Name}.{memExpr2.Member}' is a number slot of module '{storeBase}', typed by that "
+                        + "module's own assignments, so a store from another module can only put a number of that "
+                        + "kind in it (a float, str, tuple, list or None cannot be stored here). Assign it inside "
+                        + "the module that defines it, where its type is decided.", stmt.Value);
                 Emit(new Copy(value, new Variable(storeKey, storeType)));
                 constantVariables.Remove(storeKey);
                 return;
