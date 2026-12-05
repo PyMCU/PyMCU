@@ -126,15 +126,12 @@ public class ShortCircuitNarrowingTests
     }
 
     [Fact]
-    public void TheDeclaredSpellingStillCarriesNoTag()
+    public void TheDeclaredSpellingCarriesItsTagLikeTheInferredOne()
     {
-        // MEASURED, not wanted: `last: int | None = None` at module level keeps no tag byte
-        // at all, so `last is None` folds away and the first iteration takes the wrong arm.
-        // That is a separate defect from #513 and it is what made the declared spelling look
-        // like the working one. Pinned here so the difference between the two spellings is
-        // visible; this turns red when the declared spelling starts carrying its tag, and
-        // the right answer then is to assert the tag test instead of its absence.
-        TagTests(Body(Loop(Declared, OrCond))).Should().Be(0);
+        // `last: int | None = None` at module level used to bind `main.last` and write its tag
+        // there, where nothing reads it: `last is None` folded away and the first iteration took
+        // the wrong arm. The declaration now binds the module global, so both spellings test the tag.
+        TagTests(Body(Loop(Declared, OrCond))).Should().BeGreaterThan(0);
         TagTests(Body(Loop(Inferred, OrCond))).Should().BeGreaterThan(0);
     }
 

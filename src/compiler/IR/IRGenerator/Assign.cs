@@ -2883,7 +2883,9 @@ public partial class IRGenerator
                 || (stmt.Value is CallExpr && ReferenceEquals(value, lastNoneCallResult))
                 // `w = alarm.wake_alarm`: a module global or a field the marks call None.
                 || (stmt.Value is MemberAccessExpr && IsNoneValued(stmt.Value, bareNameFallback: false)))
-                noneValuedNames.Add(noneTgt.Name);
+            {
+                if (!IsTaggedGlobalKey(noneTgt.Name)) noneValuedNames.Add(noneTgt.Name);
+            }
             else if (value is not NoneVal) noneValuedNames.Remove(noneTgt.Name);
         }
 
