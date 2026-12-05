@@ -11675,6 +11675,35 @@ public partial class IRGenerator
             return;
         }
 
+        // `a, b = t` where `t = f()` bound the name to the call's tuple slots: the slots are
+        // the elements, read through the name's own `t__k` spellings. Same rewrite as above.
+        if (stmt.Value is VariableExpr namedTup && NamedTupleElemsOf(namedTup.Name) is { } namedElems)
+        {
+            VisitTupleUnpack(new TupleUnpackStmt(
+                stmt.Targets, new TupleExpr(namedElems), stmt.StarredIndex)
+                { Line = stmt.Line, Column = stmt.Column, Length = stmt.Length });
+            return;
+        }
+
+        // `a, b = t` where `t` is a fixed-size array or a tuple literal that held run-time values:
+        // its length is a compile-time fact, so the unpack reads its elements by constant index
+        // (snapshotted first, like any tuple literal). A heap list or a buffer parameter has no
+        // length known here and keeps the refusal below.
+        if (stmt.Value is VariableExpr arrVe && stmt.StarredIndex < 0
+            && ResolveArrayVar(arrVe.Name) is { } arrFixed && arrFixed.Size > 0
+            && !bytearrayParams.Contains(arrFixed.Name)
+            && !(variableTypes.TryGetValue(arrFixed.Name, out var arrVt) && arrVt == DataType.GC_REF)
+            && !listVarElemTypes.ContainsKey(arrFixed.Name))
+        {
+            var arrElems = Enumerable.Range(0, arrFixed.Size)
+                .Select(k => (Expression)new IndexExpr(arrVe, new IntegerLiteral(k)) { Line = arrVe.Line, Column = arrVe.Column })
+                .ToList();
+            VisitTupleUnpack(new TupleUnpackStmt(
+                stmt.Targets, new TupleExpr(arrElems), stmt.StarredIndex)
+                { Line = stmt.Line, Column = stmt.Column, Length = stmt.Length });
+            return;
+        }
+
         // `w, h = struct.unpack(fmt, buf)` -- including into attributes, as
         // adafruit_framebuf writes `self.font_width, self.font_height =
         // struct.unpack("BB", self._font.read(2))`. unpack is a compile-time sequence
