@@ -333,4 +333,153 @@ public class StrTruthinessTests
         Assert.False(ComparesParameter(Body(ir, "B_has"), "B_has.self_s"));
         Assert.Contains(Body(ir, "B_has"), i => i is JumpIfZero { Condition: Variable { Name: "B_has.self_s" } });
     }
+
+    private static ProgramIR GenModules(string main, string mod, bool cpython)
+    {
+        ProgramNode Parse(string src, string file) =>
+            cpython ? PythonAstReader.ParseSource(src, file) : new Parser(new Lexer(src).Tokenize()).ParseProgram();
+        return new IRGenerator().Generate(Parse(main, "main.py"),
+            new Dictionary<string, ProgramNode> { ["mm"] = Parse(mod, "mm.py") },
+            new DeviceConfig { Arch = "avr", Chip = "atmega328p" });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldStoredThroughAnotherReceiverIsFalsyWhenEmpty(bool cpython)
+    {
+        // the reader is lowered before the writer, and the writer's receiver is a module global
+        foreach (string order in new[]
+                 {
+                     "def rd() -> uint8:\n    if o.name:\n        return 1\n    return 0\ndef wr():\n    o.name = pick(1)\n",
+                     "def wr():\n    o.name = pick(1)\ndef rd() -> uint8:\n    if o.name:\n        return 1\n    return 0\n",
+                 })
+        {
+            var ir = Gen(StrPick + "class O:\n    def __init__(self):\n        self.name = \"x\"\no = O()\n" + order
+                         + "def main():\n    wr()\n    x: uint8 = rd()\nmain()\n", cpython);
+            Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldWrittenAsANumberThroughAnotherReceiverKeepsIntegerTruth(bool cpython)
+    {
+        var ir = Gen(StrPick + "class O:\n    def __init__(self):\n        self.name = pick(1)\no = O()\n"
+                     + "def wr():\n    o.name += 1\n"
+                     + "def rd() -> uint8:\n    if o.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr()\n    x: uint8 = rd()\nmain()\n", cpython);
+        Assert.False(ComparesWithEmptyId(Body(ir, "rd")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStrResultOfAnImportedFunctionBoundToAGlobalIsFalsyWhenEmpty(bool cpython)
+    {
+        // the reader is lowered before the writer, and the callee belongs to another module
+        var ir = GenModules("from mm import pick\nr = \"q\"\n"
+                            + "def t() -> uint8:\n    if r:\n        return 1\n    return 0\n"
+                            + "def s():\n    global r\n    r = pick(1)\n"
+                            + "def main():\n    s()\n    x: uint8 = t()\nmain()\n",
+                            "def pick(n: uint8) -> str:\n    if n == 1:\n        return \"\"\n    return \"abc\"\n", cpython);
+        Assert.True(ComparesParameter(Body(ir, "t"), "r"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInlineLocalBoundToAStrResultAndALiteralIsRefusedNotTestedAsANumber(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick
+            + "@inline\ndef f(n: uint8) -> uint8:\n    r = \"ab\"\n    x: uint8 = 0\n    while r:\n"
+            + "        r = pick(n)\n        n += 1\n        x += 1\n    return x\n"
+            + "def main():\n    y: uint8 = f(1)\nmain()\n", cpython));
+        Assert.Contains("'r'", ex.Message);
+    }
+
+    private const string TwoNameClasses =
+        "class A:\n    def __init__(self):\n        self.name = \"x\"\n"
+        + "class B:\n    def __init__(self, n: uint8):\n        self.name = n\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAKnownReceiverMarksOnlyThatClass(bool cpython)
+    {
+        var ir = Gen(StrPick + TwoNameClasses + "a = A()\nb = B(0)\ndef wr():\n    a.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if b.name:\n        return 1\n    return 0\n"
+                     + "def rda() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr()\n    x: uint8 = rd()\n    y: uint8 = rda()\nmain()\n", cpython);
+        Assert.False(ComparesWithEmptyId(Body(ir, "rd")));
+        Assert.Contains(Body(ir, "rd"), i => i is JumpIfZero { Condition: Variable { Name: "b_name" } });
+        Assert.True(ComparesWithEmptyId(Body(ir, "rda")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AReceiverBoundFromAConstructorInTheSameFunctionIsKnown(bool cpython)
+    {
+        var ir = Gen(StrPick + TwoNameClasses + "def main():\n    a = A()\n    b = B(0)\n    a.name = pick(1)\n"
+                     + "    x: uint8 = 0\n    y: uint8 = 0\n    if b.name:\n        x = 1\n    if a.name:\n        y = 1\n"
+                     + "main()\n", cpython);
+        Assert.Single(Body(ir, "main"), i => i is JumpIfNotEqual { Src2: Constant { Value: 256 } });
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAReceiverOfUnknownClassIsRefusedWhenSeveralClassesHaveTheField(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick + TwoNameClasses + "a = A()\nb = B(0)\n"
+            + "def wr(o):\n    o.name = pick(1)\n"
+            + "def rd() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+            + "def main():\n    wr(a)\n    x: uint8 = rd()\nmain()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAReceiverOfUnknownClassTakesTheOnlyClassWithTheField(bool cpython)
+    {
+        var ir = Gen(StrPick + "class A:\n    def __init__(self):\n        self.name = \"x\"\na = A()\n"
+                     + "def wr(o):\n    o.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if a.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr(a)\n    x: uint8 = rd()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+    }
+
+    // A field no method of the class declares cannot be stored from outside at all: it is refused.
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFieldOnlyEverStoredFromOutsideIsRefusedAtTheStore(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick
+            + "class O:\n    def __init__(self):\n        self.k: uint8 = 1\no = O()\n"
+            + "def wr():\n    o.name = pick(1)\nwr()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
+
+    private const string BaseSubAndOther =
+        "class Base:\n    def __init__(self):\n        self.name = \"x\"\n"
+        + "class Sub(Base):\n    def other(self) -> uint8:\n        return 1\n"
+        + "class C:\n    def __init__(self, n: uint8):\n        self.name = n\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAmbiguousStrFieldIsRefusedOnASubclassInstanceToo(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick + BaseSubAndOther + "s = Sub()\n"
+            + "def wr(o):\n    o.name = pick(1)\n"
+            + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+            + "def main():\n    wr(s)\n    x: uint8 = rd()\nmain()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughASubclassReceiverMarksTheBaseClassField(bool cpython)
+    {
+        var ir = Gen(StrPick + BaseSubAndOther + "s = Sub()\nc = C(0)\ndef wr():\n    s.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+                     + "def rdc() -> uint8:\n    if c.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr()\n    x: uint8 = rd()\n    y: uint8 = rdc()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+        Assert.False(ComparesWithEmptyId(Body(ir, "rdc")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAnUnknownReceiverFindsTheOnlyBaseClassField(bool cpython)
+    {
+        var ir = Gen(StrPick + "class Base:\n    def __init__(self):\n        self.name = \"x\"\n"
+                     + "class Sub(Base):\n    def other(self) -> uint8:\n        return 1\n"
+                     + "s = Sub()\ndef wr(o):\n    o.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr(s)\n    x: uint8 = rd()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+    }
 }

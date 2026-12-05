@@ -1447,11 +1447,13 @@ public partial class IRGenerator
     {
         var fns = ast.Functions.Concat(TypeInference.ClassMethods(ast)).ToList();
         // A callee counts only when every definition of that name returns str and none is
-        // @inline (an inline result is a text the compiler knows).
+        // @inline (an inline result is a text the compiler knows). Every file of the program
+        // answers for the name: a str function of an imported module is called from this one.
         var strCallees = new HashSet<string>();
         var otherCallees = new HashSet<string>();
-        foreach (var fn in fns)
-            (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
+        foreach (var file in importedModuleAsts.Values.Prepend(mainProgramAst))
+            foreach (var fn in file.Functions.Concat(TypeInference.ClassMethods(file)))
+                (fn.ReturnType == "str" && !fn.IsInline ? strCallees : otherCallees).Add(fn.Name);
         strCallees.ExceptWith(otherCallees);
         if (strCallees.Count == 0) return;
 
@@ -1520,13 +1522,15 @@ public partial class IRGenerator
     /// Fields keyed by the class that owns them: `self.f = ...` written in a method of class C
     /// is (C, f). A field is a str result when some store of it is a call of a str-returning
     /// callee and no store is anything but a str, a name or a call. A store through any other
-    /// receiver is not recorded (the class is not known here).
+    /// receiver (`o.f = g()`) is applied to the receiver's class once every module has been
+    /// scanned (<see cref="ResolveStrFieldOtherStores"/>).
     /// </summary>
     private void MarkStrResultFields(ProgramNode ast, Func<Expression?, bool> isStrCall,
                                      Action<Dictionary<string, bool>, string, Expression?> bind)
     {
-        var ok = new Dictionary<string, bool>();
-        var found = new HashSet<string>();
+        var ok = strFieldOk;
+        var found = strFieldFound;
+        strFieldBind = bind;
         void Walk(Statement st)
         {
             if (st is not ClassDef cls || cls.Body is not Block body) return;
@@ -1555,8 +1559,159 @@ public partial class IRGenerator
             }
         }
         foreach (var st in ast.GlobalStatements) Walk(st);
-        // every class that mentions the field answers for it: true only for a str result
-        foreach (var kv in ok) strResultFields[kv.Key] = kv.Value && found.Contains(kv.Key);
+
+        strFieldIsCall = isStrCall;
+        strFieldScanned.Add(ast);
+        PublishStrResultFields();
+    }
+
+    // "Class.field" -> every store the classes make into it is a str, a name or a call (false:
+    // some store is something else), and the fields some store of which is a str-returning call.
+    private Dictionary<string, bool> strFieldOk = new();
+    private HashSet<string> strFieldFound = new();
+    private Action<Dictionary<string, bool>, string, Expression?>? strFieldBind;
+    private Func<Expression?, bool>? strFieldIsCall;
+    private readonly List<ProgramNode> strFieldScanned = new();
+    // "Class.field" keys a str-returning call was stored into through a receiver whose class could not
+    // be told while several classes have a field of that name: no class is marked, and a truth test of
+    // the field on any of them is refused. Members stored that way when no class declares them are kept
+    // by name, and any class's field of that name is refused.
+    private readonly HashSet<string> strFieldAmbiguous = new();
+    private readonly HashSet<string> strFieldAmbiguousMembers = new();
+
+    private void PublishStrResultFields()
+    {
+        foreach (var kv in strFieldOk) strResultFields[kv.Key] = kv.Value && strFieldFound.Contains(kv.Key);
+    }
+
+    /// <summary>
+    /// Applies the stores through a receiver other than `self` (`o.f = g()`) to the class the receiver
+    /// is known to be: an annotated parameter or local, a name bound from a constructor call in the same
+    /// function or at the module's top level, `self.x` whose field x holds a known class. A receiver of
+    /// unknown class takes the store only when exactly one class has a field of that name; otherwise
+    /// nothing is marked and a truth test of the field is refused (<see cref="strFieldAmbiguous"/>).
+    /// Run once, after every module has been scanned.
+    /// </summary>
+    private void ResolveStrFieldOtherStores()
+    {
+        if (strFieldBind == null || strFieldIsCall == null) return;
+        var classes = new HashSet<string>();
+        foreach (var ast in strFieldScanned)
+            foreach (var st in ast.GlobalStatements) CollectClassNames(st, classes);
+        string? ClassOfType(string? t) => t != null && classes.Contains(t) ? t : null;
+        string? CtorClass(Expression? e) => e is CallExpr c
+            ? ClassOfType(c.Callee switch { VariableExpr v => v.Name, MemberAccessExpr m => m.Member, _ => null })
+            : null;
+
+        // (class, field) -> the class the field holds, from `self.x = Cls(...)` / `self.x: Cls`.
+        var fieldClass = new Dictionary<(string, string), string?>();
+        void NoteField((string, string) k, string? c) => fieldClass[k] = fieldClass.TryGetValue(k, out var old) && old != c ? null : c;
+        foreach (var ast in strFieldScanned)
+            foreach (var st in ast.GlobalStatements)
+                if (st is ClassDef cd && cd.Body is Block cb)
+                    foreach (var m in TypeInference.WalkStatements(cb.Statements).OfType<FunctionDef>())
+                        foreach (var w in TypeInference.WalkStatements(m.Body))
+                            switch (w)
+                            {
+                                case AssignStmt { Target: MemberAccessExpr { Object: VariableExpr { Name: "self" } } t } a:
+                                    NoteField((cd.Name, t.Member), CtorClass(a.Value));
+                                    break;
+                                case AnnAssign an when an.Target.StartsWith("self.", StringComparison.Ordinal):
+                                    NoteField((cd.Name, an.Target[5..]), ClassOfType(an.Annotation));
+                                    break;
+                            }
+
+        // name -> class for one scope; a name bound to anything else, or to two classes, is unknown (null).
+        Dictionary<string, string?> EnvOf(IEnumerable<Statement> body, IEnumerable<(string Name, string Type)> typed)
+        {
+            var env = new Dictionary<string, string?>();
+            void Bind(string n, string? c) => env[n] = env.TryGetValue(n, out var old) && old != c ? null : c;
+            foreach (var (n, t) in typed) Bind(n, ClassOfType(t));
+            foreach (var w in TypeInference.WalkStatements(body))
+                switch (w)
+                {
+                    case AssignStmt { Target: VariableExpr v } a: Bind(v.Name, CtorClass(a.Value)); break;
+                    case AssignStmt { Target: TupleExpr te }:
+                        foreach (var el in te.Elements) if (el is VariableExpr tv) Bind(tv.Name, null);
+                        break;
+                    case AnnAssign an: Bind(an.Target, ClassOfType(an.Annotation)); break;
+                    case VarDecl d: Bind(d.Name, ClassOfType(d.VarType)); break;
+                    case AugAssignStmt { Target: VariableExpr av }: Bind(av.Name, null); break;
+                    case ForStmt f: Bind(f.VarName, null); if (f.Var2Name.Length > 0) Bind(f.Var2Name, null); break;
+                    case TupleUnpackStmt u: foreach (var t in u.Targets) Bind(t, null); break;
+                    case WithStmt wi: Bind(wi.AsName, null); break;
+                }
+            return env;
+        }
+
+        void Apply(string? cls, string member, Expression? value, bool isCall, bool aug)
+        {
+            if (cls != null)
+            {
+                string? key = null;
+                for (string? c = cls; c != null && key == null; c = strClassBases.TryGetValue(c, out var bs) && bs.Count > 0 ? bs[0] : null)
+                    if (strFieldOk.ContainsKey(c + "." + member)) key = c + "." + member;
+                key ??= cls + "." + member;
+                if (aug) strFieldOk[key] = false;
+                else
+                {
+                    strFieldBind!(strFieldOk, key, value);
+                    if (isCall) strFieldFound.Add(key);
+                }
+                return;
+            }
+            var cands = strFieldOk.Keys.Where(k => k.EndsWith("." + member, StringComparison.Ordinal)).ToList();
+            if (cands.Count == 1) { Apply(cands[0][..^(member.Length + 1)], member, value, isCall, aug); return; }
+            if (aug) { foreach (var k in cands) strFieldOk[k] = false; return; }
+            if (!isCall) return;
+            if (cands.Count == 0) strFieldAmbiguousMembers.Add(member);
+            else foreach (var k in cands) strFieldAmbiguous.Add(k);
+        }
+
+        void Walk(ProgramNode ast, IEnumerable<Statement> body, Dictionary<string, string?> env, string? ownerClass)
+        {
+            foreach (var w in TypeInference.WalkStatements(body))
+            {
+                if (w is not (AssignStmt { Target: MemberAccessExpr } or AugAssignStmt { Target: MemberAccessExpr })) continue;
+                var target = (MemberAccessExpr)(w is AssignStmt asg ? asg.Target : ((AugAssignStmt)w).Target);
+                if (target.Object is VariableExpr { Name: "self" }) continue;
+                string? cls = target.Object switch
+                {
+                    VariableExpr v => env.TryGetValue(v.Name, out var c) ? c : null,
+                    MemberAccessExpr { Object: VariableExpr { Name: "self" } } sf when ownerClass != null
+                        => fieldClass.GetValueOrDefault((ownerClass, sf.Member)),
+                    _ => null,
+                };
+                var val = (w as AssignStmt)?.Value;
+                Apply(cls, target.Member, val, w is AssignStmt && strFieldIsCall(val), w is AugAssignStmt);
+            }
+        }
+
+        foreach (var ast in strFieldScanned)
+        {
+            var moduleEnv = EnvOf(ast.GlobalStatements.Where(st => st is not (ClassDef or FunctionDef)), Array.Empty<(string, string)>());
+            Dictionary<string, string?> FnEnv(FunctionDef fn)
+            {
+                var env = EnvOf(new[] { fn.Body }, fn.Params.Where(p => p.Type.Length > 0).Select(p => (p.Name, p.Type)));
+                foreach (var p in fn.Params.Where(p => p.Type.Length == 0)) env[p.Name] = null;
+                foreach (var kv in moduleEnv) env.TryAdd(kv.Key, kv.Value);
+                return env;
+            }
+            foreach (var fn in ast.Functions) Walk(ast, new[] { fn.Body }, FnEnv(fn), null);
+            foreach (var st in ast.GlobalStatements)
+                if (st is ClassDef cd && cd.Body is Block cb)
+                    foreach (var m in TypeInference.WalkStatements(cb.Statements).OfType<FunctionDef>())
+                        Walk(ast, new[] { m.Body }, FnEnv(m), cd.Name);
+            Walk(ast, ast.GlobalStatements.Where(st => st is not (ClassDef or FunctionDef)), moduleEnv, null);
+        }
+        PublishStrResultFields();
+    }
+
+    private static void CollectClassNames(Statement st, HashSet<string> into)
+    {
+        if (st is not ClassDef cd) return;
+        into.Add(cd.Name);
+        if (cd.Body is Block b) foreach (var m in TypeInference.WalkStatements(b.Statements)) CollectClassNames(m, into);
     }
 
     /// <summary>Every name a `global` statement in this body declares.</summary>

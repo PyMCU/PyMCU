@@ -1310,6 +1310,7 @@ public partial class IRGenerator
                 topLevelInstanceTargets.Add(tlTv.Name);
 
         ScanGlobals(mainAst);
+        ResolveStrFieldOtherStores();
         ScanFunctions(mainAst);
         // Whole-program write-count pre-scan for the proven power-of-two modulo rewrite
         // (Expr.cs). Purely structural, over the AST only -- see ProvenDivisors.cs.
@@ -4159,7 +4160,50 @@ public partial class IRGenerator
             mod = null;
             return false;
         }
+        // The flat table is the union of every file's imports: a module that did not import the
+        // name has no binding for it, whatever another module imported under that spelling.
+        string owner = LexicalModulePrefix();
+        // A star import is expanded from the names the exporter's own tree shows, which misses what
+        // it re-exports from a conditional import: such a module keeps the flat table.
+        if (owner.Length > 0 && importedAliases.TryGetValue(name, out var flat)
+            && !ModuleHasStarImport(owner)
+            && !(perModuleImportedAliases.TryGetValue(owner, out var ownerTable) && ownerTable.ContainsKey(name))
+            && !(flat != null && (flat == "pymcu.arena"
+                 || (flat.StartsWith("pymcu.", StringComparison.Ordinal) && CompilerNamedCallees.Contains(name)))))
+        {
+            mod = null;
+            return false;
+        }
         return importedAliases.TryGetValue(name, out mod);
+    }
+
+    private HashSet<string>? _starImportingPrefixes;
+
+    private bool ModuleHasStarImport(string prefix)
+    {
+        _starImportingPrefixes ??= importedModuleAsts.Where(kv => kv.Value.Imports.Any(i => i.WasStarImport))
+            .Select(kv => kv.Key.Replace('.', '_') + "_").ToHashSet();
+        return _starImportingPrefixes.Contains(prefix);
+    }
+
+    private Dictionary<string, List<string>>? _prefixesBySourcePath;
+
+    /// <summary>
+    /// The prefix of the module whose FILE the code being lowered was written in. An inherited
+    /// method expands under the subclass's prefix but is the base module's code, and it sees the
+    /// base module's imports. The code's own module stands in when the file is not known (the
+    /// modules carry no paths) or when several modules answer to the same path.
+    /// </summary>
+    private string LexicalModulePrefix()
+    {
+        string own = OwnModulePrefix();
+        if (string.IsNullOrEmpty(currentSourcePath)) return own;
+        _prefixesBySourcePath ??= importedModuleAsts.Keys
+            .Select(m => (Path: PathOfModule(m), Prefix: m.Replace('.', '_') + "_"))
+            .Where(t => t.Path.Length > 0).GroupBy(t => t.Path)
+            .ToDictionary(g => g.Key, g => g.Select(t => t.Prefix).ToList());
+        return _prefixesBySourcePath.TryGetValue(currentSourcePath, out var cands)
+               && !cands.Contains(own) && cands.Count == 1 ? cands[0] : own;
     }
 
     /// <summary>
