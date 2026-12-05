@@ -317,4 +317,35 @@ public class OptionalModuleGlobalTests
     {
         Gen(cpython, Narrowed("noop()"));
     }
+
+    // Every place that records a compile-time None fact for a name must keep it away from an optional
+    // module global. The sites below name something that is never one (a parameter, a property key,
+    // a flattened field, or the scan's own registration, which the registration undoes); any other
+    // site has to go through NoteNoneValued, which does.
+    private static readonly string[] NoneFactArgumentsThatCannotBeAModuleGlobal =
+    {
+        "paramName", "propNoneKey", "flattenedName", "qualifiedParam", "paramKey", "n",
+        "currentModulePrefix + name",
+    };
+
+    [Fact]
+    public void ANewSiteThatRecordsANoneFactMustGoThroughNoteNoneValued()
+    {
+        string dir = System.IO.Path.Combine(RepositoryFile.Root(), "src", "compiler", "IR", "IRGenerator");
+        var raw = new List<string>();
+        foreach (var file in System.IO.Directory.GetFiles(dir, "*.cs"))
+            foreach (var line in System.IO.File.ReadLines(file))
+            {
+                int at = line.IndexOf("noneValuedNames.Add(", System.StringComparison.Ordinal);
+                if (at < 0 || line.TrimStart().StartsWith("//")) continue;
+                string arg = line[(at + "noneValuedNames.Add(".Length)..];
+                arg = arg[..arg.IndexOf(')')];
+                if (!NoneFactArgumentsThatCannotBeAModuleGlobal.Contains(arg))
+                    raw.Add(System.IO.Path.GetFileName(file) + ": " + line.Trim());
+            }
+        // OptionalGlobals.cs holds NoteNoneValued itself, the one place allowed to add the key it was given.
+        raw.RemoveAll(l => l.StartsWith("OptionalGlobals.cs:"));
+        raw.Should().BeEmpty("a site that adds a None fact for an arbitrary key must call NoteNoneValued, "
+            + "or an optional module global would fold a test another function can change");
+    }
 }
