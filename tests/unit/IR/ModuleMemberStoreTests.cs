@@ -79,4 +79,12 @@ public class ModuleMemberStoreTests
             .OfType<Copy>().Count(c => c.Dst is Variable { Name: "ma_x" });
         Assert.Equal(2, stores);
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAttributeTheModuleNeverBoundIsRefusedAtTheStore(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "import ma\nma.nonexistent = 3\n", Ma));
+        Assert.Contains("cannot be created from another module", ex.Message);
+        Assert.Equal(2, ex.Line);
+    }
 }

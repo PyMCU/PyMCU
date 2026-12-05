@@ -3396,6 +3396,18 @@ public partial class IRGenerator
                     + "so a store from another module would change nothing the module's own code reads. "
                     + "Assign it inside the module that defines it, or give it a value that changes "
                     + "at run time.", memExpr2);
+            if (importedModuleAsts.TryGetValue(storeReal ?? storeMod.Name, out var storeAst))
+            {
+                if (!ModuleBindsName(storeAst, memExpr2.Member))
+                    throw UserError(
+                        $"a module attribute cannot be created from another module: '{storeBase}' binds no "
+                        + $"'{memExpr2.Member}'. Define '{memExpr2.Member}' in '{storeBase}' (a global with a "
+                        + "starting value) and assign it from here.", memExpr2);
+                throw UserError(
+                    $"'{storeMod.Name}.{memExpr2.Member}' is bound in module '{storeBase}' to something that is not a "
+                    + "number slot (a function, class, list or instance), and a store from another module "
+                    + "would change nothing that module reads. Assign it inside that module.", memExpr2);
+            }
         }
 
         // RFC 0009: an Optional field is phase 2 -- a field store that kept only the

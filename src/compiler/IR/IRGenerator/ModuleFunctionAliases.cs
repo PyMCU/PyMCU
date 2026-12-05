@@ -117,4 +117,31 @@ public partial class IRGenerator
         Visit(ast.GlobalStatements);
         return found;
     }
+
+    /// Whether a module's source binds <paramref name="name"/> at its top level or through a
+    /// `global` declaration: an assignment, a def, a class, an import or a loop/with target.
+    private static bool ModuleBindsName(ProgramNode ast, string name)
+    {
+        bool Binds(IEnumerable<Statement> body) => TypeInference.WalkStatements(body).Any(st => st switch
+        {
+            AssignStmt { Target: VariableExpr v } => v.Name == name,
+            AssignStmt { Target: TupleExpr t } => t.Elements.OfType<VariableExpr>().Any(v => v.Name == name),
+            AugAssignStmt { Target: VariableExpr v } => v.Name == name,
+            AnnAssign a => a.Target == name,
+            VarDecl d => d.Name == name,
+            TupleUnpackStmt u => u.Targets.Contains(name),
+            ForStmt f => f.VarName == name || f.Var2Name == name,
+            WithStmt w => w.AsName == name,
+            FunctionDef fd => fd.Name == name,
+            ClassDef cd => cd.Name == name,
+            ImportStmt im => im.Symbols.Any(sy => (im.Aliases.TryGetValue(sy, out var al) ? al : sy) == name)
+                || (im.Symbols.Count == 0 && (im.ModuleAlias.Length > 0 ? im.ModuleAlias : im.ModuleName) == name),
+            _ => false,
+        });
+        if (Binds(ast.GlobalStatements) || ast.Functions.Any(f => f.Name == name)) return true;
+        foreach (var fn in AllDefs(ast))
+            if (TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>().Any(g => g.Names.Contains(name))
+                && Binds(fn.Body.Statements)) return true;
+        return false;
+    }
 }
