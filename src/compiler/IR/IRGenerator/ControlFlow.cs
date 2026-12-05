@@ -988,15 +988,19 @@ public partial class IRGenerator
         return null;
     }
 
+    /// Whether the class or any base of it, every one searched, owns the field under a key in the set.
+    private bool StrFieldKeyInChain(string cls, string member, HashSet<string> keys, int depth = 0)
+        => keys.Contains(cls + "." + member)
+           || depth < 20 && strClassBases.TryGetValue(cls, out var bases)
+              && bases.Any(b => StrFieldKeyInChain(b, member, keys, depth + 1));
+
     /// A str-returning call was stored into this field through a receiver whose class the scan could
     /// not tell, so no class is marked and its truth cannot be tested as a str's: refuse, never guess.
     private void RefuseAmbiguousStrField(Expression e)
     {
         if (e is not MemberAccessExpr m || strFieldAmbiguous.Count + strFieldAmbiguousMembers.Count == 0
             || StrFieldReceiverClass(m) is not { } cls) return;
-        string shown = !string.IsNullOrEmpty(currentModulePrefix) && cls.StartsWith(currentModulePrefix, StringComparison.Ordinal)
-            ? cls[currentModulePrefix.Length..] : cls;
-        if (!strFieldAmbiguous.Contains(shown + "." + m.Member) && !strFieldAmbiguousMembers.Contains(m.Member)) return;
+        if (!strFieldAmbiguousMembers.Contains(m.Member) && !StrFieldKeyInChain(cls, m.Member, strFieldAmbiguous)) return;
         throw UserError($"the field '{m.Member}' is stored the result of a call that returns str through a receiver "
             + "whose class is not known here, and more than one class has a field of that name, so a truth test "
             + "of it cannot tell an empty text from a number. Bind the receiver to a name from its constructor "

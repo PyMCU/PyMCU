@@ -445,4 +445,41 @@ public class StrTruthinessTests
             + "def wr():\n    o.name = pick(1)\nwr()\n", cpython));
         Assert.Contains("'name'", ex.Message);
     }
+
+    private const string BaseSubAndOther =
+        "class Base:\n    def __init__(self):\n        self.name = \"x\"\n"
+        + "class Sub(Base):\n    def other(self) -> uint8:\n        return 1\n"
+        + "class C:\n    def __init__(self, n: uint8):\n        self.name = n\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAmbiguousStrFieldIsRefusedOnASubclassInstanceToo(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(StrPick + BaseSubAndOther + "s = Sub()\n"
+            + "def wr(o):\n    o.name = pick(1)\n"
+            + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+            + "def main():\n    wr(s)\n    x: uint8 = rd()\nmain()\n", cpython));
+        Assert.Contains("'name'", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughASubclassReceiverMarksTheBaseClassField(bool cpython)
+    {
+        var ir = Gen(StrPick + BaseSubAndOther + "s = Sub()\nc = C(0)\ndef wr():\n    s.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+                     + "def rdc() -> uint8:\n    if c.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr()\n    x: uint8 = rd()\n    y: uint8 = rdc()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+        Assert.False(ComparesWithEmptyId(Body(ir, "rdc")));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AStoreThroughAnUnknownReceiverFindsTheOnlyBaseClassField(bool cpython)
+    {
+        var ir = Gen(StrPick + "class Base:\n    def __init__(self):\n        self.name = \"x\"\n"
+                     + "class Sub(Base):\n    def other(self) -> uint8:\n        return 1\n"
+                     + "s = Sub()\ndef wr(o):\n    o.name = pick(1)\n"
+                     + "def rd() -> uint8:\n    if s.name:\n        return 1\n    return 0\n"
+                     + "def main():\n    wr(s)\n    x: uint8 = rd()\nmain()\n", cpython);
+        Assert.True(ComparesWithEmptyId(Body(ir, "rd")));
+    }
 }
