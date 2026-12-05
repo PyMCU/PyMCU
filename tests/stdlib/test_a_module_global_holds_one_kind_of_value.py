@@ -148,6 +148,28 @@ def test_what_has_no_tag_slot_is_refused_with_the_reason(tmp_path, py_parser, va
 
 
 @pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_from_import_of_an_optional_global_is_refused_with_the_reason(tmp_path, py_parser):
+    lib = ("x = None\ndef put(a: uint8):\n    global x\n    x = a\n")
+    (tmp_path / "optlib.py").write_text("from pymcu.types import uint8\n" + lib)
+    proc = build(tmp_path, "from optlib import x, put\nput(PORTB.value)\nif x is not None:\n    PORTB.value = x\n", py_parser)
+
+    refused(proc, 3, "CPython binds a copy at import")
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_another_modules_optional_global_is_read_and_stored_through_the_module(tmp_path, py_parser):
+    (tmp_path / "optlib.py").write_text(
+        "from pymcu.types import uint8\nx = None\ndef put(a: uint8):\n    global x\n    x = a\n")
+    proc = build(tmp_path, "import optlib\noptlib.put(PORTB.value)\nif optlib.x is not None:\n    PORTB.value = optlib.x\n"
+                 "optlib.x = None\n", py_parser)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    import json
+    mir = json.loads((tmp_path / "o.mir").read_text())
+    assert "optlib_x$tag" in [g["name"] for g in mir["globals"]]
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
 def test_a_global_that_only_holds_numbers_still_compiles(tmp_path, py_parser):
     proc = build(tmp_path, "x = 0\ndef setup(a: uint8):\n    global x\n    x = a + 1\n"
                  "setup(PORTB.value)\nPORTB.value = x\n", py_parser)

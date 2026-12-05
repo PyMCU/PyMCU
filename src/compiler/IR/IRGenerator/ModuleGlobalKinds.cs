@@ -26,6 +26,26 @@ public partial class IRGenerator
         pendingOptionalGlobals.Clear();
         optionalModuleGlobals.Clear();
         var files = modules.Select(kv => (Key: (string?)kv.Key, Ast: kv.Value)).Prepend((Key: (string?)null, Ast: mainAst)).ToList();
+        // `m.name` written or read from another file (`import m` or `import m as q`): another frame
+        // of the program touches that global, though no def of its own module does.
+        var crossStores = new List<(string Module, string Name, AssignStmt At)>();
+        var crossRefs = new HashSet<(string Module, string Name)>();
+        foreach (var (_, fast) in files)
+        {
+            var alias = new Dictionary<string, string>();
+            foreach (var imp in fast.Imports)
+                if (imp.Symbols.Count == 0)
+                    alias[string.IsNullOrEmpty(imp.ModuleAlias) ? imp.ModuleName : imp.ModuleAlias] = imp.ModuleName;
+            if (alias.Count == 0) continue;
+            foreach (var n in AstNodes(fast, descendIntoFunctions: true))
+            {
+                if (n is MemberAccessExpr { Object: VariableExpr v } ma && alias.TryGetValue(v.Name, out var target))
+                    crossRefs.Add((target, ma.Member));
+                if (n is AssignStmt { Target: MemberAccessExpr { Object: VariableExpr sv } tma } sa
+                    && alias.TryGetValue(sv.Name, out var stored))
+                    crossStores.Add((stored, tma.Member, sa));
+            }
+        }
         foreach (var (module, ast) in files)
         {
             var annotated = new Dictionary<string, string>();
@@ -143,6 +163,16 @@ public partial class IRGenerator
                     if (st is AssignStmt { Target: VariableExpr v } a && declared.Contains(v.Name))
                         Site(v.Name, a.Value, a, true);
             }
+            if (module != null)
+            {
+                foreach (var (m, n) in crossRefs) if (m == module) seenByDef.Add(n);
+                foreach (var (m, n, at) in crossStores)
+                    // A float, str, tuple or list stored from here keeps the store's own refusal, which names
+                    // the `m.x` it is written as and the file it is written in.
+                    if (m == module && at.Value is not (StringLiteral or TupleExpr or ListExpr or DictExpr or SetExpr
+                            or FloatLiteral or UnaryExpr { Operand: FloatLiteral }))
+                        Site(n, at.Value, at, false, deep: true, classify: true);
+            }
             // A straight-line store at the top level is ordered with the module's other code, so it
             // is left alone unless a def's store or a condition makes the order unknowable.
             foreach (var a in straightLine)
@@ -239,6 +269,27 @@ public partial class IRGenerator
                             + "sequence.", at));
                 }
             }
+        }
+        RefuseFromImportOfSharedGlobals(files);
+    }
+
+    /// <summary>
+    /// `from m import x` binds a COPY of x at import time, in CPython and here: the name would not
+    /// follow a later store to m.x, so an optional module global cannot be imported that way.
+    /// </summary>
+    private void RefuseFromImportOfSharedGlobals(List<(string? Key, ProgramNode Ast)> files)
+    {
+        foreach (var (ast, name, _, _) in pendingOptionalGlobals)
+        {
+            string? owner = files.First(f => ReferenceEquals(f.Ast, ast)).Key;
+            if (owner == null) continue;
+            foreach (var (fkey, fast) in files)
+                foreach (var imp in fast.Imports)
+                    if (imp.ModuleName == owner && imp.Symbols.Contains(name))
+                        throw InModule(fkey, UserError(
+                            $"'{name}' can be None and is reassigned in '{owner}'; CPython binds a copy at import, "
+                            + $"so `from {owner} import {name}` would not follow it. Use `import {owner}` and "
+                            + $"read `{owner}.{name}`.", imp));
         }
     }
 

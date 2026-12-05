@@ -3389,6 +3389,18 @@ public partial class IRGenerator
                     $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "
                     + "so it cannot be assigned from another module: a call through the name is lowered to a "
                     + "direct call and never reads the assignment.", memExpr2);
+            if (IsTaggedGlobalKey(storeKey) && mutableGlobals.TryGetValue(storeKey, out var sharedType))
+            {
+                // An optional module global of that module: the payload when there is one, then the tag,
+                // exactly as the module's own functions store it.
+                var sharedTgt = new Variable(storeKey, sharedType);
+                RefuseNonNumberStoreToSharedGlobal(sharedTgt, stmt.Value, value);
+                if (stmt.Value is not NoneLiteral && value is not NoneVal)
+                    Emit(new Copy(value, UnionPayloadStoreTarget(sharedTgt, value, stmt.Value)));
+                EmitOptionalTagWrite(sharedTgt, stmt.Value, value);
+                constantVariables.Remove(storeKey);
+                return;
+            }
             if (mutableGlobals.TryGetValue(storeKey, out var storeType)
                 && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey))
             {

@@ -3339,6 +3339,12 @@ public partial class IRGenerator
                 && EnsureUnionField(flat, cls, ma.Member, out _))
                 return flat;
         }
+        // `import m as q; q.x`: a module alias names the module's own flat prefix.
+        if (optionalModuleGlobals.Count > 0 && TryImportedAlias(ov.Name, out var realMod) && realMod != null)
+        {
+            string modFlat = realMod.Replace('.', '_') + "_" + ma.Member;
+            if (IsTaggedGlobalKey(modFlat)) return modFlat;
+        }
         return null;
     }
 
