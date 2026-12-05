@@ -4174,6 +4174,20 @@ public partial class IRGenerator
         if (perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
             && own.TryGetValue(name, out mod))
             return true;
+        // The entry file binds what it imports itself, and a star import hands it what the
+        // star's module defines or imports (the expander puts those in its own table). A name
+        // only another file imported is a NameError there, as in CPython: the flat table held
+        // it for that file, not for the entry.
+        if (OwnModulePrefix().Length == 0 && OwningModulePrefix().Length == 0 && OtherModuleImports(name)
+            && importedAliases.TryGetValue(name, out var otherFlat)
+            // shortcut: a name the library (pymcu.*) defines stays on the flat table, because the
+            // library's facade bodies are lowered here with no module prefix and no source path,
+            // so the entry file cannot be told apart from them; lift it when they carry both.
+            && otherFlat != null && !otherFlat.StartsWith("pymcu.", StringComparison.Ordinal))
+        {
+            mod = null;
+            return false;
+        }
         // The flat table also holds the entry file's imports, which no other module sees
         // (the same rule as EntryBareHidden): a module that never imported the name has no
         // binding for it, whatever the entry file imported under that spelling.
