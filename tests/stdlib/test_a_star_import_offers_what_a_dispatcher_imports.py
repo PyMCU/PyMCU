@@ -75,3 +75,26 @@ def test_an_importers_own_def_wins_over_a_name_the_star_only_re_exports(tmp_path
     calls = {i["functionName"] for fn in ir["functions"] if fn["name"] == "user_h"
              for i in fn["body"] if i["$t"] == "call"}
     assert calls <= {"user_f"}
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_a_def_written_before_the_star_loses_to_it(tmp_path, py_parser):
+    (tmp_path / "impl_a.py").write_text("def f() -> int:\n    return 5\n")
+    (tmp_path / "mb.py").write_text("from impl_a import f\n")
+    (tmp_path / "main.py").write_text(
+        "from pymcu.types import uint8\ndef f() -> int:\n    return 9\nfrom mb import *\nx: uint8 = f()\n")
+    env = dict(os.environ)
+    if py_parser:
+        env["PYMCU_PY_PARSER"] = "1"
+    else:
+        env.pop("PYMCU_PY_PARSER", None)
+    proc = subprocess.run(
+        [str(PYMCUC), str(tmp_path / "main.py"), "--target", "atmega328p", "--freq", "16000000",
+         "-I", str(tmp_path), "-I", str(STDLIB), "--emit-ir", str(tmp_path / "o.mir")],
+        capture_output=True, text=True, env=env)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    ir = json.loads((tmp_path / "o.mir").read_text())
+    calls = {i["functionName"] for fn in ir["functions"] if fn["name"] == "main"
+             for i in fn["body"] if i["$t"] == "call"}
+    assert "impl_a_f" in calls and "f" not in calls

@@ -59,6 +59,7 @@ public class StarImportOffersImportedNamesTests
     {
         var imp = new ImportStmt("m", new List<string> { "*" });
         var importer = Parse("from m import *\ndef f():\n    pass\n", cpython);
+        imp.Line = 1;
 
         StarImportExpander.Expand(imp, Parse(M, cpython), importer);
 
@@ -76,5 +77,16 @@ public class StarImportOffersImportedNamesTests
         StarImportExpander.Expand(imp, Parse(M, cpython), importer);
 
         Assert.Contains("own", imp.Symbols);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABindingWrittenBeforeTheStarDoesNotHideTheName(bool cpython)
+    {
+        var imp = new ImportStmt("m", new List<string> { "*" }) { Line = 2 };
+        var importer = Parse("def f():\n    pass\nfrom m import *\n", cpython);
+
+        StarImportExpander.Expand(imp, Parse(M, cpython), importer);
+
+        Assert.Contains("f", imp.Symbols);
     }
 }

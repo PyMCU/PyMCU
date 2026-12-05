@@ -44,7 +44,7 @@ public static class StarImportExpander
         if (!IsStar(imp)) return;
 
         imp.Symbols.Clear();
-        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer));
+        imp.Symbols.AddRange(ExportedNames(module, includeImports: true, importer, imp.Line));
         imp.WasStarImport = true;
     }
 
@@ -56,14 +56,14 @@ public static class StarImportExpander
     public static void Refresh(ImportStmt imp, ProgramNode module, ProgramNode? importer = null)
     {
         if (!imp.WasStarImport) return;
-        foreach (var n in ExportedNames(module, includeImports: true, importer))
+        foreach (var n in ExportedNames(module, includeImports: true, importer, imp.Line))
             if (!imp.Symbols.Contains(n)) imp.Symbols.Add(n);
     }
 
     /// <summary>
     /// The names `from module import *` binds, in source order and without duplicates.
     /// </summary>
-    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false, ProgramNode? importer = null)
+    public static List<string> ExportedNames(ProgramNode module, bool includeImports = false, ProgramNode? importer = null, int afterLine = 0)
     {
         var declared = DeclaredAll(module);
         if (declared != null) return declared;
@@ -109,15 +109,18 @@ public static class StarImportExpander
                     string bound = imp.Aliases.TryGetValue(sym, out var alias) ? alias : sym;
                     // A name the module only re-exports is the importer's to redefine: in Python its
                     // own later `def` wins, and offering it here would collide with that definition.
-                    if (importer == null || !DefinesAtTopLevel(importer, bound)) Add(bound);
+                    if (importer == null || !DefinesAtTopLevel(importer, bound, afterLine)) Add(bound);
                 }
         }
 
         return names;
     }
 
-    private static bool DefinesAtTopLevel(ProgramNode ast, string name) =>
-        ast.Functions.Any(f => f.Name == name) || ast.GlobalStatements.Any(st => st switch
+    // Only a binding written AFTER the star import line wins over it, as in Python; one written
+    // before is rebound by the star, and the name stays offered so the importer's rebind-order
+    // rule decides what happens to it.
+    private static bool DefinesAtTopLevel(ProgramNode ast, string name, int afterLine) =>
+        ast.Functions.Any(f => f.Name == name && f.Line > afterLine) || ast.GlobalStatements.Any(st => st.Line > afterLine && st switch
         {
             ClassDef c => c.Name == name,
             FunctionDef f => f.Name == name,
