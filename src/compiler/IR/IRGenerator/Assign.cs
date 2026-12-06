@@ -10855,6 +10855,19 @@ public partial class IRGenerator
             }
 
             string elemName = qualified + "__" + k;
+
+            // An element that is the NAME of an instance is that instance, not a copy of its handle: the
+            // slot aliases it (as a hoisted `(a, b)` does), so a field read through the element reaches the
+            // fields the instance owns. A handle copy left `objs__0_v` unwritten and `for p in objs: p.v`
+            // read zero for a field holding a run-time value.
+            if (elemExprs[k] is VariableExpr instNameElem && ctorClasses[k] == null
+                && !string.IsNullOrEmpty(InstanceClassOfName(instNameElem.Name)))
+            {
+                VisitStatement(new AssignStmt(new VariableExpr(target.Name + "__" + k), instNameElem) { Line = instNameElem.Line });
+                instanceClasses[elemName] = InstanceClassOfName(instNameElem.Name)!;
+                continue;
+            }
+
             variableTypes[elemName] = slotDt;
 
             // ZCA constructor element: build the instance directly into the slot (like a plain

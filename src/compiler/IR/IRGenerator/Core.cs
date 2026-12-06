@@ -426,6 +426,13 @@ public partial class IRGenerator
     /// </summary>
     private void BindInstanceForIteration(string src, string dst)
     {
+        // An element that names another instance (`[a, b]`) is that instance: bind to it, as the loop does.
+        if (variableAliases.TryGetValue(src, out var elemAlias) && !string.IsNullOrEmpty(elemAlias)
+            && instanceClasses.ContainsKey(src))
+        {
+            BindLoopVarToInstance(src, dst);
+            return;
+        }
         // The stale marks of the binding dst replaces die first (same rebind rule as
         // BindLoopVarToInstance): an earlier scalar fold or an earlier class on the
         // name must not describe this iteration's instance.
@@ -444,6 +451,23 @@ public partial class IRGenerator
             {
                 DataType dt = DataTypeExtensions.StringToDataType(type);
                 variableTypes[to] = dt;
+                // An Optional field is a payload plus its `$tag` byte. The copy carries the tag, and the
+                // payload only when the tag says there is one: a None field has no payload to read, and
+                // reading its slot (never written) was a read-never-written the verifier rightly flags.
+                if (EnsureUnionField(from, cls, field, out var fieldMembers))
+                {
+                    EnsureUnionField(to, cls, field, out _);
+                    variableTypes[to + "$tag"] = DataType.UINT8;
+                    var fromTag = new Variable(from + "$tag", DataType.UINT8);
+                    string noPayload = MakeLabel();
+                    if (NoneIndex(fieldMembers) >= 0)
+                        Emit(new JumpIfEqual(fromTag, new Constant(NoneIndex(fieldMembers)), noPayload));
+                    variableTypes[to] = variableTypes.TryGetValue(from, out var pdt) ? pdt : dt;
+                    Emit(new Copy(new Variable(from, variableTypes[to]), new Variable(to, variableTypes[to])));
+                    Emit(new Label(noPayload));
+                    Emit(new Copy(fromTag, new Variable(to + "$tag", DataType.UINT8)));
+                    continue;
+                }
                 Emit(new Copy(new Variable(from, dt), new Variable(to, dt)));
             }
         }
