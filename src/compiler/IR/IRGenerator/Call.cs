@@ -8576,6 +8576,7 @@ public partial class IRGenerator
     // min(xs): expanded to the above over the array's elements.
     private Val EmitMinBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         RefuseMinMaxOverInstances(expr, "min");
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "min");
@@ -8616,6 +8617,7 @@ public partial class IRGenerator
     // max(xs): expanded to the above over the array's elements.
     private Val EmitMaxBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         RefuseMinMaxOverInstances(expr, "max");
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "max");
@@ -8690,6 +8692,19 @@ public partial class IRGenerator
         return v;
     }
 
+    /// `sum([v + 1 for v in xs])`: a bracketed comprehension as the one argument of a reduction is the
+    /// generator expression it spells (the list is consumed on the spot), which already reads a stored list.
+    private static CallExpr ListCompArgAsGenerator(CallExpr expr)
+    {
+        if (expr.Args.Count == 0 || expr.Args[0] is not ListCompExpr lc) return expr;
+        var args = new List<Expression>(expr.Args)
+        {
+            [0] = new GeneratorExpr(lc.Element, lc.VarName, lc.Iterable, lc.Var2Name, lc.Iterable2, lc.Filter)
+                { Line = lc.Line, Column = lc.Column },
+        };
+        return new CallExpr(expr.Callee, args) { Line = expr.Line, Column = expr.Column };
+    }
+
     // sum(seq): fold a list literal or sum a fixed-size array's unrolled elements.
     //
     // Both lower to the `+` chain CPython evaluates, `seq[0] + seq[1] + ...`, through
@@ -8700,6 +8715,7 @@ public partial class IRGenerator
     // uint8 200 + 100 + 50 to 94.
     private Val EmitSumBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "sum");
         if (expr.Args.Count != 1) throw UserError("sum() expects exactly one argument", expr.Callee);
@@ -8954,6 +8970,7 @@ public partial class IRGenerator
     // OR-reduction over the elements.
     private Val EmitAnyBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count != 1) throw UserError("any() expects exactly one argument", expr.Callee);
         if (expr.Args[0] is GeneratorExpr) return EmitGenExpReduction(expr, "any");
         if (!(expr.Args[0] is ListExpr le)) throw UserError("any() requires a list literal argument", ArgAt(expr, 0));
@@ -8990,6 +9007,7 @@ public partial class IRGenerator
     // AND-reduction over the elements.
     private Val EmitAllBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count != 1) throw UserError("all() expects exactly one argument", expr.Callee);
         if (expr.Args[0] is GeneratorExpr) return EmitGenExpReduction(expr, "all");
         if (!(expr.Args[0] is ListExpr le)) throw UserError("all() requires a list literal argument", ArgAt(expr, 0));

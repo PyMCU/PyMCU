@@ -425,6 +425,14 @@ public partial class IRGenerator
         GenExpWalk(gen, name, (g, guarded) =>
         {
             Val v = VisitExpression(g.Element);
+            // The element can be the loop variable itself, which the next pass overwrites: the best so
+            // far is a copy, or `max(v for v in xs)` over a stored list compared v with v and answered the last.
+            if (v is Variable)
+            {
+                var held = MakeTemp(GetValType(v));
+                Emit(new Copy(v, held));
+                v = held;
+            }
             if (produced == null)
             {
                 if (best == null) best = v;
