@@ -1792,14 +1792,17 @@ public partial class IRGenerator
         // Snapshot current field values (flattened/aliased) before we repoint the instance.
         // A union field reads as a tagged val -- payload var plus its `$tag` -- and the
         // slot keeps both: payload at the payload width, then the tag byte beside it.
-        var fieldVals = new List<(string Field, int Off, DataType Ty, int TagOff, Val V)>();
+        var fieldVals = new List<(string Field, int Off, DataType Ty, int TagOff, Val V, Expression? Src)>();
         int off = 0;
         foreach (var (field, type, _) in layout)
         {
             DataType dt = SlotFieldPayloadType(cls, field, type);
-            Val v = VisitExpression(new MemberAccessExpr(new VariableExpr(name), field));
+            var fieldRead = new MemberAccessExpr(new VariableExpr(name), field);
+            Val v = VisitExpression(fieldRead);
             bool un = IsUnionField(cls, field, out _);
-            fieldVals.Add((field, off, dt, un ? off + dt.SizeOf() : -1, v));
+            // A union field the flat storage still holds as None must be boxed as None: with no source
+            // expression the value read as its payload member and the slot's tag said "number".
+            fieldVals.Add((field, off, dt, un ? off + dt.SizeOf() : -1, v, un && IsNoneValued(fieldRead) ? fieldRead : null));
             off += dt.SizeOf() + (un ? 1 : 0);
         }
 
@@ -1817,11 +1820,11 @@ public partial class IRGenerator
         instanceClasses[qn] = cls;
         slotInstances[qn] = slot;
 
-        foreach (var (ffield, foff, fty, ftag, fv) in fieldVals)
+        foreach (var (ffield, foff, fty, ftag, fv, fsrc) in fieldVals)
         {
             if (ftag >= 0)
                 EmitSlotUnionFieldStore(slot, false, foff, fty, ftag, cls, ffield,
-                    null, fv, total, byteWise: true);
+                    fsrc, fv, total, byteWise: true);
             else
                 EmitSlotFieldStore(slot, false, foff, fty, fv, total, byteWise: true);
         }
@@ -3582,19 +3585,25 @@ public partial class IRGenerator
                     return;
                 }
         }
-        if (memExpr2.Object is VariableExpr slotInst)
+        // `objs[0].f = v` on a list of boxed instances: the element's slot, found by its constant index.
+        string? slotElementKey = memExpr2.Object is IndexExpr { Target: VariableExpr slotElemArr } slotElemIdx
+            && TryEvalElemConst(slotElemIdx.Index, out int slotElemK)
+            ? ResolveNameKey(slotElemArr.Name) + "__" + slotElemK : null;
+        if (memExpr2.Object is VariableExpr or IndexExpr && (memExpr2.Object is VariableExpr || slotElementKey != null))
         {
+            string slotInstName = memExpr2.Object is VariableExpr slotInstV ? slotInstV.Name : slotElementKey!;
             // Resolve the instance like the read side does: qualify with the inline prefix /
             // current function FIRST (so `self` inside a force-inlined method resolves to the
             // bound slot instance), then fall back to the bare name. Without the qualified form,
             // `self._field = v` in a force-inlined method chased a non-existent alias for bare
             // "self" and the slot store was silently dropped (e.g. sample()'s self._reads += 1).
             string Chase(string s) { while (s != null && variableAliases.TryGetValue(s, out var a)) s = a; return s; }
-            string qualified = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + slotInst.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + slotInst.Name : slotInst.Name);
+            string qualified = slotElementKey != null ? slotInstName
+                : !string.IsNullOrEmpty(currentInlinePrefix)
+                    ? currentInlinePrefix + slotInstName
+                    : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + slotInstName : slotInstName);
             string sb = Chase(qualified);
-            if (sb == null || !slotInstances.ContainsKey(sb)) sb = Chase(slotInst.Name);
+            if (sb == null || !slotInstances.ContainsKey(sb)) sb = Chase(slotInstName);
             if (sb != null && slotInstances.TryGetValue(sb, out var slotArrW)
                 && instanceClasses.TryGetValue(sb, out var slotClsW)
                 && TryGetSlotFieldLayout(slotClsW, memExpr2.Member, out int slotOffW,

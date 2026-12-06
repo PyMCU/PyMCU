@@ -3731,6 +3731,9 @@ public partial class IRGenerator
         VariableExpr ve => OptionalKeyOf(ve.Name) != null || IsNoneValued(ve),
         CallExpr c => CalleeMayReturnOptional(c),
         TernaryExpr t => ExprMayBeOptional(t.TrueVal) || ExprMayBeOptional(t.FalseVal),
+        // A field some class keeps as a tagged union (`objs[0].f`, the element of a list of boxed
+        // instances): the probe says maybe, and the operand's own tag decides.
+        MemberAccessExpr { Object: IndexExpr } m => classFieldLayout.Keys.Any(c => IsUnionField(c, m.Member, out _)),
         BinaryExpr { Op: AstBinOp.Or or AstBinOp.And } b
             => ExprMayBeOptional(b.Left) || ExprMayBeOptional(b.Right),
         _ => false,
