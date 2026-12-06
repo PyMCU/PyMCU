@@ -453,7 +453,8 @@ public partial class IRGenerator
     private void MarkOptionalNone(string storageName)
     {
         narrowedOptionals.Remove(storageName);
-        noneValuedNames.Add(storageName);
+        // A module global another function may rewrite is never None at compile time.
+        NoteNoneValued(storageName);
     }
 
     // ── the decision-2 gate ─────────────────────────────────────────────────
@@ -2226,11 +2227,12 @@ public partial class IRGenerator
     /// expression reads, when the expression is a bare unnarrowed optional name.
     /// Narrowed and provable-None names answer through the ordinary
     /// truthiness/None folds instead. noneIdx is -1 for a union without None.
-    private (Val tag, List<string> members, int noneIdx, string key)? LiveOptionalTag(Expression? e)
+    private (Val tag, List<string> members, int noneIdx, string key)? LiveOptionalTag(Expression? e, bool decidesATest = false)
     {
         if (e == null) return null;
         if (OptionalKeyOfExpr(e) is not { } key) return null;
-        if (narrowedOptionals.ContainsKey(key) || noneValuedNames.Contains(key)) return null;
+        // A narrowing never decides a TEST of a global another frame may rewrite; reads still use it.
+        if ((narrowedOptionals.ContainsKey(key) && !(decidesATest && IsTaggedGlobalKey(key))) || noneValuedNames.Contains(key)) return null;
         if (!optionalTagSlots.TryGetValue(key, out var tag)) return null;
         if (!optionalMembersByName.TryGetValue(key, out var members) || members.Count == 0)
             return null;
@@ -2566,7 +2568,7 @@ public partial class IRGenerator
                 if (idx == NoneIndex(isa.members))
                 {
                     narrowedOptionals.Remove(isa.key);
-                    noneValuedNames.Add(isa.key);
+                    NoteNoneValued(isa.key);
                 }
                 else
                 {
@@ -2582,7 +2584,7 @@ public partial class IRGenerator
             if (proveNone)
             {
                 narrowedOptionals.Remove(subj.key);
-                noneValuedNames.Add(subj.key);
+                NoteNoneValued(subj.key);
             }
             else if (optionalMembersByName.TryGetValue(subj.key, out var sm))
             {
@@ -3337,6 +3339,12 @@ public partial class IRGenerator
                 && EnsureUnionField(flat, cls, ma.Member, out _))
                 return flat;
         }
+        // `import m as q; q.x`: a module alias names the module's own flat prefix.
+        if (optionalModuleGlobals.Count > 0 && TryImportedAlias(ov.Name, out var realMod) && realMod != null)
+        {
+            string modFlat = realMod.Replace('.', '_') + "_" + ma.Member;
+            if (IsTaggedGlobalKey(modFlat)) return modFlat;
+        }
         return null;
     }
 
@@ -3457,6 +3465,8 @@ public partial class IRGenerator
     /// </summary>
     private void EmitOptionalTagWrite(Variable target, Expression? valueExpr, Val value)
     {
+        if (optionalModuleGlobals.Count > 0 && IsTaggedGlobalKey(target.Name))
+            RefuseNonNumberStoreToSharedGlobal(target, valueExpr, value);
         Variable tagVar = TagStorageFor(target.Name);
 
         // The member list the target carries: its own declared union when it has
@@ -3492,7 +3502,9 @@ public partial class IRGenerator
         // A NoneVal value alone does NOT mean None -- a constructor call yields one too.
         // The SOURCE expression has to say None, the same rule noneValuedNames follows.
         if (valueExpr is NoneLiteral
-            || (valueExpr != null && IsNoneValued(valueExpr)))
+            || (valueExpr != null && IsNoneValued(valueExpr))
+            // A call whose body returns None on every path stores None: the result carries no tag.
+            || (valueExpr is CallExpr && ReferenceEquals(value, lastNoneCallResult) && IsTaggedGlobalKey(target.Name)))
         {
             if (noneIdx < 0)
                 throw UserError(
@@ -3765,7 +3777,9 @@ public partial class IRGenerator
 
         string? vName = optV is Variable vv ? vv.Name
             : optV is Temporary tv ? tv.Name : null;
-        if (vName != null && narrowedOptionals.ContainsKey(vName))
+        // A narrowing never decides the test of a global another frame may rewrite: an ISR or a
+        // callee can store None between the proof and the test.
+        if (vName != null && narrowedOptionals.ContainsKey(vName) && !IsTaggedGlobalKey(vName))
             return new Constant(isIs ? 0 : 1);
         int noneIdx = NoneIndexOfVal(optV);
         if (noneIdx < 0)
@@ -4027,7 +4041,8 @@ public partial class IRGenerator
         List<GuardedOperand> operands,
         List<List<string>> memberNames,
         Func<Expression[], int[], Val?> emitLeaf,
-        Func<string?[], string> raiseMessage)
+        Func<string?[], string> raiseMessage,
+        int? noneLeafResult = null)
     {
         // Enumerate every member combination, optional operands first so a leaf's
         // check order reads left-to-right the way the operands do.
@@ -4057,7 +4072,16 @@ public partial class IRGenerator
 
             Val? result = null;
             List<string>? leafMembers = null;
-            if (raises)
+            if (raises && noneLeafResult is { } noneAnswer)
+            {
+                // `==` / `!=` never fault on None: the answer is known without touching the payload.
+                var answer = MakeTemp(DataType.UINT8);
+                Emit(new Copy(new Constant(noneAnswer), answer));
+                result = answer;
+                leafMembers = GuardedLeafMembers(answer);
+                raises = false;
+            }
+            else if (raises)
             {
                 var names = new string?[operands.Count];
                 for (int k = 0; k < operands.Count; ++k)
@@ -4382,9 +4406,12 @@ public partial class IRGenerator
             or AstBinOp.Div or AstBinOp.FloorDiv or AstBinOp.Mod or AstBinOp.Pow;
         bool isCmp = expr.Op is AstBinOp.Less or AstBinOp.LessEq
             or AstBinOp.Greater or AstBinOp.GreaterEq;
-        if (!isArith && !isCmp) return null;
+        // `x == 0` / `x != 0` on a live optional module global: None is never equal to a number, no fault.
+        bool isEq = expr.Op is AstBinOp.Equal or AstBinOp.NotEqual;
+        if (!isArith && !isCmp && !isEq) return null;
         if (!CouldBeGuardedOperand(expr.Left) && !CouldBeGuardedOperand(expr.Right))
             return null;
+        if (isEq && (expr.Left is NoneLiteral || expr.Right is NoneLiteral)) return null;
 
         var lhs = ClassifyGuardedOperand(expr.Left);
         var rhs = ClassifyGuardedOperand(expr.Right);
@@ -4404,6 +4431,20 @@ public partial class IRGenerator
                     : expr.Right) { Line = expr.Line });
         }
 
+        // Two live Optionals compared with each other keep their refusal: None == None is True.
+        // Only for an optional module global: an Optional local keeps its refusal (oracle probe 406
+        // pins `pos != last` as one, and a comparison of two Optionals is not decided here either).
+        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone || (lhs.IsOptional && rhs.IsOptional)
+                     || !IsTaggedGlobalKey(lhs.IsOptional ? lhs.Key : rhs.Key)))
+        {
+            if (lhs.Evaluated == null && rhs.Evaluated == null) return null;
+            return VisitExpression(new BinaryExpr(
+                lhs.Evaluated != null ? new PreEvaluatedExpr(lhs.Evaluated, null) { Line = expr.Left.Line } : expr.Left,
+                expr.Op,
+                rhs.Evaluated != null ? new PreEvaluatedExpr(rhs.Evaluated, null) { Line = expr.Right.Line } : expr.Right)
+                { Line = expr.Line });
+        }
+
         var ops = new List<GuardedOperand> { lhs, rhs };
         var names = new List<List<string>>
         {
@@ -4416,7 +4457,8 @@ public partial class IRGenerator
                 var leafExpr = new BinaryExpr(exprs[0], expr.Op, exprs[1]) { Line = expr.Line };
                 return VisitExpression(leafExpr);
             },
-            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!));
+            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!),
+            noneLeafResult: isEq ? (expr.Op == AstBinOp.NotEqual ? 1 : 0) : null);
     }
 
     /// <summary>

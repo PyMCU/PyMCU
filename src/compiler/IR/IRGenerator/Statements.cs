@@ -916,6 +916,7 @@ public partial class IRGenerator
         narrowedOptionals.Clear();
         optionalCapable.Clear();
         CollectOptionalCapable(funcNode.Body.Statements, optionalCapable);
+        if (optionalModuleGlobals.Count > 0) SeedOptionalModuleGlobals(funcNode);
 
         // Width of the unannotated locals whose every assignment is an integer literal, so
         // `n = 200` costs what `n: uint8 = 200` costs. Collected BEFORE the body is visited:
@@ -1195,6 +1196,7 @@ public partial class IRGenerator
             currentInstructions = annotated;
         }
 
+        if (optionalModuleGlobals.Count > 0) CheckNoNoneFactForTaggedGlobals();
         irFunc.Body = new List<Instruction>(currentInstructions);
         return irFunc;
     }

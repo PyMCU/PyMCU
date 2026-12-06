@@ -1550,7 +1550,7 @@ public partial class IRGenerator
             {
                 // Every caller provably passes None: the body folds `p is None`
                 // without a tag byte, matching the real-function path.
-                noneValuedNames.Add(qn);
+                NoteNoneValued(qn);
             }
 
             if (ClassKeyFromAnnotation(p.Type ?? "") is { } paramCls)
@@ -1867,7 +1867,7 @@ public partial class IRGenerator
                 case 1: floatConstantVariables[key] = dv; break;
                 case 2: strConstantVariables[key] = sv; break;
                 case 3: constantAddressVariables[key] = iv; break;
-                case 4: noneValuedNames.Add(key); break;
+                case 4: NoteNoneValued(key); break;
                 case 5: narrowedOptionals[key] = iv; break;
             }
         }

@@ -64,7 +64,9 @@ public class ModuleMemberStoreTests
     [Theory, MemberData(nameof(FrontEnds))]
     public void AValueTheSlotCannotHoldIsRefusedNotDropped(bool cpython)
     {
-        foreach (var v in new[] { "2.5", "\"s\"", "(1, 2)", "[1, 2]", "None" })
+        // None is not here: a None stored into a number global makes it an optional module global,
+        // which keeps a tag byte for it (OptionalModuleGlobalModuleTests).
+        foreach (var v in new[] { "2.5", "\"s\"", "(1, 2)", "[1, 2]" })
         {
             var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "import ma as q\nq.x = " + v + "\n", Ma));
             Assert.Contains("q.x", ex.Message);

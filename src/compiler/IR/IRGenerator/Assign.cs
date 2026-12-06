@@ -2710,7 +2710,7 @@ public partial class IRGenerator
             floatConstantVariables.Remove(rebindQ);
             if (value is NoneVal)
             {
-                noneValuedNames.Add(rebindQ);
+                NoteNoneValued(rebindQ);
                 return;
             }
             noneValuedNames.Remove(rebindQ);
@@ -2820,6 +2820,23 @@ public partial class IRGenerator
             && (IsOptionalCapableName(optTgt.Name, varExpr.Name) || TagOfVal(value) != null))
             EmitOptionalTagWrite(optTgt, stmt.Value, value);
 
+        // A call that hands back None, stored into a module global from inside a function: the
+        // store lowers to nothing (None has no byte), so the global keeps its old value and every
+        // later `is None` test answers for a state the program does not reach. The prepass
+        // refuses the calls it can read; this one catches the rest (an imported function).
+        if (value is NoneVal && stmt.Value is CallExpr { Callee: VariableExpr noneCallee } && target is Variable noneStoreTgt
+            && mutableGlobals.ContainsKey(noneStoreTgt.Name) && !AtModuleLevelScope
+            && !IsOptionalCapableName(noneStoreTgt.Name, varExpr.Name)
+            && !noneValuedNames.Contains(noneStoreTgt.Name)
+            && ResolveCallee(noneCallee.Name) is { } noneFn
+            && (functionParams.ContainsKey(noneFn) || inlineFunctions.ContainsKey(noneFn))
+            && !classNames.Contains(noneFn) && !classFieldLayout.ContainsKey(noneFn))
+            throw UserError(
+                $"'{varExpr.Name}' is a module global and this call hands back None: the assignment "
+                + "would be dropped and the global would keep its old value. A module global that can be "
+                + $"None has to say so: declare it `{varExpr.Name}: Optional[{(mutableGlobals.TryGetValue(noneStoreTgt.Name, out var noneSlot) && noneSlot is not (DataType.FLOAT or DataType.GC_REF or DataType.UNKNOWN) ? TypeName(noneSlot) : "uint8")}] = ...` "
+                + "where it is first assigned.", stmt);
+
         // RFC 0001 Model B (register handle): `x = make()` where make is a non-@inline
         // factory returning a single-field ZCA (VisitReturn already lowers the callee's
         // body to hand back the field as a scalar; see Statements.cs). `x` IS that scalar,
@@ -2867,7 +2884,9 @@ public partial class IRGenerator
                 || (stmt.Value is CallExpr && ReferenceEquals(value, lastNoneCallResult))
                 // `w = alarm.wake_alarm`: a module global or a field the marks call None.
                 || (stmt.Value is MemberAccessExpr && IsNoneValued(stmt.Value, bareNameFallback: false)))
-                noneValuedNames.Add(noneTgt.Name);
+            {
+                NoteNoneValued(noneTgt.Name);
+            }
             else if (value is not NoneVal) noneValuedNames.Remove(noneTgt.Name);
         }
 
@@ -3370,6 +3389,18 @@ public partial class IRGenerator
                     $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "
                     + "so it cannot be assigned from another module: a call through the name is lowered to a "
                     + "direct call and never reads the assignment.", memExpr2);
+            if (IsTaggedGlobalKey(storeKey) && mutableGlobals.TryGetValue(storeKey, out var sharedType))
+            {
+                // An optional module global of that module: the payload when there is one, then the tag,
+                // exactly as the module's own functions store it.
+                var sharedTgt = new Variable(storeKey, sharedType);
+                RefuseNonNumberStoreToSharedGlobal(sharedTgt, stmt.Value, value);
+                if (stmt.Value is not NoneLiteral && value is not NoneVal)
+                    Emit(new Copy(value, UnionPayloadStoreTarget(sharedTgt, value, stmt.Value)));
+                EmitOptionalTagWrite(sharedTgt, stmt.Value, value);
+                constantVariables.Remove(storeKey);
+                return;
+            }
             if (mutableGlobals.TryGetValue(storeKey, out var storeType)
                 && !strConstantVariables.ContainsKey(storeKey) && !floatModuleConstants.ContainsKey(storeKey))
             {
@@ -7407,10 +7438,10 @@ public partial class IRGenerator
                     $"None is not a value of type {stmt.VarType}; None is only valid for " +
                     "comparisons (is/== None) and optional reference parameters",
                     stmt.Line > 0 ? stmt.Line : lastLine, stmt.Column);
-            string qn = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + stmt.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + stmt.Name : stmt.Name);
-            noneValuedNames.Add(qn);
+            // The key every other binding of this name writes: a module-level declaration binds
+            // the module global of the same name, not a `main.x` that nothing reads.
+            string qn = QualifyBoundName(stmt.Name);
+            NoteNoneValued(qn);
             if (stmt.UnionMembers != null)
             {
                 Variable tagVar = TagStorageFor(qn);

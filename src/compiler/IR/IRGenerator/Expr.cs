@@ -110,7 +110,7 @@ public partial class IRGenerator
             // is re-stamped below, and the scalar-view mask the same.
             ForgetBindingFacts(walrus.VarName);
             if (walrus.Value is NoneLiteral || IsNoneValued(walrus.Value))
-                noneValuedNames.Add(key);
+                NoteNoneValued(key);
             else if (rhs is not NoneVal) noneValuedNames.Remove(key);
             // A walrus rebinds its own name, so whichever of "proven scalar" / "is a
             // buffer" an EARLIER binding left behind must go first (PyMCU-review round
@@ -1456,6 +1456,9 @@ public partial class IRGenerator
 
         if (e is not VariableExpr ve) return false;
 
+        // An optional module global is never None at compile time: another frame may rewrite it.
+        if (optionalModuleGlobals.Count > 0 && IsTaggedGlobalKey(OptionalKeyOf(ve.Name))) return false;
+
         string q = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + ve.Name
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + ve.Name : ve.Name);
@@ -1928,7 +1931,7 @@ public partial class IRGenerator
             return dst2;
         }
 
-        if (expr.Op is AstBinOp.And or AstBinOp.Or && LiveOptionalTag(expr.Left) is { } abTag)
+        if (expr.Op is AstBinOp.And or AstBinOp.Or && LiveOptionalTag(expr.Left, decidesATest: true) is { } abTag)
         {
             // RFC 0009 section 5: the pick between operands is the TAG first. `r or d`
             // selects d on a None tag without the payload's truthiness being consulted;
@@ -2816,7 +2819,7 @@ public partial class IRGenerator
         // tag only when an arm can hand back None. The narrowing rides BranchState:
         // the all-agree join below drops whatever only one arm proved.
         var ternSnap = TakeBranchState();
-        if (LiveOptionalTag(truthCond) is { } ternTag)
+        if (LiveOptionalTag(truthCond, decidesATest: true) is { } ternTag)
         {
             EmitOptionalTruthJump(ternTag.tag, cond, ternTag.members, falseLabel, false);
         }
@@ -3103,7 +3106,7 @@ public partial class IRGenerator
         // RFC 0009: `not r` on a live optional is a tag test first -- true when the tag
         // says None, else the payload's falseness decides. The payload is never read
         // for its value here, only tested.
-        if (expr.Op == AstUnOp.Not && LiveOptionalTag(unaryOperand) is { } notTag)
+        if (expr.Op == AstUnOp.Not && LiveOptionalTag(unaryOperand, decidesATest: true) is { } notTag)
         {
             Val notPayload = EvalOptionalCarry(unaryOperand);
             int realMembers = notTag.members.Count - (notTag.noneIdx >= 0 ? 1 : 0);

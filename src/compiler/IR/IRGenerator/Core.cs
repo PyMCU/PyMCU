@@ -251,6 +251,7 @@ public partial class IRGenerator
             foreach (var k in valueTrackingAliases) variableAliases.Remove(k);
             valueTrackingAliases.Clear();
         }
+        if (optionalModuleGlobals.Count > 0 && inst is Call or IndirectCall) EndNarrowingAcrossCall(inst);
         NoteInstructionForIndexChecks(inst);
         // RFC 0015: a Copy moves the pointer half of a buffer pair, so the
         // length fact rides with it -- the pair is a VALUE, not a name
@@ -1356,6 +1357,10 @@ public partial class IRGenerator
         // In library mode (LibraryMode): behave exactly as before -- a synthetic main
         // is emitted only when there are executable top-level statements or when the
         // file is import-only (imports but no functions and no global statements).
+        // Before the entry file's module level is turned into main's body: the declarations in it
+        // are replayed as stores, and an optional module global's has to carry its member list.
+        RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
+        if (optionalModuleGlobals.Count > 0) ComputeTaggedGlobalWriters(mainAst, astToCanonicalPrefix);
         bool hasExplicitMain = mainAst.Functions.Any(f => f.Name == "main");
         if (!hasExplicitMain)
         {
@@ -1485,7 +1490,7 @@ public partial class IRGenerator
                             && mutableGlobals.ContainsKey(d.Name)
                             && !globals.ContainsKey(d.Name))
                             (selfCall == null ? moduleInit : moduleTail)
-                                .Add(new AnnAssign(d.Name, d.VarType, d.Init));
+                                .Add(DeclarationInit(d, d.Name));
                         continue;
                     }
                     (selfCall == null ? moduleInit : moduleTail).Add(s);
@@ -4174,6 +4179,20 @@ public partial class IRGenerator
         if (perModuleImportedAliases.TryGetValue(OwningModulePrefix(), out var own)
             && own.TryGetValue(name, out mod))
             return true;
+        // The entry file binds what it imports itself, and a star import hands it what the
+        // star's module defines or imports (the expander puts those in its own table). A name
+        // only another file imported is a NameError there, as in CPython: the flat table held
+        // it for that file, not for the entry.
+        if (OwnModulePrefix().Length == 0 && OwningModulePrefix().Length == 0 && OtherModuleImports(name)
+            && importedAliases.TryGetValue(name, out var otherFlat)
+            // shortcut: a name the library (pymcu.*) defines stays on the flat table, because the
+            // library's facade bodies are lowered here with no module prefix and no source path,
+            // so the entry file cannot be told apart from them; lift it when they carry both.
+            && otherFlat != null && !otherFlat.StartsWith("pymcu.", StringComparison.Ordinal))
+        {
+            mod = null;
+            return false;
+        }
         // The flat table also holds the entry file's imports, which no other module sees
         // (the same rule as EntryBareHidden): a module that never imported the name has no
         // binding for it, whatever the entry file imported under that spelling.
@@ -5158,6 +5177,18 @@ public partial class IRGenerator
         return moduleName;
     }
 
+    /// <summary>
+    /// A module-level `x: T = v` replayed as the store that initialises its global. An optional
+    /// module global keeps its member list, so the replay writes the tag as well as the payload;
+    /// any other declaration lowers exactly as it always did.
+    /// </summary>
+    private AnnAssign DeclarationInit(VarDecl d, string key, int line = 0, int column = 0)
+    {
+        var init = new AnnAssign(d.Name, d.VarType, d.Init) { Line = line, Column = column };
+        if (d.UnionMembers != null && IsTaggedGlobalKey(key)) init.UnionMembers = d.UnionMembers;
+        return init;
+    }
+
     private bool IsTopLevelPureDeclaration(Statement s)
     {
         // Imports and class definitions are scanned before IR generation and have no
@@ -5261,7 +5292,7 @@ public partial class IRGenerator
                     // rewrite the value never reaches the global it declares.
                     if (d.Init != null && mutableGlobals.ContainsKey(prefix + d.Name)
                         && !globals.ContainsKey(prefix + d.Name))
-                        body.Statements.Add(new AnnAssign(d.Name, d.VarType, d.Init));
+                        body.Statements.Add(DeclarationInit(d, prefix + d.Name));
                     continue;
                 }
                 body.Statements.Add(st);
@@ -5323,7 +5354,10 @@ public partial class IRGenerator
         foreach (var st in modAst.GlobalStatements)
         {
             var (name, _, init) = BindingOf(st);
-            if (name != null && init != null && !IsLiteralZero(init)) needsWrite.Add(name);
+            // An optional module global needs its tag written even when the payload is a literal zero:
+            // an AVR register home is not zeroed at power-up, and the tag's zero is the number member.
+            if (name != null && init != null && (!IsLiteralZero(init) || IsTaggedGlobalKey(prefix + name)))
+                needsWrite.Add(name);
         }
 
         var body = new Block();
@@ -5354,9 +5388,9 @@ public partial class IRGenerator
             // only costs flash. `import sys` for `sys.implementation` must not pay for
             // `maxsize`.
             if (!ReferencedNames().Contains(name)) continue;
-            body.Statements.Add(string.IsNullOrEmpty(type) || st is not VarDecl
+            body.Statements.Add(string.IsNullOrEmpty(type) || st is not VarDecl declared
                 ? st
-                : new AnnAssign(name, type, init) { Line = st.Line, Column = st.Column });
+                : DeclarationInit(declared, key, st.Line, st.Column));
         }
         // A binding inside a block of that level (a try, an `if` the compiler could not fold)
         // is not lowered here: which branch would have run on import is not this pass's to

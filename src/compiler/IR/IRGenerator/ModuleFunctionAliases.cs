@@ -11,19 +11,91 @@ public partial class IRGenerator
 
     /// The function the module-level name binds in the module being lowered. The module prefix of a
     /// method carries a class segment, so each leading segment is tried.
-    private string? ModuleFnAlias(string name)
+    private string? ModuleFnAlias(string name) =>
+        moduleFnAliases.Count > 0 && ModuleScopedKey(name, moduleFnAliases.ContainsKey) is { } key
+            ? moduleFnAliases[key] : null;
+
+    /// The module-level names the file binds to a function in one arm of an `if` whose condition
+    /// is not known at compile time, keyed like <see cref="moduleFnAliases"/>.
+    private readonly HashSet<string> moduleFnAliasesByRuntimeCondition = new();
+
+    /// The key (module prefix plus name) <paramref name="has"/> accepts for a module-level name of the
+    /// module being lowered, or null. The prefix of a method carries a class segment, so each
+    /// leading segment is tried.
+    private string? ModuleScopedKey(string name, Func<string, bool> has)
     {
-        if (moduleFnAliases.Count == 0) return null;
         for (string pfx = currentModulePrefix; ; )
         {
-            if (moduleFnAliases.TryGetValue(pfx + name, out var fn)) return fn;
+            if (has(pfx + name)) return pfx + name;
             int cut = pfx.Length > 1 ? pfx.LastIndexOf('_', pfx.Length - 2) : -1;
             if (cut < 0) break;
             pfx = pfx[..(cut + 1)];
         }
         // Not inside an imported module: the entry file's own binding (a class segment may precede).
         return importedModuleAsts.Keys.Any(k => currentModulePrefix.StartsWith(k.Replace('.', '_') + "_", StringComparison.Ordinal))
-            ? null : moduleFnAliases.GetValueOrDefault(name);
+            ? null : has(name) ? name : null;
+    }
+
+    /// The function a name this file imported with `from m import name` stands for, when `name`
+    /// is bound to one of m's functions at m's top level (`cb = h2`).
+    private string? ImportedModuleFnAlias(string name) =>
+        moduleFnAliases.Count > 0 && TryImportedAlias(name, out var mod) && mod != null
+        && moduleFnAliases.TryGetValue(mod.Replace('.', '_') + "_" + AliasOriginal(name), out var fn) ? fn : null;
+
+    /// The statements a module's top level runs, with an `if` whose condition is known at compile
+    /// time replaced by the arm that is taken. An `if` that is not known is kept whole.
+    private static IEnumerable<Statement> TopLevelStatements(IEnumerable<Statement> body, Func<Expression, bool?> fold)
+    {
+        foreach (var st in body)
+        {
+            if (st is not IfStmt iff) { yield return st; continue; }
+            Statement? taken = null;
+            bool known = true;
+            foreach (var (cond, arm) in iff.ElifBranches.Prepend((iff.Condition, iff.ThenBranch)))
+            {
+                if (fold(cond) is not { } c) { known = false; break; }
+                if (c) { taken = arm; break; }
+            }
+            if (!known) { yield return st; continue; }
+            taken ??= iff.ElseBranch;
+            if (taken == null) continue;
+            IEnumerable<Statement> takenBody = taken is Block b ? b.Statements : new[] { taken };
+            foreach (var inner in TopLevelStatements(takenBody, fold)) yield return inner;
+        }
+    }
+
+    /// A condition built from integer and boolean literals and from module names assigned one
+    /// such literal exactly once (never through `global`), with comparisons, `not`, `and`, `or`.
+    private static bool? FoldModuleCondition(Expression e, IReadOnlyDictionary<string, int> consts)
+    {
+        int? V(Expression x) => x switch
+        {
+            IntegerLiteral i => i.Value,
+            BooleanLiteral b => b.Value ? 1 : 0,
+            VariableExpr v when consts.TryGetValue(v.Name, out var cv) => cv,
+            _ => null,
+        };
+        switch (e)
+        {
+            case UnaryExpr { Op: Frontend.UnaryOp.Not } u:
+                return FoldModuleCondition(u.Operand, consts) is { } n ? !n : null;
+            case BinaryExpr { Op: Frontend.BinaryOp.And } a:
+                return FoldModuleCondition(a.Left, consts) is { } l && FoldModuleCondition(a.Right, consts) is { } r ? l && r : null;
+            case BinaryExpr { Op: Frontend.BinaryOp.Or } o:
+                return FoldModuleCondition(o.Left, consts) is { } l2 && FoldModuleCondition(o.Right, consts) is { } r2 ? l2 || r2 : null;
+            case BinaryExpr bin when V(bin.Left) is { } x && V(bin.Right) is { } y:
+                return bin.Op switch
+                {
+                    Frontend.BinaryOp.Equal => x == y,
+                    Frontend.BinaryOp.NotEqual => x != y,
+                    Frontend.BinaryOp.Less => x < y,
+                    Frontend.BinaryOp.Greater => x > y,
+                    Frontend.BinaryOp.LessEq => x <= y,
+                    Frontend.BinaryOp.GreaterEq => x >= y,
+                    _ => null,
+                };
+            default: return V(e) is { } v ? v != 0 : null;
+        }
     }
 
     /// <summary>
@@ -38,13 +110,29 @@ public partial class IRGenerator
     private void CollectModuleFunctionAliases(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> modules)
     {
         moduleFnAliases.Clear();
+        moduleFnAliasesByRuntimeCondition.Clear();
         var files = modules.Select(kv => (Key: kv.Key, Ast: kv.Value)).Append((Key: "", Ast: mainAst));
         foreach (var (key, ast) in files)
         {
             string prefix = key.Length == 0 ? "" : key.Replace('.', '_') + "_";
             var binds = new Dictionary<string, int>();
             void Bind(string n) => binds[n] = binds.GetValueOrDefault(n) + 1;
-            foreach (var st in ast.GlobalStatements)
+            // A name assigned one literal at the top level and written nowhere else is a constant
+            // a condition may read; `global` in any def takes it out.
+            var written = new HashSet<string>(AllDefs(ast).SelectMany(fn =>
+                TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>().SelectMany(g => g.Names)));
+            var consts = new Dictionary<string, int>();
+            var constCount = new Dictionary<string, int>();
+            foreach (var st in TypeInference.WalkStatements(ast.GlobalStatements))
+                if (st is AssignStmt { Target: VariableExpr cv } ca)
+                {
+                    constCount[cv.Name] = constCount.GetValueOrDefault(cv.Name) + 1;
+                    if (ca.Value is IntegerLiteral or BooleanLiteral && !written.Contains(cv.Name))
+                        consts[cv.Name] = ca.Value is IntegerLiteral il ? il.Value : ((BooleanLiteral)ca.Value).Value ? 1 : 0;
+                }
+            foreach (var n in consts.Keys.ToList()) if (constCount[n] != 1) consts.Remove(n);
+            var topLevel = TopLevelStatements(ast.GlobalStatements, c => FoldModuleCondition(c, consts)).ToList();
+            foreach (var st in topLevel)
                 switch (st)
                 {
                     case AssignStmt { Target: VariableExpr v }: Bind(v.Name); break;
@@ -61,7 +149,11 @@ public partial class IRGenerator
                 }
             var fnNames = ast.Functions.GroupBy(f => f.Name).Where(g => g.Count() == 1).Select(g => g.Key).ToHashSet();
             var aliases = new Dictionary<string, string>();
-            foreach (var st in ast.GlobalStatements)
+            foreach (var st in topLevel.OfType<IfStmt>())
+                foreach (var inner in TypeInference.WalkStatements(st))
+                    if (inner is AssignStmt { Target: VariableExpr iv, Value: VariableExpr isv } && fnNames.Contains(isv.Name))
+                        moduleFnAliasesByRuntimeCondition.Add(prefix + iv.Name);
+            foreach (var st in topLevel)
                 if (st is AssignStmt { Target: VariableExpr tv, Value: VariableExpr sv }
                     && binds.GetValueOrDefault(tv.Name) == 1 && fnNames.Contains(sv.Name)
                     && !ast.Functions.Any(f => f.Name == tv.Name)

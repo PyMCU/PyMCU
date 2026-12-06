@@ -222,14 +222,14 @@ public partial class IRGenerator
         // falsy whatever sits in the payload, and only a payload tag falls through to
         // the payload's own truthiness. Reading the payload under a None tag is the
         // exact garbage the tag exists to prevent.
-        if (LiveOptionalTag(cond) is { } optCond)
+        if (LiveOptionalTag(cond, decidesATest: true) is { } optCond)
         {
             Val optPayload = EvalOptionalCarry(cond);
             EmitOptionalTruthJump(optCond.tag, optPayload, optCond.members, targetLabel, jumpIfTrue);
             return 1;
         }
         if (cond is UnaryExpr { Op: AstUnOp.Not } notOpt
-            && LiveOptionalTag(notOpt.Operand) is { } notOptTag)
+            && LiveOptionalTag(notOpt.Operand, decidesATest: true) is { } notOptTag)
         {
             Val notPayload = EvalOptionalCarry(notOpt.Operand);
             EmitOptionalTruthJump(notOptTag.tag, notPayload, notOptTag.members, targetLabel, !jumpIfTrue);
@@ -411,6 +411,13 @@ public partial class IRGenerator
             if (BinaryDispatchesToDunder(binExpr.Left, binExpr.Op)
                 || InstanceStorageName(binExpr.Left) != null
                 || InstanceStorageName(binExpr.Right) != null)
+                return 0;
+
+            // `x == 0` / `x != 0` where x is a live optional module global: None is never equal to a number and
+            // there is no fault, so the value path decides on the tag before it reads the payload.
+            if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual
+                && binExpr.Left is not NoneLiteral && binExpr.Right is not NoneLiteral
+                && (IsTaggedGlobalKey(LiveOptionalTag(binExpr.Left)?.key) || IsTaggedGlobalKey(LiveOptionalTag(binExpr.Right)?.key)))
                 return 0;
 
             RejectBareRegisterOperands(binExpr);
