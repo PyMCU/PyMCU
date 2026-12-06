@@ -198,6 +198,25 @@ public partial class IRGenerator
                     && !ast.Functions.Any(f => f.Name == tv.Name)
                     && !ast.GlobalStatements.OfType<ClassDef>().Any(c => c.Name == tv.Name))
                     aliases[tv.Name] = aliases.TryGetValue(sv.Name, out var viaAlias) ? viaAlias : sv.Name;
+            // A name bound at the top level to something that is not a plain function (a lambda or a
+            // method) and stored a function from a def: the store was dropped and the first binding kept.
+            var nonPlain = topLevel.OfType<AssignStmt>()
+                .Where(a => a.Target is VariableExpr tn && binds.GetValueOrDefault(tn.Name) == 1
+                            && a.Value is LambdaExpr or MemberAccessExpr)
+                .ToDictionary(a => ((VariableExpr)a.Target).Name, a => a.Value is LambdaExpr ? "a lambda" : "a method or attribute");
+            if (nonPlain.Count > 0)
+                foreach (var fn in AllDefs(ast))
+                {
+                    var gl = TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>()
+                        .SelectMany(g => g.Names).Where(nonPlain.ContainsKey).ToHashSet();
+                    foreach (var st in TypeInference.WalkStatements(fn.Body.Statements))
+                        if (st is AssignStmt { Target: VariableExpr gv, Value: VariableExpr gf }
+                            && gl.Contains(gv.Name) && (fnNames.Contains(gf.Name) || aliases.ContainsKey(gf.Name)))
+                            throw UserError(
+                                $"'{gv.Name}' is bound to {nonPlain[gv.Name]} at the top level and is assigned the function "
+                                + $"'{gf.Name}' here: a name rebound to a function at run time must start as a plain "
+                                + "module-level function.", st);
+                }
             if (aliases.Count == 0) continue;
 
             var dispatch = new Dictionary<string, List<(FunctionDef Def, string Emitted, Statement At)>>();
@@ -231,6 +250,7 @@ public partial class IRGenerator
                         {
                             dispatch[hit] = sites = new();
                             var first = DefNamed(aliases[hit])!;
+                            RefuseUnstorableFunction(first, hit, st);
                             sites.Add((first, prefix + first.Name, st));
                         }
                         sites.Add((storedDef, prefix + storedDef.Name, st));
@@ -297,6 +317,7 @@ public partial class IRGenerator
                 {
                     string initial = moduleFnAliases[slot];
                     moduleFnAliases.Remove(slot);
+                    RefuseUnstorableFunction(emittedDef[initial], $"{q.Name}.{tma.Member}", store);
                     moduleFnDispatch[slot] = sites = new() { (emittedDef[initial], initial, store) };
                     RefuseIndirectCallsOnThisTarget($"{q.Name}.{tma.Member}", store);
                 }
