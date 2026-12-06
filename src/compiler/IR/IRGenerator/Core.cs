@@ -412,6 +412,7 @@ public partial class IRGenerator
             origin = next;
         variableAliases[dst] = origin;
         loopVarAliasKeys.Add(dst);
+        loopInstanceAliases.Add(dst);
         if (instanceClasses.TryGetValue(origin, out var cls) && cls != null)
             instanceClasses[dst] = cls;
         else if (instanceClasses.TryGetValue(src, out cls) && cls != null)
@@ -432,7 +433,6 @@ public partial class IRGenerator
         if (instanceClasses.ContainsKey(src))
         {
             BindLoopVarToInstance(src, dst);
-            loopInstanceAliases.Add(dst);
             return;
         }
         // The stale marks of the binding dst replaces die first (same rebind rule as

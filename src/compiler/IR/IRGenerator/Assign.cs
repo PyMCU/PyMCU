@@ -61,6 +61,11 @@ public partial class IRGenerator
             // The loop variable of a loop over instances is the element; binding the NAME to something else
             // ends that, and only attribute stores go through to the element. The new value is built into the
             // name's own storage, so it must not find the element's through the alias.
+            // A name rebound after a loop that left early is an ordinary name again (the RHS is lowered first, so a
+            // read of the old loop variable in it was already refused).
+            if (loopVarLeftEarly.Count > 0 && !ReadsName(stmt.Value, bindTgt.Name))
+                foreach (string earlyKey in new[] { bindKey, "main." + bindTgt.Name, bindTgt.Name })
+                    loopVarLeftEarly.Remove(earlyKey);
             foreach (string loopKey in new[] { bindKey, "main." + bindTgt.Name, bindTgt.Name }.Distinct())
                 if (loopVarAliasKeys.Contains(loopKey) && variableAliases.ContainsKey(loopKey))
                 {
@@ -3843,6 +3848,14 @@ public partial class IRGenerator
             if (string.IsNullOrEmpty(baseName))
                 throw UserError("Unknown member access in assignment: " + memExpr2.Member, memExpr2);
             while (baseName != null && variableAliases.TryGetValue(baseName, out var alias)) baseName = alias;
+            if (memExpr2.Object is VariableExpr leftEarlyRecv
+                && (loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(leftEarlyRecv.Name))
+                    || loopVarLeftEarly.Contains("main." + leftEarlyRecv.Name) || loopVarLeftEarly.Contains(leftEarlyRecv.Name))
+                && !variableAliases.ContainsKey(ModuleQualifiedLocalKey(leftEarlyRecv.Name)))
+                throw UserError(
+                    $"'{leftEarlyRecv.Name}' was the loop variable of a loop over instances that can end early (break or "
+                    + "return), so after the loop it is the element where the loop stopped, which is a run-time fact "
+                    + "this compiler does not track. Store through the element's list instead.", memExpr2);
             var flattenedName = baseName + "_" + memExpr2.Member;
 
             // A field write kills the aliases that pointed AT it, exactly as a scalar

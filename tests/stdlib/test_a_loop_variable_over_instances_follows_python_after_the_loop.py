@@ -71,3 +71,28 @@ def test_a_loop_variable_after_a_loop_that_can_break_is_refused_with_that_reason
     assert proc.returncode != 0
     text = proc.stdout + proc.stderr
     assert "can end early" in text and "declares no type" not in text
+
+
+AB = "a = P(1)\nb = P(2)\nobjs = [a, b]\n"
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("loop", [
+    "for p in objs:\n    if p.v == 1:\n        break\n",
+    "for p in objs:\n    if p.v == 1:\n        if True:\n            break\n",
+    "k = 0\nwhile k < 1:\n    for p in objs:\n        if p.v == 1:\n            break\n    k += 1\n",
+    "for p in objs:\n    if p.v == 5:\n        break\nelse:\n    print(9)\n",
+])
+@pytest.mark.parametrize("use", ["print(p.v)\n", "p.v = 7\n"])
+def test_a_loop_variable_used_after_every_kind_of_early_exit_is_refused(tmp_path, py_parser, loop, use):
+    proc = run(tmp_path, AB + loop + use, py_parser)
+    assert proc.returncode != 0
+    assert "can end early" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_continue_is_not_an_early_exit_and_a_rebound_name_is_ordinary_again(tmp_path, py_parser):
+    ok = run(tmp_path, AB + "for p in objs:\n    if p.v == 5:\n        continue\nprint(p.v)\n", py_parser)
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    rebound = run(tmp_path, AB + "for p in objs:\n    if p.v == 1:\n        break\np = P(5)\np.v = 7\nprint(p.v)\n", py_parser)
+    assert rebound.returncode == 0, rebound.stdout + rebound.stderr
