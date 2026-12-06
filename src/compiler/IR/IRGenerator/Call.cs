@@ -14301,9 +14301,12 @@ public partial class IRGenerator
     {
         string terminal = FollowAliases(name);
         string bare = terminal.Contains('.') ? terminal[(terminal.LastIndexOf('.') + 1)..] : terminal;
-        if (functionParams.ContainsKey(bare) || inlineFunctions.ContainsKey(bare)) return bare;
         if (loopFunctionAliases.TryGetValue(terminal, out var trans)) return trans;
         if (loopFunctionAliases.TryGetValue(name, out var trans2)) return trans2;
+        // `g.b` is a local or parameter of g with a slot of its own: a variable, whatever a function
+        // called `b` is. Only the module qualifier (`main.f`) strips to the function's name.
+        bool isFrameVariable = terminal.Contains('.') && variableTypes.ContainsKey(terminal);
+        if (!isFrameVariable && (functionParams.ContainsKey(bare) || inlineFunctions.ContainsKey(bare))) return bare;
         string resolved = ResolveCallee(terminal);
         if (functionParams.ContainsKey(resolved) || inlineFunctions.ContainsKey(resolved)) return resolved;
         return null;
