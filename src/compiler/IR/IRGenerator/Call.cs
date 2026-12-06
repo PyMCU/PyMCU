@@ -7237,6 +7237,7 @@ public partial class IRGenerator
         if (!variableTypes.TryGetValue(fvKey, out DataType fvType) || fvType != DataType.FUNCREF)
             return null;
 
+        RefuseIndirectCallOnThisTarget(fvExpr.Name, expr);
         var indArgs = new List<Val>();
         foreach (var a in expr.Args)
             indArgs.Add(VisitExpression(a));
@@ -7261,6 +7262,7 @@ public partial class IRGenerator
             && arrayElemTypes.TryGetValue(arrKey, out DataType arrElemDt)
             && arrElemDt == DataType.FUNCREF)
         {
+            RefuseIndirectCallOnThisTarget(idxArr.Name + "[...]", expr);
             Val idxVal = VisitExpression(idxCallee.Index);
             Temporary tmpFn = MakeTemp(DataType.FUNCREF);
             Emit(new ArrayLoad(arrKey, idxVal, tmpFn, DataType.FUNCREF, arrSz));

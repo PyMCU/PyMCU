@@ -464,6 +464,17 @@ public partial class IRGenerator
                 + "(`if sel == 1: h1()`).", at);
     }
 
+    /// <summary>The front end is about to emit an IndirectCall at <paramref name="at"/>: refuse where the target cannot lower it.</summary>
+    private void RefuseIndirectCallOnThisTarget(string callee, ASTNode at)
+    {
+        string arch = deviceConfig?.Arch ?? "";
+        if (arch.Length > 0 && arch is not ("avr" or "riscv"))
+            throw UserError(
+                $"calling '{callee}' is an indirect call (the function is chosen at run time), and indirect calls are "
+                + $"not supported on this target (arch '{arch}'). Keep the choice in a variable and branch on it "
+                + "(`if sel == 1: h1()`), or make the function taking the Callable @inline.", at);
+    }
+
     /// <summary>
     /// An indirect call carries no widths, so every function one name can hold takes and returns the
     /// same types.
