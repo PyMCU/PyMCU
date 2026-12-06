@@ -336,4 +336,25 @@ public class ModuleFunctionAliasTests
         // A name bound once is a direct call on every target.
         GenFor("arm", cpython, Fns + "cb = h1\ncb()\n");
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AFunctionStoredInAPointerSlotMustBeAnnotated(bool cpython)
+    {
+        // Their inferred widths could differ (uint8 here, uint16 there) and the call carries none.
+        var param = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "def a(x):\n    pass\ndef b(x):\n    pass\ncb = a\ndef pick():\n    global cb\n    cb = b\npick()\ncb(1)\n"));
+        Assert.Contains("its parameter 'x' has no type", param.Message);
+        Assert.Contains("Annotate", param.Message);
+        var ret = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "def a(x: uint8):\n    return x\ndef b(x: uint8):\n    return x + 300\ncb = a\ndef pick():\n    global cb\n    cb = b\npick()\n"));
+        Assert.Contains("its return value has no type", ret.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnnotatedFunctionsAndNoneReturningOnesAreAccepted(bool cpython)
+    {
+        Gen(cpython, "def a(x: uint8) -> uint8:\n    return x\ndef b(x: uint8) -> uint8:\n    return x + 1\n"
+            + "cb = a\ndef pick():\n    global cb\n    cb = b\npick()\nz: uint8 = cb(1)\n");
+        Gen(cpython, "def a(x: uint8):\n    pass\ndef b(x: uint8):\n    pass\ncb = a\ndef pick():\n    global cb\n    cb = b\npick()\ncb(1)\n");
+    }
 }

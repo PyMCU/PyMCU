@@ -365,6 +365,15 @@ public partial class IRGenerator
         return dst;
     }
 
+    /// Whether the def has a `return <value>` of its own (a bare return and `return None` do not count).
+    private static bool ReturnsAValue(FunctionDef fn)
+    {
+        var nested = TypeInference.WalkStatements(fn.Body.Statements).OfType<FunctionDef>()
+            .SelectMany(f => TypeInference.WalkStatements(f.Body.Statements)).ToHashSet();
+        return TypeInference.WalkStatements(fn.Body.Statements).OfType<ReturnStmt>()
+            .Any(r => !nested.Contains(r) && r.Value is not (null or NoneLiteral));
+    }
+
     /// <summary>Only a plain module-level function can be stored in a function-pointer slot.</summary>
     private void RefuseUnstorableFunction(FunctionDef def, string slotName, Statement at)
     {
@@ -402,6 +411,21 @@ public partial class IRGenerator
             string.Join(",", f.Params.Select(p => p.Type)) + ">" + (f.ReturnType is "" or "None" or "void" ? "" : f.ReturnType);
         foreach (var (slot, sites) in moduleFnDispatch)
         {
+            // The widths an unannotated parameter or return gets are inferred per function, and an
+            // indirect call carries none: two functions could end up with different ones and the call
+            // would pass or read the wrong bytes. Annotate what goes through the slot.
+            foreach (var site in sites)
+            {
+                var unannotated = site.Def.Params.FirstOrDefault(p => p.Type.Length == 0);
+                if (unannotated != null || (site.Def.ReturnType is "" or "void" && ReturnsAValue(site.Def)))
+                    throw UserError(
+                        $"'{site.Def.Name}' is stored in '{slot}', which is rebound at run time, but "
+                        + (unannotated != null
+                            ? $"its parameter '{unannotated.Name}' has no type"
+                            : "its return value has no type")
+                        + ": an indirect call carries no widths, so the types are not left to be inferred. "
+                        + "Annotate the parameters and the return type of every function stored in it.", site.At);
+            }
             var first = sites[0];
             foreach (var other in sites.Skip(1))
                 if (Sig(other.Def) != Sig(first.Def))
