@@ -2209,7 +2209,11 @@ public partial class IRGenerator
                     Emit(new JumpIfGreaterOrEqual(sIdxVar, new Constant(strOpt.Length), sEnd));
                     Emit(new ArrayLoadFlash(sFlash, sIdxVar, sCharVar));
 
+                    // A run-time loop runs its body many times: a buffer grown here (`extend`, `+=`) grows once per
+                    // iteration, which no size known while compiling can say, so the body is a run-time branch.
+                    EnterRuntimeBranch(null);
                     VisitStatement(stmt.Body);
+                    LeaveRuntimeBranch();
 
                     Emit(new Label(sCont));
                     Emit(new AugAssign(PyMCU.IR.BinaryOp.Add, sIdxVar, new Constant(1)));
@@ -3093,7 +3097,11 @@ public partial class IRGenerator
                         // RFC 0015: the element's pair reaches the loop variable.
                         NoteListElemPairLen(lstIterQ, lstValVar.Name, lstElemAddr);
 
+                        // A run-time loop runs its body many times: a buffer grown here (`extend`, `+=`) grows once per
+                        // iteration, which no size known while compiling can say, so the body is a run-time branch.
+                        EnterRuntimeBranch(null);
                         VisitStatement(stmt.Body);
+                        LeaveRuntimeBranch();
 
                         Emit(new Label(lstLoopCont));
                         Emit(new AugAssign(PyMCU.IR.BinaryOp.Add, lstIdxVar, new Constant(1)));
@@ -3188,7 +3196,11 @@ public partial class IRGenerator
                             Emit(new Label(enumStart));
                             Emit(new JumpIfGreaterOrEqual(enumStrIdx, new Constant(enumStr.Length), enumEnd));
                             Emit(new ArrayLoadFlash(enumFlash, enumStrIdx, enumStrChar));
+                            // A run-time loop runs its body many times: a buffer grown here (`extend`, `+=`) grows once per
+                            // iteration, which no size known while compiling can say, so the body is a run-time branch.
+                            EnterRuntimeBranch(null);
                             VisitStatement(stmt.Body);
+                            LeaveRuntimeBranch();
                             _seqTerminated = false;
                             Emit(new Label(enumCont));
                             Emit(new AugAssign(PyMCU.IR.BinaryOp.Add, enumStrIdx, new Constant(1)));
@@ -3969,7 +3981,11 @@ public partial class IRGenerator
                     // RFC 0015: the element's pair reaches the loop variable.
                     NoteListElemPairLen(listQ, elemVar.Name, elemAddr);
 
+                    // A run-time loop runs its body many times: a buffer grown here (`extend`, `+=`) grows once per
+                    // iteration, which no size known while compiling can say, so the body is a run-time branch.
+                    EnterRuntimeBranch(null);
                     VisitStatement(stmt.Body);
+                    LeaveRuntimeBranch();
 
                     Emit(new Label(loopCont));
                     Emit(new AugAssign(PyMCU.IR.BinaryOp.Add, idxVar, new Constant(1)));
@@ -4608,7 +4624,11 @@ public partial class IRGenerator
         else
             Emit(new JumpIfGreaterOrEqual(loopVar, stopVal, exitLabel));
 
+        // A run-time loop runs its body many times: a buffer grown here (`extend`, `+=`) grows once per
+        // iteration, which no size known while compiling can say, so the body is a run-time branch.
+        EnterRuntimeBranch(null);
         VisitStatement(stmt.Body);
+        LeaveRuntimeBranch();
         ReleaseLoopCounter(provenCounter);
 
         Emit(new Label(contLabel));
