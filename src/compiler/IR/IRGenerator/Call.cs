@@ -2004,8 +2004,11 @@ public partial class IRGenerator
                     // base named a label nothing defines and the link failed with
                     // `undefined reference to main_z`. Lay the elements out under a hidden
                     // name and pass that base, as the parameter-bound sequence below does.
+                    // A list kept in slots (one the function writes, or with run-time elements) has no
+                    // contiguous storage either: its slots are laid out the same way, read at the call.
+                    SeqArgScope? namedSeqScope = null;
                     if (!IsBufferStorageName(argQualified)
-                        && ResolveConstSequenceExprScoped(argVe, out var namedSeqScope) is { } namedSeq
+                        && (ResolveConstSequenceExprScoped(argVe, out namedSeqScope) ?? SlotListElements(argVe.Name)) is { } namedSeq
                         && UnderSeqArgScope(namedSeqScope, () => MaterializeSequenceArg(namedSeq))
                             is { } namedSeqBuf)
                     {

@@ -245,6 +245,10 @@ public partial class IRGenerator
                     {
                         case AssignStmt a: Store(a.Target, a.Value, shadow); Alias(a.Target, a.Value, shadow); break;
                         case AugAssignStmt a: Store(a.Target, a.Value, shadow); break;
+                        // `L.reverse()` rewrites the elements in place: a store into every one of them.
+                        case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "reverse", Object: VariableExpr rv }, Args.Count: 0 } }:
+                            Store(new IndexExpr(rv, new IntegerLiteral(0)), new IndexExpr(rv, new IntegerLiteral(0)), shadow);
+                            break;
                         case FunctionDef fd: WalkFunction(fd, shadow); break;
                         case ClassDef cd: Walk(new[] { cd.Body }, shadow); break;
                     }

@@ -33,22 +33,6 @@ public class RefusalNamesTheCauseTests
     private const string Head = "from pymcu.chips.atmega328p import PORTB, PIND\n";
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void ReverseOnAListLiteralNamesTheListAndTheSwap(bool cpython)
-    {
-        foreach (var src in new[]
-        {
-            Head + "L = [3, 1, 2]\ndef f():\n    global L\n    L.reverse()\ndef main():\n    f()\n    PORTB.value = L[0]\nmain()\n",
-        })
-        {
-            var msg = Refusal(cpython, src);
-            Assert.Contains("'L.reverse()' is not supported", msg);
-            Assert.Contains("L[i], L[j] = L[j], L[i]", msg);
-            Assert.DoesNotContain("is an integer", msg);
-            Assert.DoesNotContain("undefined function", msg);
-        }
-    }
-
-    [Theory, MemberData(nameof(FrontEnds))]
     public void ExtendInALoopNamesTheListNotTheExpressionType(bool cpython)
     {
         var msg = Refusal(cpython, Head

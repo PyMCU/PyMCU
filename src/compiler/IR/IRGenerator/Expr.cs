@@ -1894,6 +1894,9 @@ public partial class IRGenerator
                 // `x in data` was refused by a sentence recommending the spelling it refused.
                 VariableExpr rlv when ElementsOfNamedSequence(rlv.Name) is { } listBound
                     => listBound,
+                // A list literal the function writes into is not a constant sequence any more:
+                // membership reads each of its slots.
+                VariableExpr rsl when SlotListElements(rsl.Name) is { } slotElems => slotElems,
                 // The same three tables reached through a FIELD. `num not in self.digits` is
                 // how a driver validates its argument, and it was refused by a sentence
                 // listing the spellings it had just been given.
@@ -3529,8 +3532,34 @@ public partial class IRGenerator
                 return acc;
     }
 
+    /// <summary>
+    /// The elements of a list literal kept in slots (one variable per element), as expressions that read
+    /// them, or null when the name is not such a list.
+    /// </summary>
+    private List<Expression>? SlotListElements(string name)
+    {
+        string key = ResolveNameKey(name);
+        if (!literalSequenceArrays.Contains(key) || !arraySizes.TryGetValue(key, out int n) || n == 0
+            || arraysWithVariableIndex.Contains(key) || moduleSramArrays.Contains(key)) return null;
+        var elems = new List<Expression>(n);
+        for (int k = 0; k < n; k++)
+        {
+            string slot = key + "__" + k;
+            if (!variableTypes.TryGetValue(slot, out var dt)) return null;
+            elems.Add(new PreEvaluatedExpr(new Variable(slot, dt), null));
+        }
+        return elems;
+    }
+
     private Val VisitIndex(IndexExpr expr)
     {
+        // `xs[1:3][0]`: the slice of a list literal has no storage to subscript; it read 255.
+        if (expr is { Target: IndexExpr { Target: VariableExpr sliced, Index: SliceExpr }, Index: not SliceExpr }
+            && (IsCompileTimeList(sliced) || SlotListElements(sliced.Name) != null))
+            throw UserError(
+                $"'{sliced.Name}[a:b][i]' subscripts a slice of a list literal, which has no storage of its own "
+                + $"here. Bind the slice to a name first (`part = {sliced.Name}[a:b]`) and index that.", expr);
+
         // `e.args[0]` read as a VALUE on a bound exception: the integer the raise was
         // given, readable when every raise the handler can catch carried one. The
         // print-context spelling is handled earlier (TryExceptionMessage), and

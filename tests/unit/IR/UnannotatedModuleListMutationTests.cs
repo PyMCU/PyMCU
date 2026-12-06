@@ -34,7 +34,7 @@ public class UnannotatedModuleListMutationTests
     public void AMethodThatResizesOrReordersTheListFromAFunctionIsRefused(bool cpython)
     {
         foreach (var stmt in new[] { "L.append(9)", "L.insert(0, 9)", "del L[0]", "L.pop()", "L.remove(2)",
-                                     "L.clear()", "L.reverse()", "L.sort()", "L += [4]" })
+                                     "L.clear()", "L.sort()", "L += [4]" })
         {
             var ex = Assert.ThrowsAny<CompilerError>(() => Gen(Program(stmt), cpython));
             Assert.True(ex.Line > 0, stmt);

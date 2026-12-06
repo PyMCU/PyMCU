@@ -947,6 +947,7 @@ public partial class IRGenerator
         narrowedOptionals.Clear();
         optionalCapable.Clear();
         CollectOptionalCapable(funcNode.Body.Statements, optionalCapable);
+        CollectWrittenLists(funcNode);
         if (optionalModuleGlobals.Count > 0) SeedOptionalModuleGlobals(funcNode);
 
         // Width of the unannotated locals whose every assignment is an integer literal, so

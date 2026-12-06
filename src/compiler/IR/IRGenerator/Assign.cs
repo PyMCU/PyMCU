@@ -10809,6 +10809,9 @@ public partial class IRGenerator
         ForgetBindingFacts(target.Name, keepTupleMark: keepTupleMark);
 
         bool useSram = arraysWithVariableIndex.Contains(qualified) || moduleSramArrays.Contains(qualified);
+        // A list the function writes (an element store, a swap, reverse()) no longer holds its literal's
+        // elements: every reader has to read the slots, so the literal is not kept as a constant sequence.
+        bool writtenList = currentFunctionWrittenLists.Contains(target.Name);
 
         arraySizes[qualified] = count;
         bufferLogicalLen[qualified] = count;
@@ -10871,7 +10874,7 @@ public partial class IRGenerator
             literalSeqElemKinds.Remove(qualified);
         }
         constSequenceBindings.Remove(qualified);
-        if (allConst && !useSram)
+        if (allConst && !useSram && !writtenList)
             constSequenceBindings[qualified] =
                 constElems.Select(v => (Expression)new IntegerLiteral(v)).ToList();
         // Keep the values: a run-time subscript reaching this array later can turn them into a
@@ -10881,7 +10884,7 @@ public partial class IRGenerator
         materialisedConstTables.Remove(qualified);
         materialisedConstTables.Remove("dictrows:" + qualified);
         materialisedConstTables.Remove("dictkeys:dictrows:" + qualified);
-        if (allConst && !useSram) ctArrayConstElements[qualified] = constElems;
+        if (allConst && !useSram && !writtenList) ctArrayConstElements[qualified] = constElems;
         else ctArrayConstElements.Remove(qualified);
         return true;
     }
