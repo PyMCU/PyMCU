@@ -346,6 +346,51 @@ public partial class IRGenerator
         return moduleFnDispatch.ContainsKey(key) ? key : null;
     }
 
+    /// A comparison operand as a function address: the slot of a function-pointer name, or the address of
+    /// a plain function. Null when the operand is neither. An @inline function has no address.
+    private Val? FunctionAddressOperand(Expression e, bool sideIsSlot)
+    {
+        if (e is MemberAccessExpr m) return DispatchMemberSlot(m) is { } ms ? new Variable(ms, DataType.FUNCREF) : null;
+        if (e is not VariableExpr v) return null;
+        if (DispatchSlotOf(v.Name) is { } slot) return new Variable(slot, DataType.FUNCREF);
+        if (!sideIsSlot || ShadowingFrameKey(v.Name) != null || LocalScopeBinds(v.Name)) return null;
+        string fn = ResolveFunctionName(v.Name);
+        if (inlineFunctions.ContainsKey(fn))
+            throw UserError($"'{v.Name}' is an @inline function, which has no address to compare with a name rebound at run time.", v);
+        return functionParams.ContainsKey(fn) ? new FunctionRef(fn) : null;
+    }
+
+    /// `op == inc`, `op != inc`, `op is inc`, `op is not inc` where `op` is a function-pointer slot: the
+    /// two code addresses are compared at run time. Null when the comparison is not one.
+    private Val? TryEmitFunctionAddressCompare(BinaryExpr expr)
+    {
+        if (expr.Op is not (Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual or Frontend.BinaryOp.Is or Frontend.BinaryOp.IsNot)
+            || expr.Left is not (VariableExpr or MemberAccessExpr) || expr.Right is not (VariableExpr or MemberAccessExpr))
+            return null;
+        if (FunctionAddressOperand(expr.Left, true) is not { } left || FunctionAddressOperand(expr.Right, true) is not { } right)
+            return null;
+        // Two plain functions: the same function or not, known here (it was folded to True for `inc == dec`).
+        if (left is FunctionRef lf && right is FunctionRef rf)
+            return new Constant((lf.FunctionName == rf.FunctionName) == (expr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.Is) ? 1 : 0);
+        Val Address(Val v)
+        {
+            if (v is not FunctionRef) return v;
+            var t = MakeTemp(DataType.FUNCREF);
+            Emit(new Copy(v, t));
+            return t;
+        }
+        var dst = MakeTemp(DataType.UINT8);
+        bool equal = expr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.Is;
+        Emit(new Binary(equal ? BinaryOp.Equal : BinaryOp.NotEqual, Address(left), Address(right), dst));
+        return dst;
+    }
+
+    /// Whether the comparison is one TryEmitFunctionAddressCompare decides (asked without emitting anything).
+    private bool IsFunctionAddressCompare(BinaryExpr expr) =>
+        expr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual or Frontend.BinaryOp.Is or Frontend.BinaryOp.IsNot
+        && expr.Left is VariableExpr or MemberAccessExpr && expr.Right is VariableExpr or MemberAccessExpr
+        && FunctionAddressOperand(expr.Left, true) != null && FunctionAddressOperand(expr.Right, true) != null;
+
     /// `cb(args)` through a function-pointer slot: the address is loaded from the slot at run time.
     private Val EmitDispatchCall(string slot, CallExpr expr)
     {

@@ -207,6 +207,22 @@ public partial class IRGenerator
             return -1;
         }
 
+        // A function-pointer slot always holds a function, and a function is truthy.
+        if (moduleFnDispatch.Count > 0)
+        {
+            if (cond is VariableExpr slotTruth && DispatchSlotOf(slotTruth.Name) != null)
+            {
+                if (jumpIfTrue) Emit(new Jump(targetLabel));
+                return 2;
+            }
+            if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr slotNot } && DispatchSlotOf(slotNot.Name) != null)
+            {
+                if (jumpIfTrue) return -1;
+                Emit(new Jump(targetLabel));
+                return -1;
+            }
+        }
+
         // `not x` where x is bound to None -- the mirror of the check above: None is
         // falsy, so `not x` is always true and only the taken side may be lowered.
         // Without this the UnaryExpr was lowered as a run-time `not` on a slot that
@@ -412,6 +428,9 @@ public partial class IRGenerator
                 || InstanceStorageName(binExpr.Left) != null
                 || InstanceStorageName(binExpr.Right) != null)
                 return 0;
+
+            // Two code addresses: compared at run time by the value path.
+            if (IsFunctionAddressCompare(binExpr)) return 0;
 
             // A name known to be None on either side makes the comparison the test of the other side.
             if (NoneValuedNameComparedForEquality(binExpr) != null)
