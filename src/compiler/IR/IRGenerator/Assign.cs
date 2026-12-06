@@ -190,6 +190,7 @@ public partial class IRGenerator
         // signature of this bug. A function-local shadow is never recorded there.
         if (stmt.Target is VariableExpr fnRebindTgt
             && string.IsNullOrEmpty(currentInlinePrefix)
+            && DispatchStoreSlot(fnRebindTgt.Name) == null
             && (currentFunctionGlobals.Contains(fnRebindTgt.Name)
                 || mutableGlobals.ContainsKey(currentModulePrefix + fnRebindTgt.Name)))
         {
@@ -216,6 +217,19 @@ public partial class IRGenerator
             bool srcIsVariable = variableTypes.ContainsKey(srcKey) || variableTypes.ContainsKey(fnSrc.Name)
                 || mutableGlobals.ContainsKey(currentModulePrefix + fnSrc.Name)
                 || constantVariables.ContainsKey(srcKey);
+            // A name rebound at run time is a function-pointer slot: the store puts the address in it.
+            if (DispatchStoreSlot(fnTgt.Name) is { } slotKey && !srcIsVariable)
+            {
+                string storedFn = loopFunctionAliases.TryGetValue(srcKey, out var storedViaAlias)
+                    ? storedViaAlias
+                    : ModuleFnAlias(fnSrc.Name) is { } storedModuleFn && !LocalScopeBinds(fnSrc.Name)
+                        ? storedModuleFn : ResolveCallee(fnSrc.Name);
+                if (functionParams.ContainsKey(storedFn) && !inlineFunctions.ContainsKey(storedFn))
+                {
+                    Emit(new Copy(new FunctionRef(storedFn), new Variable(slotKey, DataType.FUNCREF)));
+                    return;
+                }
+            }
             if (!srcIsVariable)
             {
                 // The source may itself be a name bound to a function (`cb2 = cb` after `cb = h2`).
@@ -1011,6 +1025,7 @@ public partial class IRGenerator
         // same rule as the local form above: one field, one function.
         if (stmt.Target is MemberAccessExpr fnFieldTgt
             && stmt.Value is VariableExpr fnFieldSrc
+            && DispatchMemberSlot(fnFieldTgt) == null
             && FlattenedCallableFieldKey(fnFieldTgt) is { } fnFieldKey)
         {
             // `Sensor.read = read` (#426): the receiver names the CLASS ITSELF, not an
@@ -3388,6 +3403,13 @@ public partial class IRGenerator
             string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
                 ? storeReal.Replace('.', '_') : storeMod.Name;
             string storeKey = storeBase + "_" + memExpr2.Member;
+            if (moduleFnDispatch.ContainsKey(storeKey) && stmt.Value is VariableExpr crossStored)
+            {
+                string crossFn = ModuleFnAlias(crossStored.Name) is { } crossModuleFn && !LocalScopeBinds(crossStored.Name)
+                    ? crossModuleFn : ResolveCallee(crossStored.Name);
+                Emit(new Copy(new FunctionRef(crossFn), new Variable(storeKey, DataType.FUNCREF)));
+                return;
+            }
             if (moduleFnAliases.TryGetValue(storeKey, out var storeFn))
                 throw UserError(
                     $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "

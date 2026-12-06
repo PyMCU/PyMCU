@@ -238,6 +238,8 @@ public partial class IRGenerator
         string callee = "";
         if (expr.Callee is VariableExpr varE)
         {
+            // A name rebound at run time is a function-pointer slot: the call is an indirect one.
+            if (DispatchSlotOf(varE.Name) is { } dispatchSlot) return EmitDispatchCall(dispatchSlot, expr);
             // A name bound to a function by `f = a` calls that function directly.
             callee = ResolveFunctionName(varE.Name);
         }
@@ -304,6 +306,7 @@ public partial class IRGenerator
                     string mangledMod = realMod.Replace('.', '_');
                     string modFn = mangledMod + "_" + memC.Member;
                     // `m.cb()` where m binds `cb = h2` at its top level calls h2 directly, as `cb()` does in m.
+                    if (moduleFnDispatch.ContainsKey(modFn)) return EmitDispatchCall(modFn, expr);
                     if (moduleFnAliases.Count > 0 && moduleFnAliases.TryGetValue(modFn, out var moduleBoundFn))
                         modFn = moduleBoundFn;
 
@@ -13708,6 +13711,10 @@ public partial class IRGenerator
 
         if (expr.Args[0] is VariableExpr v)
         {
+            if (DispatchSlotOf(v.Name) != null)
+                throw UserError(
+                    $"'{v.Name}' is rebound at run time, so it cannot be an interrupt handler: the vector table is "
+                    + "fixed while compiling. Register one plain function and branch inside it.", expr.Args[0]);
             string key = currentInlinePrefix + v.Name;
             if (constantVariables.TryGetValue(key, out int cv) && cv == 0) return new NoneVal();
 

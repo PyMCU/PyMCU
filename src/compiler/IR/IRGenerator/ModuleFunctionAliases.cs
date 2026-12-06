@@ -1,3 +1,4 @@
+using PyMCU.Common;
 using PyMCU.Frontend;
 
 namespace PyMCU.IR.IRGenerator;
@@ -29,6 +30,19 @@ public partial class IRGenerator
                     ? importedBoundFn
                     : ResolveCallee(name);
     }
+
+    /// The module-level names bound to a function that something rebinds while the program runs
+    /// (`global cb; cb = h2` in a def, or `ma.cb = h2` from another module), keyed like
+    /// <see cref="moduleFnAliases"/>, with every function the name can hold. Such a name is a
+    /// function-pointer slot and a call through it is an indirect call; a name bound once stays a
+    /// compile-time alias and a direct call.
+    private readonly Dictionary<string, List<(FunctionDef Def, string Emitted, Statement At)>> moduleFnDispatch = new();
+
+    /// The slot key of the module global <paramref name="name"/> when it is a function-pointer slot
+    /// in the frame being lowered (a name a frame binds some other way is not one).
+    private string? DispatchSlotOf(string name) =>
+        moduleFnDispatch.Count > 0 && ModuleScopedKey(name, moduleFnDispatch.ContainsKey) is { } key
+        && ShadowingFrameKey(name) == null && !LocalScopeBinds(name) ? key : null;
 
     /// The function the module-level name binds in the module being lowered. The module prefix of a
     /// method carries a class segment, so each leading segment is tried.
@@ -132,6 +146,7 @@ public partial class IRGenerator
     {
         moduleFnAliases.Clear();
         moduleFnAliasesByRuntimeCondition.Clear();
+        moduleFnDispatch.Clear();
         var files = modules.Select(kv => (Key: kv.Key, Ast: kv.Value)).Append((Key: "", Ast: mainAst));
         foreach (var (key, ast) in files)
         {
@@ -185,6 +200,9 @@ public partial class IRGenerator
                     aliases[tv.Name] = aliases.TryGetValue(sv.Name, out var viaAlias) ? viaAlias : sv.Name;
             if (aliases.Count == 0) continue;
 
+            var dispatch = new Dictionary<string, List<(FunctionDef Def, string Emitted, Statement At)>>();
+            FunctionDef? DefNamed(string fname) => ast.Functions.Count(f => f.Name == fname) == 1
+                ? ast.Functions.First(f => f.Name == fname) : null;
             foreach (var fn in AllDefs(ast))
             {
                 var globalsHere = TypeInference.WalkStatements(fn.Body.Statements).OfType<GlobalStmt>()
@@ -201,15 +219,196 @@ public partial class IRGenerator
                         ForStmt f when globalsHere.Contains(f.VarName) => f.VarName,
                         _ => null,
                     };
-                    if (hit != null)
-                        throw UserError(
-                            $"'{hit}' is bound to the function '{aliases[hit]}' at compile time, so it cannot "
-                            + "be assigned from a function: a call through the name is lowered to a direct "
-                            + "call and never reads the assignment. Keep the choice in a variable and branch on it "
-                            + "(`if sel == 1: h1()`), or pass the function as a Callable parameter.", st);
+                    if (hit == null) continue;
+                    // Only `name = <plain function>` makes the name a function-pointer slot; every other
+                    // way of binding it from a def keeps the refusal.
+                    if (st is AssignStmt { Value: VariableExpr stored }
+                        && (aliases.TryGetValue(stored.Name, out var storedFn) ? storedFn : stored.Name) is { } storedName
+                        && DefNamed(storedName) is { } storedDef)
+                    {
+                        RefuseUnstorableFunction(storedDef, hit, st);
+                        if (!dispatch.TryGetValue(hit, out var sites))
+                        {
+                            dispatch[hit] = sites = new();
+                            var first = DefNamed(aliases[hit])!;
+                            sites.Add((first, prefix + first.Name, st));
+                        }
+                        sites.Add((storedDef, prefix + storedDef.Name, st));
+                        continue;
+                    }
+                    throw UserError(
+                        $"'{hit}' is bound to the function '{aliases[hit]}' at compile time and is assigned here "
+                        + "from a function with something other than the name of a plain module-level function "
+                        + "(a method, a lambda, a value, or a different kind of binding). Only a plain "
+                        + "module-level function can be stored in such a name.", st);
                 }
             }
+            foreach (var (n, sites) in dispatch)
+            {
+                RefuseIndirectCallsOnThisTarget(n, sites[1].At);
+                aliases.Remove(n);
+                moduleFnDispatch[prefix + n] = sites;
+            }
             foreach (var (n, f) in aliases) moduleFnAliases[prefix + n] = prefix + f;
+        }
+        CollectCrossModuleFunctionStores(files.ToList());
+        RefuseDivergentDispatchSignatures();
+    }
+
+    /// <summary>
+    /// `import ma` / `import ma as q`, then `ma.cb = h2` (or `q.cb = h2`) where ma binds `cb` to a
+    /// function: the name is a function-pointer slot, and `h2` is a plain function of the file that
+    /// stores it. A `from ma import cb` would bind a copy at import that never follows the rebinding,
+    /// so it is refused where written.
+    /// </summary>
+    private void CollectCrossModuleFunctionStores(List<(string Key, ProgramNode Ast)> files)
+    {
+        var emittedDef = new Dictionary<string, FunctionDef>();
+        foreach (var (key, ast) in files)
+        {
+            string prefix = key.Length == 0 ? "" : key.Replace('.', '_') + "_";
+            foreach (var g in ast.Functions.GroupBy(f => f.Name).Where(g => g.Count() == 1))
+                emittedDef[prefix + g.Key] = g.First();
+        }
+        foreach (var (fkey, fast) in files)
+        {
+            string fprefix = fkey.Length == 0 ? "" : fkey.Replace('.', '_') + "_";
+            var alias = new Dictionary<string, string>();
+            foreach (var imp in fast.Imports)
+                if (imp.Symbols.Count == 0)
+                    alias[string.IsNullOrEmpty(imp.ModuleAlias) ? imp.ModuleName : imp.ModuleAlias] = imp.ModuleName;
+            foreach (var n in AstNodes(fast, descendIntoFunctions: true))
+            {
+                if (n is not AssignStmt { Target: MemberAccessExpr { Object: VariableExpr q } tma } store
+                    || !alias.TryGetValue(q.Name, out var target)) continue;
+                string slot = target.Replace('.', '_') + "_" + tma.Member;
+                if (!moduleFnAliases.ContainsKey(slot) && !moduleFnDispatch.ContainsKey(slot)) continue;
+                string? storedEmitted = store.Value is VariableExpr sv
+                    ? (moduleFnAliases.TryGetValue(fprefix + sv.Name, out var viaAlias) ? viaAlias : fprefix + sv.Name)
+                    : null;
+                if (storedEmitted == null || !emittedDef.TryGetValue(storedEmitted, out var storedDef))
+                    throw InModule(fkey.Length == 0 ? null : fkey, UserError(
+                        $"'{q.Name}.{tma.Member}' is bound to a function in '{target}' and is assigned here with "
+                        + "something other than the name of a plain module-level function of this file (a method, "
+                        + "a lambda, a value, a function of another module). Only a plain module-level function can "
+                        + "be stored in such a name.", store));
+                RefuseUnstorableFunction(storedDef, $"{q.Name}.{tma.Member}", store);
+                if (!moduleFnDispatch.TryGetValue(slot, out var sites))
+                {
+                    string initial = moduleFnAliases[slot];
+                    moduleFnAliases.Remove(slot);
+                    moduleFnDispatch[slot] = sites = new() { (emittedDef[initial], initial, store) };
+                    RefuseIndirectCallsOnThisTarget($"{q.Name}.{tma.Member}", store);
+                }
+                sites.Add((storedDef, storedEmitted, store));
+            }
+        }
+        foreach (var (fkey, fast) in files)
+            foreach (var imp in fast.Imports)
+                foreach (var sym in imp.Symbols)
+                    if (moduleFnDispatch.ContainsKey(imp.ModuleName.Replace('.', '_') + "_" + sym))
+                        throw InModule(fkey.Length == 0 ? null : fkey, UserError(
+                            $"'{sym}' is rebound at run time in '{imp.ModuleName}'; CPython binds a copy at import, so "
+                            + $"`from {imp.ModuleName} import {sym}` would not follow it. Use `import {imp.ModuleName}` "
+                            + $"and call `{imp.ModuleName}.{sym}()`.", imp));
+    }
+
+    /// Gives each function-pointer slot its storage: a module global of the target's native pointer width.
+    private void RegisterFunctionDispatchSlots()
+    {
+        foreach (var key in moduleFnDispatch.Keys)
+        {
+            mutableGlobals[key] = DataType.FUNCREF;
+            variableTypes[key] = DataType.FUNCREF;
+            widenableGlobals.Remove(key);
+            globals.Remove(key);
+            reassignedGlobals.Add(key);
+            functionWrittenGlobals.Add(key);
+            Logger.Verbose("IRGen", "function-pointer slot: " + key);
+        }
+    }
+
+    /// The slot a store to <paramref name="name"/> writes, when the name is a function-pointer slot of the
+    /// module global kind: the module's own top level, or a def that declares it `global`.
+    private string? DispatchStoreSlot(string name)
+    {
+        if (moduleFnDispatch.Count == 0 || ModuleScopedKey(name, moduleFnDispatch.ContainsKey) is not { } key) return null;
+        bool atTop = AtModuleLevelScope && !IsUserMainLocal(name);
+        return atTop || currentFunctionGlobals.Contains(name) ? key : null;
+    }
+
+    /// The slot `m.cb` names when `m` is a module (or an alias of one) whose `cb` is a function-pointer slot.
+    private string? DispatchMemberSlot(MemberAccessExpr m)
+    {
+        if (moduleFnDispatch.Count == 0 || m.Object is not VariableExpr q || !IsModuleReference(q.Name, m.Member)) return null;
+        string baseName = TryImportedAlias(q.Name, out var real) && real != null ? real.Replace('.', '_') : q.Name;
+        string key = baseName + "_" + m.Member;
+        return moduleFnDispatch.ContainsKey(key) ? key : null;
+    }
+
+    /// `cb(args)` through a function-pointer slot: the address is loaded from the slot at run time.
+    private Val EmitDispatchCall(string slot, CallExpr expr)
+    {
+        var def = moduleFnDispatch[slot][0].Def;
+        if (expr.Args.Count != def.Params.Count)
+            throw UserError(
+                $"'{slot}' holds functions that take {def.Params.Count} argument(s) ('{moduleFnDispatch[slot][0].Def.Name}' "
+                + $"and the others stored in it), and this call passes {expr.Args.Count}.", expr);
+        var args = expr.Args.Select(a => VisitExpression(a)).ToList();
+        string emitted = moduleFnDispatch[slot][0].Emitted;
+        DataType ret = functionReturnTypes.TryGetValue(emitted, out var rt)
+            && DataTypeExtensions.StringToDataType(rt) is DataType.UINT8 or DataType.INT8 or DataType.UINT16
+                or DataType.INT16 or DataType.UINT32 or DataType.INT32
+            ? DataTypeExtensions.StringToDataType(rt) : DataType.UINT8;
+        Temporary dst = MakeTemp(ret);
+        Emit(new IndirectCall(new Variable(slot, DataType.FUNCREF), args, dst));
+        return dst;
+    }
+
+    /// <summary>Only a plain module-level function can be stored in a function-pointer slot.</summary>
+    private void RefuseUnstorableFunction(FunctionDef def, string slotName, Statement at)
+    {
+        string? why = def.IsInline ? "is @inline, so it has no address (it is expanded where it is called)"
+            : def.IsExtern ? "is an extern function"
+            : def.IsAsync ? "is async"
+            : def.IsInterrupt ? "is an interrupt handler"
+            : def.IsClassMethod ? "is a method" : null;
+        if (why != null)
+            throw UserError($"'{def.Name}' cannot be stored in '{slotName}', which is rebound at run time: it {why}. "
+                + "Only a plain module-level function can be.", at);
+    }
+
+    /// <summary>A call through a function-pointer slot is an indirect call, which only some targets lower.</summary>
+    private void RefuseIndirectCallsOnThisTarget(string slotName, Statement at)
+    {
+        string arch = deviceConfig?.Arch ?? "";
+        if (arch.Length > 0 && arch is not ("avr" or "riscv"))
+            throw UserError(
+                $"'{slotName}' is rebound at run time, so calling it is an indirect call, and indirect calls are "
+                + $"not supported on this target (arch '{arch}'). Keep the choice in a variable and branch on it "
+                + "(`if sel == 1: h1()`).", at);
+    }
+
+    /// <summary>
+    /// An indirect call carries no widths, so every function one name can hold takes and returns the
+    /// same types.
+    /// </summary>
+    private void RefuseDivergentDispatchSignatures()
+    {
+        static string Shape(FunctionDef f) =>
+            $"{f.Name}({string.Join(", ", f.Params.Select(p => p.Type.Length == 0 ? "?" : p.Type))})"
+            + (f.ReturnType is "" or "None" or "void" ? "" : " -> " + f.ReturnType);
+        static string Sig(FunctionDef f) =>
+            string.Join(",", f.Params.Select(p => p.Type)) + ">" + (f.ReturnType is "" or "None" or "void" ? "" : f.ReturnType);
+        foreach (var (slot, sites) in moduleFnDispatch)
+        {
+            var first = sites[0];
+            foreach (var other in sites.Skip(1))
+                if (Sig(other.Def) != Sig(first.Def))
+                    throw UserError(
+                        $"'{slot}' is rebound at run time and can hold '{Shape(first.Def)}' and '{Shape(other.Def)}', "
+                        + "whose signatures differ: an indirect call carries no parameter or return widths, so every "
+                        + "function stored in one name must take and return the same types.", other.At);
         }
     }
 

@@ -1360,6 +1360,7 @@ public partial class IRGenerator
         // Before the entry file's module level is turned into main's body: the declarations in it
         // are replayed as stores, and an optional module global's has to carry its member list.
         RegisterOptionalModuleGlobals(mainAst, astToCanonicalPrefix);
+        RegisterFunctionDispatchSlots();
         if (optionalModuleGlobals.Count > 0) ComputeTaggedGlobalWriters(mainAst, astToCanonicalPrefix);
         bool hasExplicitMain = mainAst.Functions.Any(f => f.Name == "main");
         if (!hasExplicitMain)

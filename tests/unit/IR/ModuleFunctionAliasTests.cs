@@ -60,14 +60,6 @@ public class ModuleFunctionAliasTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void AnAssignmentThroughGlobalIsRefused(bool cpython)
-    {
-        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
-            Fns + "cb = h1\ndef setit():\n    global cb\n    cb = h2\ndef main():\n    setit()\n    cb()\nmain()\n"));
-        Assert.Contains("compile time", ex.Message);
-    }
-
-    [Theory, MemberData(nameof(FrontEnds))]
     public void AParameterNamedLikeTheBindingKeepsItsOwnMeaning(bool cpython)
     {
         var ir = Gen(cpython, Fns + "cb = h1\ndef run(cb: Callable):\n    cb()\ndef main():\n    run(h2)\nmain()\n");
@@ -128,13 +120,6 @@ public class ModuleFunctionAliasTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void AnAliasOfAnAliasRebindingIsStillRefused(bool cpython)
-    {
-        Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
-            Fns + "cb = h1\ncb2 = cb\ndef swap():\n    global cb2\n    cb2 = h2\nswap()\ncb2()\n"));
-    }
-
-    [Theory, MemberData(nameof(FrontEnds))]
     public void AnAliasOfAnAliasOfAnImportedModuleIsCalledThroughTheImport(bool cpython)
     {
         const string ma = "def h2():\n    pass\ncb = h2\ncb2 = cb\n";
@@ -157,29 +142,6 @@ public class ModuleFunctionAliasTests
         var ir = Gen(cpython, "from ma import cb\ndef other():\n    cb()\ndef main():\n    other()\nmain()\n",
             ("ma", "def h1():\n    pass\ncb = h1\n"));
         Assert.Equal(new[] { "ma_h1" }, CalleesOf(ir, "other"));
-    }
-
-    [Theory, MemberData(nameof(FrontEnds))]
-    public void AMethodOrANestedClassMethodThatReBindsTheNameIsRefused(bool cpython)
-    {
-        foreach (var cls in new[]
-        {
-            "class C:\n    def m(self):\n        global cb\n        cb = h1\n",
-            "class C:\n    class D:\n        def m(self):\n            global cb\n            cb = h1\n",
-        })
-        {
-            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "cb = h2\n" + cls + "cb()\n"));
-            Assert.Contains("bound to the function 'h2' at compile time", ex.Message);
-        }
-    }
-
-    [Theory, MemberData(nameof(FrontEnds))]
-    public void AnInlineDefNestedInAnotherDefThatReBindsTheNameIsRefused(bool cpython)
-    {
-        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from pymcu.types import inline\n" + Fns
-            + "cb = h2\n@inline\ndef outer():\n    @inline\n    def inner():\n        global cb\n        cb = h1\n"
-            + "    inner()\nouter()\ncb()\n"));
-        Assert.Contains("bound to the function 'h2' at compile time", ex.Message);
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
@@ -235,5 +197,143 @@ public class ModuleFunctionAliasTests
         var passed = ir.Functions.Single(f => f.Name == "main").Body.OfType<Call>()
             .Where(c => c.FunctionName == "run").Select(c => ((FunctionRef)c.Args[0]).FunctionName).ToList();
         Assert.Equal(new[] { "h1", "h1", "h1" }, passed);
+    }
+
+    // ---- a name rebound at run time is a function-pointer slot ------------------------------------
+
+    private static ProgramIR GenFor(string arch, bool cpython, string main, params (string Name, string Src)[] mods)
+    {
+        var mm = new Dictionary<string, ProgramNode>();
+        foreach (var (n, src) in mods) mm[n] = Parse(src, n + ".py", cpython);
+        return new IRGenerator().Generate(Parse(main, "main.py", cpython), mm,
+            new DeviceConfig { Arch = arch, Chip = arch == "avr" ? "atmega328p" : "x" });
+    }
+
+    private static int IndirectCallsIn(ProgramIR ir, string fn) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body).OfType<IndirectCall>().Count();
+
+    private static IEnumerable<string> StoredIn(ProgramIR ir, string fn, string slot) =>
+        ir.Functions.Where(f => f.Name == fn).SelectMany(f => f.Body).OfType<Copy>()
+            .Where(c => c.Dst is Variable v && v.Name == slot && c.Src is FunctionRef)
+            .Select(c => ((FunctionRef)c.Src).FunctionName);
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAssignmentThroughGlobalMakesTheNameAFunctionPointer(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "cb = h1\ndef setit():\n    global cb\n    cb = h2\ndef main():\n    cb()\n    setit()\n    cb()\nmain()\n");
+        Assert.Equal(new[] { "h2" }, StoredIn(ir, "setit", "cb"));
+        Assert.Equal(new[] { "h1" }, StoredIn(ir, "main", "cb"));
+        Assert.Equal(2, IndirectCallsIn(ir, "main"));
+        Assert.Empty(CalleesOf(ir, "main").Where(c => c is "h1" or "h2"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ANameBoundOnceStillCallsDirectly(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "cb = h1\ndef main():\n    cb()\nmain()\n");
+        Assert.Equal(0, IndirectCallsIn(ir, "main"));
+        Assert.Equal(new[] { "h1" }, CalleesOf(ir, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AMethodOrANestedInlineDefThatReBindsTheNameStoresTheAddress(bool cpython)
+    {
+        var viaMethod = Gen(cpython, Fns + "cb = h2\nclass C:\n    def m(self):\n        global cb\n        cb = h1\nc = C()\nc.m()\ncb()\n");
+        Assert.Equal(1, IndirectCallsIn(viaMethod, "main"));
+        var viaInline = Gen(cpython, "from pymcu.types import inline\n" + Fns
+            + "cb = h2\n@inline\ndef outer():\n    @inline\n    def inner():\n        global cb\n        cb = h1\n"
+            + "    inner()\nouter()\ncb()\n");
+        Assert.Equal(1, IndirectCallsIn(viaInline, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasOfAnAliasCanBeRebound(bool cpython)
+    {
+        var ir = Gen(cpython, Fns + "cb = h1\ncb2 = cb\ndef swap():\n    global cb2\n    cb2 = h2\nswap()\ncb2()\n");
+        Assert.Equal(new[] { "h2" }, StoredIn(ir, "swap", "cb2"));
+        Assert.Equal(1, IndirectCallsIn(ir, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ArgumentsAndAReturnValueGoThroughTheSlot(bool cpython)
+    {
+        var ir = Gen(cpython, "def a(x: uint8) -> uint8:\n    return x + 3\ndef b(x: uint8) -> uint8:\n    return x * 2\n"
+            + "f = a\ndef pick():\n    global f\n    f = b\npick()\nz: uint8 = f(10)\n");
+        var call = ir.Functions.Single(f => f.Name == "main").Body.OfType<IndirectCall>().Single();
+        Assert.Single(call.Args);
+        Assert.Equal(DataType.UINT8, ((Temporary)call.Dst).Type);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnotherModulesStoreRebindsTheModulesOwnCall(bool cpython)
+    {
+        var ir = Gen(cpython, "import ma\ndef h():\n    pass\nma.cb = h\nma.run()\nma.cb()\n",
+            ("ma", "def h1():\n    pass\ncb = h1\ndef run():\n    cb()\n"));
+        Assert.Equal(1, IndirectCallsIn(ir, "ma_run"));
+        Assert.Equal(new[] { "h" }, StoredIn(ir, "main", "ma_cb"));
+        Assert.Equal(1, IndirectCallsIn(ir, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void FunctionsWithDifferentSignaturesAreRefusedNamingBoth(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            "def a(x: uint8) -> uint8:\n    return x\ndef b():\n    pass\ncb = a\ndef pick():\n    global cb\n    cb = b\npick()\n"));
+        Assert.Contains("a(uint8) -> uint8", ex.Message);
+        Assert.Contains("b()", ex.Message);
+        Assert.Contains("signatures differ", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void WhatIsNotAPlainModuleLevelFunctionIsRefusedWithTheReason(bool cpython)
+    {
+        string head = "from pymcu.types import inline\n" + Fns + "cb = h1\n";
+        var inl = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, head
+            + "@inline\ndef h3():\n    pass\ndef pick():\n    global cb\n    cb = h3\npick()\n"));
+        Assert.Contains("is @inline", inl.Message);
+        foreach (var value in new[] { "lambda: None", "h1()", "C().m", "5" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, head
+                + "class C:\n    def m(self):\n        pass\ndef pick():\n    global cb\n    cb = " + value + "\npick()\n"));
+            Assert.Contains("plain module-level function", ex.Message);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnInterruptHandlerCannotBeAFunctionPointer(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from pymcu.types import compile_isr\n" + Fns
+            + "cb = h1\ndef pick():\n    global cb\n    cb = h2\ncompile_isr(cb, 0x0020)\npick()\n"));
+        Assert.Contains("cannot be an interrupt handler", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void FromImportOfAFunctionPointerIsRefusedWithTheReason(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "from ma import cb\ncb()\n",
+            ("ma", "def h1():\n    pass\ndef h2():\n    pass\ncb = h1\ndef pick():\n    global cb\n    cb = h2\n")));
+        Assert.Contains("CPython binds a copy at import", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AugmentedOrUnpackingBindingsOfTheNameStayRefused(bool cpython)
+    {
+        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns
+            + "cb = h1\ndef pick():\n    global cb\n    cb, n = h2, 1\npick()\n"));
+        Assert.Contains("something other than the name of a plain module-level function", ex.Message);
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ATargetWithoutIndirectCallsRefusesWithAnExactMessage(bool cpython)
+    {
+        foreach (var arch in new[] { "arm", "pic18", "pic14" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => GenFor(arch, cpython, Fns
+                + "cb = h1\ndef pick():\n    global cb\n    cb = h2\npick()\ncb()\n"));
+            Assert.Contains("indirect calls are not supported on this target (arch '" + arch + "')", ex.Message);
+            Assert.True(ex.Line > 0);
+        }
+        // A name bound once is a direct call on every target.
+        GenFor("arm", cpython, Fns + "cb = h1\ncb()\n");
     }
 }
