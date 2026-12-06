@@ -2602,6 +2602,15 @@ public partial class IRGenerator
                             $"each element here is a pair, and '{stmt.VarName}' is one name, so there is " +
                             $"nowhere to put the second value. Write 'for {stmt.VarName}, second in ...' to " +
                             "unpack both.", elem);
+                    // `objs[0]`, the element of a list of instances: the loop variable is that instance.
+                    else if (elem is IndexExpr { Target: VariableExpr instArr } instElem
+                             && TryEvalElemConst(instElem.Index, out int instIdx)
+                             && ResolveNameKey(instArr.Name) + "__" + instIdx is var instKey
+                             && instanceClasses.ContainsKey(instKey))
+                    {
+                        BindLoopVarToInstance(instKey, varKey);
+                        EmitUnrolledIteration(stmt.Body, llBrk);
+                    }
                     else if (BindUnrolledRuntimeElement(varKey, elem, preEvaluated[ei], forcedWidth: widestDt))
                         EmitUnrolledIteration(stmt.Body, llBrk);
                     else throw UserError(

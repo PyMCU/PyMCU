@@ -3600,6 +3600,11 @@ public partial class IRGenerator
                 && TryGetSlotFieldLayout(slotClsW, memExpr2.Member, out int slotOffW,
                     out var slotTyW, out int slotTagW))
             {
+                // The slot is now the field's storage, whatever the flat name was folded to before: a
+                // stale None fact on it made a later read through another name for the same instance
+                // (a loop variable over the list) answer `is None` without looking at the slot.
+                noneValuedNames.Remove(sb + "_" + memExpr2.Member);
+                constantVariables.Remove(sb + "_" + memExpr2.Member);
                 // Direct SRAM array (not a pointer): byte-offset store, matching construction.
                 int slotTotW = arraySizes.TryGetValue(slotArrW, out var tszW) ? tszW : 0;
                 if (slotTagW >= 0)

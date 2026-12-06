@@ -426,9 +426,9 @@ public partial class IRGenerator
     /// </summary>
     private void BindInstanceForIteration(string src, string dst)
     {
-        // An element that names another instance (`[a, b]`) is that instance: bind to it, as the loop does.
-        if (variableAliases.TryGetValue(src, out var elemAlias) && !string.IsNullOrEmpty(elemAlias)
-            && instanceClasses.ContainsKey(src))
+        // The loop variable IS the element (a reference, as in Python): a store through it, a mutating
+        // method and a read after the loop all reach the element. A field copy made the writes vanish.
+        if (instanceClasses.ContainsKey(src))
         {
             BindLoopVarToInstance(src, dst);
             return;
