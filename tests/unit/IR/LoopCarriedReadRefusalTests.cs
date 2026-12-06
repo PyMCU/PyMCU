@@ -34,10 +34,11 @@ public class LoopCarriedReadRefusalTests
     [Theory, MemberData(nameof(FrontEnds))]
     public void ALoopCarriedReadOfANameAssignedBelowItIsNotCalledNeverAssigned(bool cpython)
     {
+        // Read on the first pass, unguarded, before the assignment below it: UnboundLocalError.
         var msg = Refusal(cpython, Head
-            + "def main():\n    n: uint8 = PIND.value\n    while n > 0:\n        if n == 3:\n            PORTB.value = last\n"
+            + "def main():\n    n: uint8 = PIND.value\n    while n > 0:\n        PORTB.value = last\n"
             + "        last = n\n        n -= 1\nmain()\n");
-        Assert.Contains("'last' is assigned later in main(), inside the loop that reads it", msg);
+        Assert.Contains("'last' is read in main() on the first pass of a loop, before any assignment to it", msg);
         Assert.DoesNotContain("never assigned", msg);
     }
 

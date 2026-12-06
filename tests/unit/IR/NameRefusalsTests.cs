@@ -196,12 +196,11 @@ public class NameRefusalsTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void ARepeatedReadAboveABindingInTheSameLoop_IsRefusedAsAPyMCULimitation(bool cpython)
+    public void AGuardedReadAboveABindingInTheSameLoop_CompilesAndReadsTheLocal(bool cpython)
     {
-        var ex = Refused(cpython, X +
+        // Legal Python: the second pass reads what the first bound. See GuardedLoopReadTests.
+        Gen(cpython, X +
             "def main():\n    for i in range(G.value):\n        if i > 0:\n            G.value = x\n        x = i\n");
-        Assert.Contains("inside the loop that reads it", ex.Message);
-        Assert.Contains("PyMCU limitation", ex.Message);
     }
 
     // An imported module's function that assigns the module's own global's name makes a local.

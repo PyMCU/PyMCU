@@ -1176,6 +1176,7 @@ public partial class IRGenerator
         var moduleScanOrder = TopologicallySortModules(importedModules);
         RefuseClassSpelledAsModule(mainAst, importedModules);
         RefuseRebindingAnImportedArray(mainAst, importedModules);
+        HoistLoopCarriedLocals(mainAst, importedModules);
         RefuseReadBeforeLocalBinding(mainAst, importedModules);
 
         foreach (var modKey in moduleScanOrder)
