@@ -357,11 +357,29 @@ public partial class IRGenerator
     /// shortcut: no flow analysis, upgrade only if a refusal is wanted for a read this misses.
     /// </summary>
     private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name)
-        => FirstUseOfNameIfRead(body, name, out _);
+        => FirstUseOfNameIfRead(body, name, out _, out _);
 
     private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name, out bool inBindingLoop)
+        => FirstUseOfNameIfRead(body, name, out inBindingLoop, out _);
+
+    /// <summary>
+    /// The one rule for a loop: a read can never run with the name bound only when no pass of the loop
+    /// can bind it first. Inside a loop whose body binds the name, a read that is GUARDED (under an
+    /// if/elif/else arm, the right operand of and/or, a ternary arm, a try or a match arm) can be reached
+    /// on a later pass, after the binding further down the same body, so it is not refused
+    /// (<paramref name="guardedLoopRead"/> says one was passed over, and the caller gives the name its
+    /// slot before the loop). A read reached unconditionally, a guarded read of a name the loops do not
+    /// bind (the binding is after them, or above), and any read outside a loop keep the refusal.
+    /// </summary>
+    private static VariableExpr? FirstUseOfNameIfRead(Statement? body, string name, out bool inBindingLoop,
+                                                      out bool guardedLoopRead)
     {
         bool done = false;
+        // How many conditional constructs enclose the walk's position.
+        int guard = 0;
+        bool skipped = false;
+        // True once any binding of the name (in any arm) has been walked past.
+        bool anyBinding = false;
         // Set while the scan is inside a loop whose body binds the name.
         bool loopBinds = false;
         bool foundInLoop = false;
@@ -370,8 +388,13 @@ public partial class IRGenerator
         // A mention the walk cannot place (a node kind it does not know) counts as a read at
         // the node's own position: refusing a program is the safe answer, compiling a read of
         // an unbound local is not.
-        void Found(VariableExpr v) { found = v; foundInLoop = loopBinds; done = true; }
-        void Mention(ASTNode at) => Found(new VariableExpr(name) { Line = at.Line, Column = at.Column });
+        void Found(VariableExpr v, bool force = false)
+        {
+            // Passed over; it needs a slot made ahead of it only when no binding precedes it in the text.
+            if (!force && loopBinds && guard > 0) { skipped |= !anyBinding; return; }
+            found = v; foundInLoop = loopBinds; done = true;
+        }
+        void Mention(ASTNode at) => Found(new VariableExpr(name) { Line = at.Line, Column = at.Column }, force: true);
 
         void Expr(Expression? e)
         {
@@ -381,10 +404,16 @@ public partial class IRGenerator
                 case VariableExpr v: if (v.Name == name) Found(v); break;
                 // `(n := n + 1)` reads n, then binds it. In a comprehension the target binds in
                 // the enclosing scope all the same.
-                case WalrusExpr w: Expr(w.Value); if (!done && w.VarName == name) done = true; break;
-                case BinaryExpr b: Expr(b.Left); Expr(b.Right); break;
+                case WalrusExpr w: Expr(w.Value); if (!done && w.VarName == name) { done = true; anyBinding = true; } break;
+                case BinaryExpr b:
+                    Expr(b.Left);
+                    // The right operand of and/or runs only when the left did not decide.
+                    if (b.Op is Frontend.BinaryOp.And or Frontend.BinaryOp.Or) guard++;
+                    Expr(b.Right);
+                    if (b.Op is Frontend.BinaryOp.And or Frontend.BinaryOp.Or) guard--;
+                    break;
                 case UnaryExpr u: Expr(u.Operand); break;
-                case TernaryExpr t: Expr(t.Condition); Expr(t.TrueVal); Expr(t.FalseVal); break;
+                case TernaryExpr t: Expr(t.Condition); guard++; Expr(t.TrueVal); Expr(t.FalseVal); guard--; break;
                 case CallExpr c: Expr(c.Callee); foreach (var a in c.Args) Expr(a); break;
                 case KeywordArgExpr k: Expr(k.Value); break;
                 case StarArgExpr sa: Expr(sa.Value); break;
@@ -455,7 +484,7 @@ public partial class IRGenerator
                 .SelectMany(TypeInference.WalkExpressionTree).OfType<WalrusExpr>()
                 .Any(w => w.VarName == name);
         }
-        void Bind(string? n) { if (!done && n == name) done = true; }
+        void Bind(string? n) { if (!done && n == name) { done = true; anyBinding = true; } }
         // True once the path being walked has returned, raised, broken or continued: nothing
         // after it on that path runs.
         bool terminated = false;
@@ -470,7 +499,8 @@ public partial class IRGenerator
             foreach (var arm in arms)
             {
                 done = false; terminated = false;
-                arm();
+                guard++;
+                try { arm(); } finally { guard--; }
                 if (found != null) return;
                 allEnded &= done || terminated;
             }
@@ -593,6 +623,7 @@ public partial class IRGenerator
 
         Stmt(body);
         inBindingLoop = foundInLoop;
+        guardedLoopRead = skipped;
         return found;
     }
 
@@ -916,6 +947,7 @@ public partial class IRGenerator
         narrowedOptionals.Clear();
         optionalCapable.Clear();
         CollectOptionalCapable(funcNode.Body.Statements, optionalCapable);
+        CollectWrittenLists(funcNode);
         if (optionalModuleGlobals.Count > 0) SeedOptionalModuleGlobals(funcNode);
 
         // Width of the unannotated locals whose every assignment is an integer literal, so
@@ -1378,6 +1410,12 @@ public partial class IRGenerator
         if (stmt is AssignStmt assign)
         {
             VisitAssign(assign);
+            // A list bound here is fresh each time this statement runs: remember the run-time branch
+            // (an `if` arm, a loop body) it was bound in, so an extend() in the same one is the
+            // declaration's own and only an extend from outside it is refused.
+            if (assign.Target is VariableExpr listTgt && assign.Value is ListExpr
+                && ResolveBufferKey(listTgt) is { } listKey)
+                bufferDeclBranchTokens[listKey] = new List<int>(_runtimeBranchTokens);
             return;
         }
 

@@ -3736,6 +3736,21 @@ public partial class IRGenerator
         _ => false,
     };
 
+    /// `a == b` / `a != b` where one operand is a NAME the compiler knows is None: None equals only None, so
+    /// the comparison is the test `other == None` / `other != None` (a tag read, a fold, or a compile-time
+    /// answer). Without this the other operand's payload was compared with the None name's, which holds
+    /// whatever the slot was last given. Returns the rewritten expression, or null.
+    private BinaryExpr? NoneValuedNameComparedForEquality(BinaryExpr expr)
+    {
+        if (expr.Op is not (AstBinOp.Equal or AstBinOp.NotEqual)
+            || expr.Left is NoneLiteral || expr.Right is NoneLiteral) return null;
+        bool leftNone = expr.Left is VariableExpr && IsNoneValued(expr.Left);
+        bool rightNone = expr.Right is VariableExpr && IsNoneValued(expr.Right);
+        if (!leftNone && !rightNone) return null;
+        var other = leftNone ? expr.Right : expr.Left;
+        return new BinaryExpr(other, expr.Op, new NoneLiteral { Line = expr.Line }) { Line = expr.Line, Column = expr.Column };
+    }
+
     /// RFC 0009 section 5: `v is None` on a live optional is a tag compare -- the tag
     /// byte against the None member index (always the last). A name provably None or
     /// provably narrowed keeps the compile-time answer the caller's fold gives.
@@ -4041,8 +4056,7 @@ public partial class IRGenerator
         List<GuardedOperand> operands,
         List<List<string>> memberNames,
         Func<Expression[], int[], Val?> emitLeaf,
-        Func<string?[], string> raiseMessage,
-        int? noneLeafResult = null)
+        Func<string?[], string> raiseMessage)
     {
         // Enumerate every member combination, optional operands first so a leaf's
         // check order reads left-to-right the way the operands do.
@@ -4072,16 +4086,7 @@ public partial class IRGenerator
 
             Val? result = null;
             List<string>? leafMembers = null;
-            if (raises && noneLeafResult is { } noneAnswer)
-            {
-                // `==` / `!=` never fault on None: the answer is known without touching the payload.
-                var answer = MakeTemp(DataType.UINT8);
-                Emit(new Copy(new Constant(noneAnswer), answer));
-                result = answer;
-                leafMembers = GuardedLeafMembers(answer);
-                raises = false;
-            }
-            else if (raises)
+if (raises)
             {
                 var names = new string?[operands.Count];
                 for (int k = 0; k < operands.Count; ++k)
@@ -4406,7 +4411,7 @@ public partial class IRGenerator
             or AstBinOp.Div or AstBinOp.FloorDiv or AstBinOp.Mod or AstBinOp.Pow;
         bool isCmp = expr.Op is AstBinOp.Less or AstBinOp.LessEq
             or AstBinOp.Greater or AstBinOp.GreaterEq;
-        // `x == 0` / `x != 0` on a live optional module global: None is never equal to a number, no fault.
+        // `x == 0` / `x != 0` on a live Optional: None is never equal to a number, no fault.
         bool isEq = expr.Op is AstBinOp.Equal or AstBinOp.NotEqual;
         if (!isArith && !isCmp && !isEq) return null;
         if (!CouldBeGuardedOperand(expr.Left) && !CouldBeGuardedOperand(expr.Right))
@@ -4432,10 +4437,8 @@ public partial class IRGenerator
         }
 
         // Two live Optionals compared with each other keep their refusal: None == None is True.
-        // Only for an optional module global: an Optional local keeps its refusal (oracle probe 406
-        // pins `pos != last` as one, and a comparison of two Optionals is not decided here either).
-        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone || (lhs.IsOptional && rhs.IsOptional)
-                     || !IsTaggedGlobalKey(lhs.IsOptional ? lhs.Key : rhs.Key)))
+        // A provably-None operand is the `is None` shape, decided elsewhere.
+        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone))
         {
             if (lhs.Evaluated == null && rhs.Evaluated == null) return null;
             return VisitExpression(new BinaryExpr(
@@ -4444,6 +4447,8 @@ public partial class IRGenerator
                 rhs.Evaluated != null ? new PreEvaluatedExpr(rhs.Evaluated, null) { Line = expr.Right.Line } : expr.Right)
                 { Line = expr.Line });
         }
+
+        if (isEq) return EmitOptionalEquality(expr, lhs, rhs);
 
         var ops = new List<GuardedOperand> { lhs, rhs };
         var names = new List<List<string>>
@@ -4457,8 +4462,65 @@ public partial class IRGenerator
                 var leafExpr = new BinaryExpr(exprs[0], expr.Op, exprs[1]) { Line = expr.Line };
                 return VisitExpression(leafExpr);
             },
-            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!),
-            noneLeafResult: isEq ? (expr.Op == AstBinOp.NotEqual ? 1 : 0) : null);
+            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!));
+    }
+
+    /// <summary>
+    /// `a == b` / `a != b` with a live Optional on either side. None equals only None, so the answer for
+    /// a None operand comes from the tags alone and only a payload pair is compared, at the payloads' own
+    /// width: the None test is a compare against the None member's index, which a member the list grows
+    /// by later (an inferred name stored a wider number in a loop) cannot move. The result is one plain
+    /// byte, 0 or 1, whatever width the payload compare produced.
+    /// </summary>
+    private Val EmitOptionalEquality(BinaryExpr expr, GuardedOperand lhs, GuardedOperand rhs)
+    {
+        bool ne = expr.Op == AstBinOp.NotEqual;
+        var result = MakeTemp(DataType.UINT8);
+        string done = MakeLabel();
+        string bothPayload = MakeLabel();
+
+        Expression Leaf(GuardedOperand op, List<string> marked)
+        {
+            if (op.Tag == null)
+                return op.Evaluated != null
+                    ? new PreEvaluatedExpr(op.Evaluated, null) { Line = op.Ast.Line } : op.Ast;
+            int mi = Enumerable.Range(0, op.Members!.Count).First(i => i != NoneIndex(op.Members));
+            if (op.Key != null) { narrowedOptionals[op.Key] = mi; marked.Add(op.Key); }
+            return op.FromAst
+                ? op.Ast
+                : new PreEvaluatedExpr(MemberRead(op.Payload!, mi, op.Members), null) { Line = op.Ast.Line };
+        }
+
+        void Answer(int value) { Emit(new Copy(new Constant(value), result)); Emit(new Jump(done)); }
+
+        if (lhs.IsOptional && rhs.IsOptional)
+        {
+            string leftPayload = MakeLabel();
+            Emit(new JumpIfNotEqual(lhs.Tag!, new Constant(NoneIndex(lhs.Members!)), leftPayload));
+            // Left is None: equal exactly when the right is None too.
+            var rightNone = MakeTemp(DataType.UINT8);
+            Emit(new Binary(ne ? BinaryOp.NotEqual : BinaryOp.Equal, rhs.Tag!, new Constant(NoneIndex(rhs.Members!)), rightNone));
+            Emit(new Copy(rightNone, result));
+            Emit(new Jump(done));
+            Emit(new Label(leftPayload));
+            Emit(new JumpIfNotEqual(rhs.Tag!, new Constant(NoneIndex(rhs.Members!)), bothPayload));
+            Answer(ne ? 1 : 0);
+        }
+        else
+        {
+            var opt = lhs.IsOptional ? lhs : rhs;
+            Emit(new JumpIfNotEqual(opt.Tag!, new Constant(NoneIndex(opt.Members!)), bothPayload));
+            Answer(ne ? 1 : 0);
+        }
+
+        Emit(new Label(bothPayload));
+        var marks = new List<string>();
+        var leafExpr = new BinaryExpr(Leaf(lhs, marks), expr.Op, Leaf(rhs, marks)) { Line = expr.Line };
+        Val compared = VisitExpression(leafExpr);
+        foreach (var k in marks) narrowedOptionals.Remove(k);
+        Emit(new Copy(compared, result));
+        Emit(new Label(done));
+        return result;
     }
 
     /// <summary>

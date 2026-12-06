@@ -411,11 +411,27 @@ public class OptionalModuleGlobalTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void EqualityWithAnOptionalLocalKeepsItsRefusal(bool cpython)
+    public void EqualityWithAnOptionalLocalIsDecidedFromItsTag(bool cpython)
     {
-        // An Optional local is refused (oracle probe 406 pins that); only a shared global is decided.
-        var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Head + "def get(a: uint8):\n    if a > 3:\n        return a\n    return None\n"
-            + "def main():\n    x = get(PORTB.value)\n    if x == 0:\n        PORTB.value = 1\nmain()\n"));
-        Assert.Contains("may be None here", ex.Message);
+        // Oracle probe 406: `pos != last` with `last` None on the first pass, a number after.
+        var ir = Gen(cpython, Head + "def scan(n: uint8):\n    last = None\n    i = 0\n    total = 0\n"
+            + "    while i < n:\n        pos = (i // 2) * 2 + PORTB.value\n        if pos != last:\n"
+            + "            total = total + 1\n            last = pos\n        i = i + 1\n    return total\n"
+            + "PORTB.value = scan(4)\n");
+        var body = Body(ir, "scan");
+        body.Any(i => i is JumpIfNotEqual { Src1: Variable { Name: "scan.last$tag" } }
+            or JumpIfEqual { Src1: Variable { Name: "scan.last$tag" } }
+            or Binary { Src1: Variable { Name: "scan.last$tag" } }).Should().BeTrue("the tag is read before the payload");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void TwoOptionalsComparedWithEachOtherFollowCPythonOnNone(bool cpython)
+    {
+        var ir = Gen(cpython, Head + "def get(a: uint8):\n    if a > 3:\n        return a\n    return None\n"
+            + "def main():\n    x = get(PORTB.value)\n    y = get(PORTB.value + 1)\n    if x == y:\n"
+            + "        PORTB.value = 1\nmain()\n");
+        var main = Body(ir, "main");
+        main.Any(i => i is SignalError).Should().BeFalse("None == None is True and None == 5 is False; nothing raises");
+        main.OfType<Copy>().Count(c => c.Src is Constant { Value: 1 }).Should().BeGreaterThan(0, "the None/None leaf answers True");
     }
 }

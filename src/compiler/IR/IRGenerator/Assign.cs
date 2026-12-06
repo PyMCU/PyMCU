@@ -190,6 +190,7 @@ public partial class IRGenerator
         // signature of this bug. A function-local shadow is never recorded there.
         if (stmt.Target is VariableExpr fnRebindTgt
             && string.IsNullOrEmpty(currentInlinePrefix)
+            && DispatchStoreSlot(fnRebindTgt.Name) == null
             && (currentFunctionGlobals.Contains(fnRebindTgt.Name)
                 || mutableGlobals.ContainsKey(currentModulePrefix + fnRebindTgt.Name)))
         {
@@ -216,9 +217,26 @@ public partial class IRGenerator
             bool srcIsVariable = variableTypes.ContainsKey(srcKey) || variableTypes.ContainsKey(fnSrc.Name)
                 || mutableGlobals.ContainsKey(currentModulePrefix + fnSrc.Name)
                 || constantVariables.ContainsKey(srcKey);
+            // A name rebound at run time is a function-pointer slot: the store puts the address in it.
+            if (DispatchStoreSlot(fnTgt.Name) is { } slotKey && !srcIsVariable)
+            {
+                string storedFn = loopFunctionAliases.TryGetValue(srcKey, out var storedViaAlias)
+                    ? storedViaAlias
+                    : ModuleFnAlias(fnSrc.Name) is { } storedModuleFn && !LocalScopeBinds(fnSrc.Name)
+                        ? storedModuleFn : ResolveCallee(fnSrc.Name);
+                if (functionParams.ContainsKey(storedFn) && !inlineFunctions.ContainsKey(storedFn))
+                {
+                    Emit(new Copy(new FunctionRef(storedFn), new Variable(slotKey, DataType.FUNCREF)));
+                    return;
+                }
+            }
             if (!srcIsVariable)
             {
-                string resolvedFn = ResolveCallee(fnSrc.Name);
+                // The source may itself be a name bound to a function (`cb2 = cb` after `cb = h2`).
+                string resolvedFn = loopFunctionAliases.TryGetValue(srcKey, out var srcViaAlias)
+                    ? srcViaAlias
+                    : ModuleFnAlias(fnSrc.Name) is { } srcModuleFn && !LocalScopeBinds(fnSrc.Name)
+                        ? srcModuleFn : ResolveCallee(fnSrc.Name);
                 if (functionParams.ContainsKey(resolvedFn) || inlineFunctions.ContainsKey(resolvedFn))
                 {
                     string tgtKey = !string.IsNullOrEmpty(currentInlinePrefix)
@@ -1007,6 +1025,7 @@ public partial class IRGenerator
         // same rule as the local form above: one field, one function.
         if (stmt.Target is MemberAccessExpr fnFieldTgt
             && stmt.Value is VariableExpr fnFieldSrc
+            && DispatchMemberSlot(fnFieldTgt) == null
             && FlattenedCallableFieldKey(fnFieldTgt) is { } fnFieldKey)
         {
             // `Sensor.read = read` (#426): the receiver names the CLASS ITSELF, not an
@@ -3384,6 +3403,13 @@ public partial class IRGenerator
             string storeBase = TryImportedAlias(storeMod.Name, out var storeReal) && storeReal != null
                 ? storeReal.Replace('.', '_') : storeMod.Name;
             string storeKey = storeBase + "_" + memExpr2.Member;
+            if (moduleFnDispatch.ContainsKey(storeKey) && stmt.Value is VariableExpr crossStored)
+            {
+                string crossFn = ModuleFnAlias(crossStored.Name) is { } crossModuleFn && !LocalScopeBinds(crossStored.Name)
+                    ? crossModuleFn : ResolveCallee(crossStored.Name);
+                Emit(new Copy(new FunctionRef(crossFn), new Variable(storeKey, DataType.FUNCREF)));
+                return;
+            }
             if (moduleFnAliases.TryGetValue(storeKey, out var storeFn))
                 throw UserError(
                     $"'{storeMod.Name}.{memExpr2.Member}' is bound to the function '{storeFn}' at compile time, "
@@ -10783,6 +10809,9 @@ public partial class IRGenerator
         ForgetBindingFacts(target.Name, keepTupleMark: keepTupleMark);
 
         bool useSram = arraysWithVariableIndex.Contains(qualified) || moduleSramArrays.Contains(qualified);
+        // A list the function writes (an element store, a swap, reverse()) no longer holds its literal's
+        // elements: every reader has to read the slots, so the literal is not kept as a constant sequence.
+        bool writtenList = currentFunctionWrittenLists.Contains(target.Name);
 
         arraySizes[qualified] = count;
         bufferLogicalLen[qualified] = count;
@@ -10845,7 +10874,7 @@ public partial class IRGenerator
             literalSeqElemKinds.Remove(qualified);
         }
         constSequenceBindings.Remove(qualified);
-        if (allConst && !useSram)
+        if (allConst && !useSram && !writtenList)
             constSequenceBindings[qualified] =
                 constElems.Select(v => (Expression)new IntegerLiteral(v)).ToList();
         // Keep the values: a run-time subscript reaching this array later can turn them into a
@@ -10855,7 +10884,7 @@ public partial class IRGenerator
         materialisedConstTables.Remove(qualified);
         materialisedConstTables.Remove("dictrows:" + qualified);
         materialisedConstTables.Remove("dictkeys:dictrows:" + qualified);
-        if (allConst && !useSram) ctArrayConstElements[qualified] = constElems;
+        if (allConst && !useSram && !writtenList) ctArrayConstElements[qualified] = constElems;
         else ctArrayConstElements.Remove(qualified);
         return true;
     }

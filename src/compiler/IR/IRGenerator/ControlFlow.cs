@@ -207,6 +207,22 @@ public partial class IRGenerator
             return -1;
         }
 
+        // A function-pointer slot always holds a function, and a function is truthy.
+        if (moduleFnDispatch.Count > 0)
+        {
+            if (cond is VariableExpr slotTruth && DispatchSlotOf(slotTruth.Name) != null)
+            {
+                if (jumpIfTrue) Emit(new Jump(targetLabel));
+                return 2;
+            }
+            if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr slotNot } && DispatchSlotOf(slotNot.Name) != null)
+            {
+                if (jumpIfTrue) return -1;
+                Emit(new Jump(targetLabel));
+                return -1;
+            }
+        }
+
         // `not x` where x is bound to None -- the mirror of the check above: None is
         // falsy, so `not x` is always true and only the taken side may be lowered.
         // Without this the UnaryExpr was lowered as a run-time `not` on a slot that
@@ -413,11 +429,25 @@ public partial class IRGenerator
                 || InstanceStorageName(binExpr.Right) != null)
                 return 0;
 
-            // `x == 0` / `x != 0` where x is a live optional module global: None is never equal to a number and
+            // Two code addresses: compared at run time by the value path.
+            if (IsFunctionAddressCompare(binExpr)) return 0;
+
+            // A name known to be None on either side makes the comparison the test of the other side.
+            if (NoneValuedNameComparedForEquality(binExpr) != null)
+                return 0;
+
+            // `x == 0` / `x != 0` where x is a live Optional: None is never equal to a number and
             // there is no fault, so the value path decides on the tag before it reads the payload.
             if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual
                 && binExpr.Left is not NoneLiteral && binExpr.Right is not NoneLiteral
-                && (IsTaggedGlobalKey(LiveOptionalTag(binExpr.Left)?.key) || IsTaggedGlobalKey(LiveOptionalTag(binExpr.Right)?.key)))
+                && (LiveOptionalTag(binExpr.Left) != null || LiveOptionalTag(binExpr.Right) != null))
+                return 0;
+
+            // A name bound to None against a run-time value: None equals nothing but None, and the value
+            // path decides it (from the other side's tag when that is an Optional). Read here, the None
+            // name's slot is never written and the comparison answered whatever that slot happened to hold.
+            if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual
+                && IsNoneValued(binExpr.Left) != IsNoneValued(binExpr.Right))
                 return 0;
 
             RejectBareRegisterOperands(binExpr);

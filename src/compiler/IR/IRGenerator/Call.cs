@@ -238,19 +238,10 @@ public partial class IRGenerator
         string callee = "";
         if (expr.Callee is VariableExpr varE)
         {
+            // A name rebound at run time is a function-pointer slot: the call is an indirect one.
+            if (DispatchSlotOf(varE.Name) is { } dispatchSlot) return EmitDispatchCall(dispatchSlot, expr);
             // A name bound to a function by `f = a` calls that function directly.
-            string fnAliasKey = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + varE.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + varE.Name : varE.Name);
-            callee = loopFunctionAliases.TryGetValue(fnAliasKey, out var boundFn)
-                ? boundFn
-                : ModuleFnAlias(varE.Name) is { } moduleBoundFn
-                  && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
-                    ? moduleBoundFn
-                    : ImportedModuleFnAlias(varE.Name) is { } importedBoundFn
-                      && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
-                        ? importedBoundFn
-                        : ResolveCallee(varE.Name);
+            callee = ResolveFunctionName(varE.Name);
         }
         else if (expr.Callee is MemberAccessExpr memC)
         {
@@ -314,6 +305,10 @@ public partial class IRGenerator
                     }
                     string mangledMod = realMod.Replace('.', '_');
                     string modFn = mangledMod + "_" + memC.Member;
+                    // `m.cb()` where m binds `cb = h2` at its top level calls h2 directly, as `cb()` does in m.
+                    if (moduleFnDispatch.ContainsKey(modFn)) return EmitDispatchCall(modFn, expr);
+                    if (moduleFnAliases.Count > 0 && moduleFnAliases.TryGetValue(modFn, out var moduleBoundFn))
+                        modFn = moduleBoundFn;
 
                     // A package that only RE-EXPORTS the callee: `pkg/__init__.py` doing
                     // `from pkg.mod import f` compiles f under the DEFINING module, so
@@ -410,6 +405,25 @@ public partial class IRGenerator
                 // fixed-size array: no lowering reorders one in place. Said here, before the
                 // receiver is evaluated, because the fall-through names a different cause
                 // ("'L' is an integer", or a call to a function `L_reverse` nothing defines).
+                // `reverse()` of a list or buffer whose length is known while compiling has a fixed meaning:
+                // swap the first element with the last, the second with the one before it, and so on, each
+                // swap an ordinary indexed store on whatever storage the name has.
+                if (memC.Member == "reverse" && expr.Args.Count == 0
+                    && memC.Object is VariableExpr reverseVe
+                    && (IsCompileTimeList(reverseVe) || ResolveArrayVar(reverseVe.Name) != null)
+                    && TryKnownLength(reverseVe, expr, out int n))
+                {
+                    for (int i = 0; i < n / 2; i++)
+                    {
+                        int j = n - 1 - i;
+                        var tmp = new VariableExpr("__reverse" + NextTempSerial()) { Line = expr.Line, Column = expr.Column };
+                        IndexExpr At(int k) => new IndexExpr(reverseVe, new IntegerLiteral(k)) { Line = expr.Line, Column = expr.Column };
+                        VisitStatement(new AssignStmt(tmp, At(i)) { Line = expr.Line, Column = expr.Column });
+                        VisitStatement(new AssignStmt(At(i), At(j)) { Line = expr.Line, Column = expr.Column });
+                        VisitStatement(new AssignStmt(At(j), tmp) { Line = expr.Line, Column = expr.Column });
+                    }
+                    return new NoneVal();
+                }
                 if (memC.Member is "reverse" or "sort" && expr.Args.Count == 0
                     && memC.Object is VariableExpr reorderVe
                     && (IsCompileTimeList(reorderVe) || ResolveArrayVar(reorderVe.Name) != null))
@@ -487,9 +501,34 @@ public partial class IRGenerator
                             case "clear" when expr.Args.Count == 0:
                                 EmitListStore(listVar, 0, new Constant(0));
                                 return new NoneVal();
+                            // In place, whatever the length at run time: swap the pair at each end and move in,
+                            // while the two have not met (2i + 1 < n, so n = 0 and n = 1 do nothing).
+                            case "reverse" when expr.Args.Count == 0:
+                            {
+                                string rid = NextTempSerial().ToString();
+                                var vi = new VariableExpr("__rev_i" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vn = new VariableExpr("__rev_n" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vt = new VariableExpr("__rev_t" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vj = new VariableExpr("__rev_j" + rid) { Line = expr.Line, Column = expr.Column };
+                                IndexExpr Elem(Expression k) => new IndexExpr(memC.Object, k) { Line = expr.Line, Column = expr.Column };
+                                BinaryExpr Bin(Expression a, Frontend.BinaryOp op, Expression b) => new BinaryExpr(a, op, b) { Line = expr.Line, Column = expr.Column };
+                                var body = new Block();
+                                body.Statements.Add(new VarDecl(vj.Name, "uint16",
+                                    Bin(Bin(vn, Frontend.BinaryOp.Sub, new IntegerLiteral(1)), Frontend.BinaryOp.Sub, vi)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(vt, Elem(vi)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(Elem(vi), Elem(vj)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(Elem(vj), vt) { Line = expr.Line });
+                                body.Statements.Add(new AugAssignStmt(vi, Frontend.AugOp.Add, new IntegerLiteral(1)) { Line = expr.Line });
+                                VisitStatement(new VarDecl(vn.Name, "uint16",
+                                    new CallExpr(new VariableExpr("len"), new List<Expression> { memC.Object }) { Line = expr.Line }) { Line = expr.Line });
+                                VisitStatement(new VarDecl(vi.Name, "uint16", new IntegerLiteral(0)) { Line = expr.Line });
+                                VisitStatement(new WhileStmt(
+                                    Bin(Bin(Bin(vi, Frontend.BinaryOp.Add, vi), Frontend.BinaryOp.Add, new IntegerLiteral(1)),
+                                        Frontend.BinaryOp.Less, vn), body) { Line = expr.Line });
+                                return new NoneVal();
+                            }
                             default:
-                                throw UserError($"list.{memC.Member}(): method not supported. A run-time list has append() and "
-                                    + "clear() only; for the rest keep the elements in a fixed-size array "
+                                throw UserError($"list.{memC.Member}(): method not supported. A run-time list has append(), clear() and reverse() only; for the rest keep the elements in a fixed-size array "
                                     + "(`x: uint8[N]`) and index it", memC);
                         }
                     }
@@ -1965,8 +2004,11 @@ public partial class IRGenerator
                     // base named a label nothing defines and the link failed with
                     // `undefined reference to main_z`. Lay the elements out under a hidden
                     // name and pass that base, as the parameter-bound sequence below does.
+                    // A list kept in slots (one the function writes, or with run-time elements) has no
+                    // contiguous storage either: its slots are laid out the same way, read at the call.
+                    SeqArgScope? namedSeqScope = null;
                     if (!IsBufferStorageName(argQualified)
-                        && ResolveConstSequenceExprScoped(argVe, out var namedSeqScope) is { } namedSeq
+                        && (ResolveConstSequenceExprScoped(argVe, out namedSeqScope) ?? SlotListElements(argVe.Name)) is { } namedSeq
                         && UnderSeqArgScope(namedSeqScope, () => MaterializeSequenceArg(namedSeq))
                             is { } namedSeqBuf)
                     {
@@ -2308,7 +2350,7 @@ public partial class IRGenerator
                     string rawName = argVar.Name.Contains('.')
                         ? argVar.Name.Substring(argVar.Name.LastIndexOf('.') + 1)
                         : argVar.Name;
-                    string resolvedFn = ResolveCallee(rawName);
+                    string resolvedFn = ResolveFunctionName(rawName);
                     if (functionParams.ContainsKey(resolvedFn) || functionReturnTypes.ContainsKey(resolvedFn))
                     {
                         argVal = new FunctionRef(resolvedFn);
@@ -7195,6 +7237,7 @@ public partial class IRGenerator
         if (!variableTypes.TryGetValue(fvKey, out DataType fvType) || fvType != DataType.FUNCREF)
             return null;
 
+        RefuseIndirectCallOnThisTarget(fvExpr.Name, expr);
         var indArgs = new List<Val>();
         foreach (var a in expr.Args)
             indArgs.Add(VisitExpression(a));
@@ -7219,6 +7262,7 @@ public partial class IRGenerator
             && arrayElemTypes.TryGetValue(arrKey, out DataType arrElemDt)
             && arrElemDt == DataType.FUNCREF)
         {
+            RefuseIndirectCallOnThisTarget(idxArr.Name + "[...]", expr);
             Val idxVal = VisitExpression(idxCallee.Index);
             Temporary tmpFn = MakeTemp(DataType.FUNCREF);
             Emit(new ArrayLoad(arrKey, idxVal, tmpFn, DataType.FUNCREF, arrSz));
@@ -13297,7 +13341,7 @@ public partial class IRGenerator
         string resolvedName = key;
         int lastDot = resolvedName.LastIndexOf('.');
         if (lastDot >= 0) resolvedName = resolvedName.Substring(lastDot + 1);
-        string fnName = ResolveCallee(resolvedName);
+        string fnName = ResolveFunctionName(resolvedName);
 
         return new FunctionRef(fnName);
     }
@@ -13672,6 +13716,10 @@ public partial class IRGenerator
 
         if (expr.Args[0] is VariableExpr v)
         {
+            if (DispatchSlotOf(v.Name) != null)
+                throw UserError(
+                    $"'{v.Name}' is rebound at run time, so it cannot be an interrupt handler: the vector table is "
+                    + "fixed while compiling. Register one plain function and branch inside it.", expr.Args[0]);
             string key = currentInlinePrefix + v.Name;
             if (constantVariables.TryGetValue(key, out int cv) && cv == 0) return new NoneVal();
 
@@ -13692,7 +13740,7 @@ public partial class IRGenerator
             int lastDot = resolvedName.LastIndexOf('.');
             if (lastDot >= 0)
                 resolvedName = resolvedName.Substring(lastDot + 1);
-            handlerFuncName = ResolveCallee(resolvedName);
+            handlerFuncName = ResolveFunctionName(resolvedName);
             handlerProvided = !string.IsNullOrEmpty(handlerFuncName);
         }
         else
@@ -14255,9 +14303,12 @@ public partial class IRGenerator
     {
         string terminal = FollowAliases(name);
         string bare = terminal.Contains('.') ? terminal[(terminal.LastIndexOf('.') + 1)..] : terminal;
-        if (functionParams.ContainsKey(bare) || inlineFunctions.ContainsKey(bare)) return bare;
         if (loopFunctionAliases.TryGetValue(terminal, out var trans)) return trans;
         if (loopFunctionAliases.TryGetValue(name, out var trans2)) return trans2;
+        // `g.b` is a local or parameter of g with a slot of its own: a variable, whatever a function
+        // called `b` is. Only the module qualifier (`main.f`) strips to the function's name.
+        bool isFrameVariable = terminal.Contains('.') && variableTypes.ContainsKey(terminal);
+        if (!isFrameVariable && (functionParams.ContainsKey(bare) || inlineFunctions.ContainsKey(bare))) return bare;
         string resolved = ResolveCallee(terminal);
         if (functionParams.ContainsKey(resolved) || inlineFunctions.ContainsKey(resolved)) return resolved;
         return null;
@@ -14528,6 +14579,26 @@ public partial class IRGenerator
             Emit(new Binary(BinaryOp.Add, ptrTyped, scaledPlusTwo, finalAddr));
         }
         return finalAddr;
+    }
+
+    /// <summary>
+    /// The length of a list or buffer when `len()` answers it while compiling, else false. `len()`
+    /// refuses what it cannot measure, and the caller has its own, more exact, refusal to give.
+    /// </summary>
+    private bool TryKnownLength(VariableExpr name, CallExpr at, out int length)
+    {
+        length = 0;
+        try
+        {
+            if (VisitExpression(new CallExpr(new VariableExpr("len"), new List<Expression> { name })
+                { Line = at.Line, Column = at.Column }) is not Constant { Value: >= 0 } c) return false;
+            length = c.Value;
+            return true;
+        }
+        catch (PyMCU.Common.CompilerError)
+        {
+            return false;
+        }
     }
 
     /// <summary>

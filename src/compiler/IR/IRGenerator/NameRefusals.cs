@@ -49,11 +49,10 @@ public partial class IRGenerator
     {
         string where = $"{function}(){(module == null ? "" : $" of module '{module}'")}";
         return inLoop
-            ? $"'{name}' is assigned later in {where}, inside the loop that reads it. In Python it is a local of "
-              + $"{function}: the read raises UnboundLocalError on the first pass and sees the earlier value only "
-              + $"on later ones. PyMCU makes the local where the first assignment is written, so it cannot compile "
-              + $"a read above it (a PyMCU limitation). Assign '{name}' before the loop, or if the module-level "
-              + $"variable is the one meant, declare `global {name}` at the top of {function}."
+            ? $"'{name}' is read in {where} on the first pass of a loop, before any assignment to it, and it is "
+              + $"assigned later in {where}. In Python it is a local of {function}, so that read raises "
+              + $"UnboundLocalError. Assign '{name}' before the loop, or if the module-level variable is the "
+              + $"one meant, declare `global {name}` at the top of {function}."
             : $"'{name}' is assigned later in {where}, so in Python it is a local of {function} and is "
               + "read here before it has a value (UnboundLocalError). If the module-level variable is the "
               + $"one meant, declare `global {name}` at the top of {function}.";
@@ -99,6 +98,31 @@ public partial class IRGenerator
     /// checked where its body is spliced): an ordinary function, a method, a function of an
     /// imported module.
     /// </summary>
+    /// <summary>
+    /// A name a loop reads under a condition above the assignment further down the same loop body
+    /// (`if not first: use(prev)` before `prev = n`) is legal Python: the second pass reads what the
+    /// first bound. The compiler makes a local where its first assignment is lowered, which is below
+    /// that read, so such a name is given its slot first: `name = 0` at the top of the function. Python
+    /// would raise where the guard lets the read run before any assignment; here that read sees 0.
+    /// </summary>
+    private static void HoistLoopCarriedLocals(ProgramNode mainAst, IReadOnlyDictionary<string, ProgramNode> modules)
+    {
+        foreach (var ast in modules.Values.Prepend(mainAst))
+            foreach (var fn in ast.Functions.Concat(TypeInference.ClassMethods(ast)))
+            {
+                if (!TypeInference.WalkStatements(fn.Body).Any(st => st is WhileStmt or ForStmt)) continue;
+                var bound = new HashSet<string>();
+                CollectAssignedNames(fn.Body, bound, intoNestedDefs: false);
+                var declared = new HashSet<string>();
+                CollectGlobalDeclarations(fn.Body, declared);
+                foreach (var name in bound.Where(n => !declared.Contains(n) && fn.Params.All(p => p.Name != n))
+                             .OrderBy(n => n, StringComparer.Ordinal).ToList())
+                    if (FirstUseOfNameIfRead(fn.Body, name, out _, out bool guarded) == null && guarded)
+                        fn.Body.Statements.Insert(0, new AssignStmt(new VariableExpr(name), new IntegerLiteral(0))
+                            { Line = fn.Line, Column = fn.Column });
+            }
+    }
+
     private void RefuseReadBeforeLocalBinding(ProgramNode mainAst,
                                               IReadOnlyDictionary<string, ProgramNode> importedModules)
     {

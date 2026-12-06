@@ -144,4 +144,27 @@ public partial class IRGenerator
                     $"internal error: '{key}' is an optional module global but the compiler holds a "
                     + "compile-time None fact for it, which would fold a test another function can change");
     }
+
+    // The names of the lists this function writes element-wise: `L[i] = v`, `L[i] += v`, a swap through
+    // a tuple target, `L[a:b] = ...` and `L.reverse()`. Read where a literal list is bound.
+    private readonly HashSet<string> currentFunctionWrittenLists = new();
+
+    private void CollectWrittenLists(FunctionDef fn)
+    {
+        currentFunctionWrittenLists.Clear();
+        void Target(Expression? t)
+        {
+            if (t is IndexExpr { Target: VariableExpr v }) currentFunctionWrittenLists.Add(v.Name);
+            else if (t is TupleExpr te) foreach (var e in te.Elements) Target(e);
+        }
+        foreach (var st in TypeInference.WalkStatements(fn.Body.Statements))
+            switch (st)
+            {
+                case AssignStmt a: Target(a.Target); break;
+                case AugAssignStmt a: Target(a.Target); break;
+                case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "reverse", Object: VariableExpr rv }, Args.Count: 0 } }:
+                    currentFunctionWrittenLists.Add(rv.Name);
+                    break;
+            }
+    }
 }
