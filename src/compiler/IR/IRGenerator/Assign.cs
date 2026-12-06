@@ -3868,6 +3868,19 @@ public partial class IRGenerator
                     + "return), so after the loop it is the element where the loop stopped, which is a run-time fact "
                     + "this compiler does not track. Store through the element's list instead.", memExpr2);
             var flattenedName = baseName + "_" + memExpr2.Member;
+            // The store twin of the read refusal: a name bound from a call that returned an instance holds only the
+            // handle, and `q.v = 5` wrote a field of nothing.
+            if (memExpr2.Object is VariableExpr handleRecv && objVal is Variable handleVar && baseName == handleVar.Name
+                && !instanceClasses.ContainsKey(baseName) && string.IsNullOrEmpty(InstanceClassOfName(handleRecv.Name))
+                && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
+                && !loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(handleRecv.Name))
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)
+                     && handleParams.Any(pn => pn == handleRecv.Name || pn.EndsWith("." + handleRecv.Name)))
+                && assignedMemberNamesByClass.Any(kv => kv.Value.Contains(memExpr2.Member)))
+                throw UserError(
+                    $"'{handleRecv.Name}' is a number here, so a store to its member '{memExpr2.Member}' would write a field of "
+                    + "nothing: it holds only the handle of an object a call returned, and the fields of that object live "
+                    + "under the callee's own names. Store where the object is bound.", memExpr2);
 
             // A field write kills the aliases that pointed AT it, exactly as a scalar
             // write does through ForgetBindingFacts: `x = self._f` files

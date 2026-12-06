@@ -8171,6 +8171,18 @@ public partial class IRGenerator
             // shape that does carry its fields through a temporary has answered above. Reading
             // on would fabricate that name and read 0 with no diagnostic (#526), while a METHOD
             // on the same receiver is already refused -- so refuse the field the same way.
+            // A NAME bound from a call that returned an instance (`q = ident(p)`) is only the handle: it has no class
+            // here and no fields under its own name, so `q.v` read a slot nothing wrote (0) and `q.v = 5` was lost.
+            if (objVal is Variable recvVar && baseName == recvVar.Name && !instanceClasses.ContainsKey(baseName)
+                && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
+                && expr.Object is VariableExpr handleName
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)
+                     && handleParams.Any(pn => pn == handleName.Name || pn.EndsWith("." + handleName.Name)))
+                && assignedMemberNamesByClass.Where(kv => kv.Value.Contains(expr.Member)).Select(kv => kv.Key).Any())
+                throw UserError(
+                    $"'{handleName.Name}' is a number here, so it has no member '{expr.Member}': it holds only the handle of an "
+                    + "object a call returned, and the fields of that object live under the callee's own names. Return the "
+                    + "instance from an @inline function, or read the field where the object is bound.", expr);
             if (objVal is Temporary recvTmp && baseName == recvTmp.Name
                 && !variableTypes.ContainsKey(flattenedName)
                 && !mutableGlobals.ContainsKey(flattenedName))

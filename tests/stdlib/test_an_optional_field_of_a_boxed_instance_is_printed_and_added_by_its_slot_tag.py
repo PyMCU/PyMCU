@@ -72,3 +72,12 @@ def test_binding_two_names_to_two_instances_is_not_an_exchange(tmp_path, py_pars
     # `x, y = a, b` only aliases the objects; probe 753_unpack_of_instance_element_aliases_the_object.
     body = main_body(tmp_path, "a = P(1)\nb = P(2)\nx, y = a, b\nx.set(4)\nprint(a.v, y.v)\n", py_parser)
     assert body
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("use", ["print(q.v)\n", "print(q.f is None)\n", "q.v = 5\n"])
+def test_a_name_bound_from_a_call_that_returned_an_instance_is_refused_not_read_as_zero(tmp_path, py_parser, use):
+    # `q = ident(p)`: ident is a plain def with an untyped parameter, so q is only a handle (q.v read 0, q.v = 5 was lost)
+    proc = run(tmp_path, "def ident(x):\n    return x\np = P(2)\nq = ident(p)\n" + use, py_parser)
+    assert proc.returncode != 0
+    assert "is a number here" in proc.stdout + proc.stderr
