@@ -58,6 +58,18 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction)
                     ? currentFunction + "." + bindTgt.Name
                     : bindTgt.Name);
+            // The loop variable of a loop over instances is the element; binding the NAME to something else
+            // ends that, and only attribute stores go through to the element. The new value is built into the
+            // name's own storage, so it must not find the element's through the alias.
+            foreach (string loopKey in new[] { bindKey, "main." + bindTgt.Name, bindTgt.Name }.Distinct())
+                if (loopVarAliasKeys.Contains(loopKey) && variableAliases.ContainsKey(loopKey))
+                {
+                    if (ReadsName(stmt.Value, bindTgt.Name))
+                        throw UserError(
+                            $"'{bindTgt.Name}' is the loop variable of a loop over instances, so it is the element itself; "
+                            + "rebinding it from its own value is not supported. Bind the new value to another name.", stmt);
+                    ForgetInstanceFacts(loopKey);
+                }
             string bindBookKey = KeyDecidedByPass("AssignTarget", bindTgt.Name,
                 () => BookkeepingKey(bindTgt.Name, bindKey));
             MarkBound(bindKey, bindBookKey);
@@ -5455,6 +5467,12 @@ public partial class IRGenerator
 
     /// The arrays bound to a `b"..."` literal: they print as `b'..'`.
     private readonly HashSet<string> bytesBoundArrays = new();
+
+    /// The keys a loop bound as an alias of an element instance: a rebinding of the name ends the alias.
+    private readonly HashSet<string> loopVarAliasKeys = new();
+
+    /// Loop variables whose alias ended with a loop that can leave early (break, return).
+    private readonly HashSet<string> loopVarLeftEarly = new();
 
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {

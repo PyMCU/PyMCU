@@ -8014,13 +8014,29 @@ public partial class IRGenerator
                 .Distinct()
                 .OrderBy(n => n)
                 .ToList();
-            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe)
+            if (expr.Object is VariableExpr leftEarly
+                && (loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(leftEarly.Name))
+                    || loopVarLeftEarly.Contains("main." + leftEarly.Name) || loopVarLeftEarly.Contains(leftEarly.Name)))
                 throw UserError(
-                    $"'{numVe.Name}' is a number here, so it has no member '{expr.Member}'. "
+                    $"'{leftEarly.Name}' was the loop variable of a loop over instances that can end early (break or "
+                    + "return), so after the loop it is the element where the loop stopped, which is a run-time fact "
+                    + $"this compiler does not track. Read the element through its list instead.", expr);
+            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var thisParams)
+                     && thisParams.Any(pn => pn == numVe.Name || pn.EndsWith("." + numVe.Name))))
+                throw UserError(
+                    $"'{numVe.Name}' is a number here, so it has no member '{expr.Member}'. '{expr.Member}' is a field of "
+                    + $"{string.Join(", ", ownersOfMember)}, and this name holds only the instance's handle: it was bound "
+                    + "by a statement that does not carry the fields (a swap of instances, a copy through a call, a "
+                    + $"loop variable that outlived its loop). Bind the instance by name (`{numVe.Name} = obj`) or read "
+                    + "it through its list.", expr);
+            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe2)
+                throw UserError(
+                    $"'{numVe2.Name}' is a number here, so it has no member '{expr.Member}'. "
                     + $"'{expr.Member}' is a field of {string.Join(", ", ownersOfMember)}, and an "
                     + "instance passed to a parameter that declares no type arrives as a plain "
                     + $"number. Annotate the parameter with its class, e.g. "
-                    + $"`{numVe.Name}: {ownersOfMember[0]}`.",
+                    + $"`{numVe2.Name}: {ownersOfMember[0]}`.",
                     expr);
             throw UserError($"'{expr.Member}' is not a member of a numeric value", expr);
         }

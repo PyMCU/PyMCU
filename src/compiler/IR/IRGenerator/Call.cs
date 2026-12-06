@@ -4733,6 +4733,7 @@ public partial class IRGenerator
                 // Returned straight (`return P(a)`) the constructor mints a slot per call.
                 if (inst.StartsWith("inline", StringComparison.Ordinal) && instanceClasses.ContainsKey(inst)
                     && variableAliases.Any(kv => kv.Value == inst && kv.Key != inst
+                        && !loopVarAliasKeys.Contains(kv.Key)
                         && !kv.Key.StartsWith("inline", StringComparison.Ordinal)
                         && !kv.Key.StartsWith("tmp_", StringComparison.Ordinal)
                         && !Temporary.IsScratchName(kv.Key)))

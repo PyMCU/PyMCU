@@ -411,6 +411,7 @@ public partial class IRGenerator
                && !string.IsNullOrEmpty(next) && seen.Add(next))
             origin = next;
         variableAliases[dst] = origin;
+        loopVarAliasKeys.Add(dst);
         if (instanceClasses.TryGetValue(origin, out var cls) && cls != null)
             instanceClasses[dst] = cls;
         else if (instanceClasses.TryGetValue(src, out cls) && cls != null)

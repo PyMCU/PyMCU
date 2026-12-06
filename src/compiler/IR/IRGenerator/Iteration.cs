@@ -2055,7 +2055,15 @@ public partial class IRGenerator
         try { VisitForCore(stmt); }
         finally
         {
-            for (int i = loopInstanceAliases.Count - 1; i >= aliasMark; --i) ForgetInstanceFacts(loopInstanceAliases[i]);
+            // After a loop that runs to its end the variable IS the last element, as in Python. After one
+            // that can leave early it is the element where it stopped, which is a run-time fact: the alias
+            // ends, and a later use of the name is refused with that reason.
+            if (LoopHasEarlyExit(stmt.Body))
+                for (int i = loopInstanceAliases.Count - 1; i >= aliasMark; --i)
+                {
+                    ForgetInstanceFacts(loopInstanceAliases[i]);
+                    loopVarLeftEarly.Add(loopInstanceAliases[i]);
+                }
             loopInstanceAliases.RemoveRange(aliasMark, loopInstanceAliases.Count - aliasMark);
         }
     }
