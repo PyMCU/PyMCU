@@ -628,7 +628,9 @@ public partial class IRGenerator
         Note(instanceClasses.Keys); Note(slotInstances.Keys); Note(constSequenceBindings.Keys);
         Note(dictLiteralBindings.Keys); Note(setLiteralBindings.Keys); Note(listLiteralParams.Keys);
         Note(arrayLiteralElements.Keys); Note(namedTupleElements.Keys); Note(instanceArrayClass.Keys);
-        Note(noneValuedNames); Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
+        // noneValuedNames stays out: a name bound to None has no storage at all, so a read of its slot is a bug
+        // the verifier must see, not a placeholder read.
+        Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
         Note(floatConstantVariables.Keys); Note(localConstantValues.Keys);
         Note(strConstantVariables.Keys); Note(runtimeStrVars.Keys); Note(bufferLogicalLen.Keys);
         Note(multiStrVariables.Keys); Note(multiStrCandidates.Keys);

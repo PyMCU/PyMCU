@@ -60,4 +60,20 @@ public class CompileTimeNamesTests
 
         names.Should().Contain("inline1.f.r");
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANameBoundToNoneIsNotListedAsACompileTimeValue(bool python)
+    {
+        // The payload slot of an Optional field that only ever holds None has no storage at all, so a
+        // read of it is a bug the verifier must see, not a placeholder read it should skip.
+        var names = Names(
+            "from pymcu.types import uint8\n"
+            + "class P:\n    def __init__(self):\n        self.f = None\n"
+            + "    def set(self, x: uint8):\n        self.f = x\n"
+            + "objs = [P(), P()]\nfor p in objs:\n    q = p.f\n", python);
+
+        names.Should().NotContain(n => n.EndsWith("_f") && !n.EndsWith("$tag"));
+    }
 }

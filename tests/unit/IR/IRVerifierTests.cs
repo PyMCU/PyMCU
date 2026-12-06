@@ -310,6 +310,51 @@ public class IRVerifierTests
     }
 
     [Fact]
+    public void ReadNeverWritten_AcceptsAPayloadCopyGuardedByItsOwnTag()
+    {
+        // An Optional by-value copy: `jeq f$tag, None -> skip; copy f -> g; skip:`. The payload is read
+        // only when the tag says there is one, so a payload nothing writes is not a read of it.
+        var ir = IrWith(new Function
+        {
+            Name = "main",
+            Body =
+            {
+                new Copy(new Constant(0), new Variable("main.o__f$tag", DataType.UINT8)),
+                new JumpIfEqual(new Variable("main.o__f$tag", DataType.UINT8), new Constant(0), "L_skip"),
+                new Copy(new Variable("main.o__f", DataType.UINT8), new Variable("main.p__f", DataType.UINT8)),
+                new Label("L_skip"),
+            }
+        });
+
+        Checks(ir).Should().NotContain("read-never-written");
+    }
+
+    [Fact]
+    public void ReadNeverWritten_ReportsAnUnguardedReadOfThePayload()
+    {
+        // The same copy with no test of the tag before it (or a test of another slot's tag) is a read of a
+        // slot no path writes.
+        foreach (var guard in new Instruction?[]
+                 {
+                     null,
+                     new JumpIfEqual(new Variable("main.other$tag", DataType.UINT8), new Constant(0), "L_skip"),
+                 })
+        {
+            var body = new List<Instruction>
+            {
+                new Copy(new Constant(0), new Variable("main.o__f$tag", DataType.UINT8)),
+            };
+            if (guard != null) body.Add(guard);
+            body.Add(new Copy(new Variable("main.o__f", DataType.UINT8), new Variable("main.p__f", DataType.UINT8)));
+            body.Add(new Label("L_skip"));
+            var ir = IrWith(new Function { Name = "main", Body = { } });
+            ir.Functions[0].Body.AddRange(body);
+
+            Checks(ir).Should().Contain("read-never-written");
+        }
+    }
+
+    [Fact]
     public void WriteExceedsSlot_IgnoresSlotCellEncodings()
     {
         // __slot arrays are byte-cell storage: Src carries the whole field
