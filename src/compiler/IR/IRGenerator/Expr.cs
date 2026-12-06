@@ -1987,9 +1987,18 @@ public partial class IRGenerator
         if (expr.Op is AstBinOp.And or AstBinOp.Or && TryStaticOperandTruth(expr.Left, out bool leftTruth))
         {
             bool keepsLeft = (expr.Op == AstBinOp.And) != leftTruth;
+            // The expression evaluates to a FUNCTION (`f or 5`, `5 and f`): a function has no value to print,
+            // compare or store here, and the number it lowered to read as 0.
+            if ((keepsLeft ? expr.Left : expr.Right) is VariableExpr keptFn && IsFunctionValuedName(keptFn))
+                throw UserError($"'{keptFn.Name}' is a function, and this expression evaluates to it. A function has "
+                    + "no value to use here; call it, or test it in an `if`.", keptFn);
             return keepsLeft ? VisitExpression(expr.Left)
                 : VisitShortCircuitRight(expr.Left, expr.Right, expr.Op == AstBinOp.And);
         }
+
+        if (expr.Op is AstBinOp.And or AstBinOp.Or && expr.Right is VariableExpr rightFn && IsFunctionValuedName(rightFn))
+            throw UserError($"'{rightFn.Name}' is a function, and this expression can evaluate to it. A function has "
+                + "no value to use here; call it, or test it in an `if`.", rightFn);
 
         if (expr.Op == AstBinOp.And)
         {
@@ -2800,17 +2809,25 @@ public partial class IRGenerator
         // object whose __len__ says otherwise (#385). A field that really is None has no class,
         // so the rewrite leaves it alone and the check below still decides it (#334).
         Expression truthCond = LowerInstanceTruthiness(expr.Condition);
-        if (IsNoneValued(truthCond)) return VisitExpression(expr.FalseVal);
+        Val Arm(Expression arm)
+        {
+            // A conditional that evaluates to a function (`f if f else g`) has no value to hand on.
+            if (arm is VariableExpr armFn && IsFunctionValuedName(armFn))
+                throw UserError($"'{armFn.Name}' is a function, and this conditional evaluates to it. A function has "
+                    + "no value to use here; call it, or test it in an `if`.", armFn);
+            return VisitExpression(arm);
+        }
+        if (IsNoneValued(truthCond)) return Arm(expr.FalseVal);
         if (TryBufferTruthiness(truthCond, out bool bufTernTruthy))
-            return VisitExpression(bufTernTruthy ? expr.TrueVal : expr.FalseVal);
+            return Arm(bufTernTruthy ? expr.TrueVal : expr.FalseVal);
 
         // A bare optional as the condition is a tag test, not a payload read -- the
         // carry-eval keeps the section-8 refusal for everything inside the arms.
         Val cond = EvalOptionalCarry(truthCond);
         if (cond is Constant c)
         {
-            if (c.Value != 0) return VisitExpression(expr.TrueVal);
-            return VisitExpression(expr.FalseVal);
+            if (c.Value != 0) return Arm(expr.TrueVal);
+            return Arm(expr.FalseVal);
         }
 
         string falseLabel = MakeLabel();

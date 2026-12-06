@@ -386,10 +386,17 @@ public partial class IRGenerator
     private bool IsFunctionValuedName(VariableExpr v)
     {
         if (moduleFnDispatch.Count > 0 && DispatchSlotOf(v.Name) != null) return true;
+        // A name rebound to a function after another binding (`cb = None` ... `cb = f`) holds it as an alias.
+        if (loopFunctionAliases.TryGetValue(ModuleQualifiedLocalKey(v.Name), out var boundFn)
+            && (functionParams.ContainsKey(boundFn) || inlineFunctions.ContainsKey(boundFn))) return true;
         if (ShadowingFrameKey(v.Name) != null || LocalScopeBinds(v.Name)) return false;
         string fn = ResolveFunctionName(v.Name);
         return functionParams.ContainsKey(fn) || inlineFunctions.ContainsKey(fn);
     }
+
+    private string ModuleQualifiedLocalKey(string name)
+        => !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
+         : !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : name;
 
     /// `op == inc`, `op != inc`, `op is inc`, `op is not inc` where `op` is a function-pointer slot: the
     /// two code addresses are compared at run time. Null when the comparison is not one.

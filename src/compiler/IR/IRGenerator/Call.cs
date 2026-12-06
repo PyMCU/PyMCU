@@ -13067,6 +13067,12 @@ public partial class IRGenerator
                 return;
             }
 
+            // CPython prints `<function f at 0x..>`; there is no address text to give, and the number the
+            // name lowers to read as 0.
+            if (arg is VariableExpr printedFn && IsFunctionValuedName(printedFn))
+                throw UserError($"print() of the function '{printedFn.Name}' has no text on this target "
+                    + "(CPython prints its repr and address). Print its result, or its name as a string.", printedFn);
+
             if (arg is BooleanLiteral pbl) { EmitStreamStr(writeStrFn, pbl.Value ? "True" : "False"); return; }
             if (IsBoolExpr(arg)) { EmitStreamBool(writeStrFn, arg); return; }
 

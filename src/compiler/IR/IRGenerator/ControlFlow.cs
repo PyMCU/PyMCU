@@ -847,6 +847,7 @@ public partial class IRGenerator
     private bool TryStaticOperandTruth(Expression operand, out bool truthy)
     {
         truthy = false;
+        if (operand is VariableExpr fnOperand && IsFunctionValuedName(fnOperand)) { truthy = true; return true; }
         return IsNoneValued(operand) || TryConstStrTruthiness(operand, out truthy);
     }
 
@@ -901,6 +902,10 @@ public partial class IRGenerator
     // is constant-false by accident is worse to debug than a compile error.
     private Expression LowerInstanceTruthiness(Expression cond)
     {
+        // A function name, an alias of one or a function-pointer slot is a function, and a function is
+        // truthy: every context that asks (if, while, not, and/or, ternary, bool()) shares this answer.
+        if (cond is VariableExpr fnTruthy && IsFunctionValuedName(fnTruthy))
+            return new BooleanLiteral(true) { Line = cond.Line, Column = cond.Column };
         // The truth of a heap list is its length. The name holds the address of the list, which
         // is never zero, so testing the name answered true for an empty list.
         if (LowerHeapListTruth(cond) is { } listTruth) return listTruth;
