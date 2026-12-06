@@ -77,3 +77,18 @@ def test_an_expression_that_evaluates_to_a_function_is_refused(tmp_path, py_pars
     proc = run(tmp_path, f"x = {expr}\n", py_parser)
     assert proc.returncode != 0
     assert "is a function" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("setup, cond", [
+    ("", "f or k == 5"),
+    ("", "k == 5 or f"),
+    ("h = f\n", "h or k == 5"),
+    ("h = f\nh2 = h\n", "h2 or k == 5"),
+    ("", "not (f and k == 5)"),
+])
+def test_an_and_or_used_only_as_a_condition_is_not_a_value_use(tmp_path, py_parser, setup, cond):
+    # `7 if (g or k == 5) else 8` was refused ("evaluates to it"); the or is only tested.
+    body = f"k = 4\n{setup}GPIOR0.value = 7 if ({cond}) else 8\n"
+    proc = run(tmp_path, body, py_parser)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

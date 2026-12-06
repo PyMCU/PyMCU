@@ -900,12 +900,43 @@ public partial class IRGenerator
     // class -- so `if obj:` silently took the false branch for every object. Rewrite to the
     // protocol method the class defines, and refuse when it defines neither: a condition that
     // is constant-false by accident is worse to debug than a compile error.
+    /// <summary>The expression with every function-valued name in a tested and/or/not replaced by `True`; the same
+    /// object when there is none.</summary>
+    private Expression TruthOnly(Expression e)
+    {
+        switch (e)
+        {
+            case VariableExpr v when IsFunctionValuedName(v):
+                return new BooleanLiteral(true) { Line = e.Line, Column = e.Column };
+            case BinaryExpr { Op: AstBinOp.And or AstBinOp.Or } b:
+            {
+                var l = TruthOnly(b.Left);
+                var r = TruthOnly(b.Right);
+                return ReferenceEquals(l, b.Left) && ReferenceEquals(r, b.Right)
+                    ? e : new BinaryExpr(l, b.Op, r) { Line = b.Line, Column = b.Column, Length = b.Length };
+            }
+            case UnaryExpr { Op: AstUnOp.Not } u:
+            {
+                var o = TruthOnly(u.Operand);
+                return ReferenceEquals(o, u.Operand)
+                    ? e : new UnaryExpr(AstUnOp.Not, o) { Line = u.Line, Column = u.Column, Length = u.Length };
+            }
+            default:
+                return e;
+        }
+    }
+
     private Expression LowerInstanceTruthiness(Expression cond)
     {
         // A function name, an alias of one or a function-pointer slot is a function, and a function is
         // truthy: every context that asks (if, while, not, and/or, ternary, bool()) shares this answer.
         if (cond is VariableExpr fnTruthy && IsFunctionValuedName(fnTruthy))
             return new BooleanLiteral(true) { Line = cond.Line, Column = cond.Column };
+        // The same inside an and/or/not that is only being tested: its value is not used, so a function
+        // operand is `True` there (`7 if (g or k == 5) else 8`), and the operands keep their order.
+        if (cond is BinaryExpr { Op: AstBinOp.And or AstBinOp.Or } or UnaryExpr { Op: AstUnOp.Not }
+            && TruthOnly(cond) is { } truthOnly && !ReferenceEquals(truthOnly, cond))
+            cond = truthOnly;
         // The truth of a heap list is its length. The name holds the address of the list, which
         // is never zero, so testing the name answered true for an empty list.
         if (LowerHeapListTruth(cond) is { } listTruth) return listTruth;
