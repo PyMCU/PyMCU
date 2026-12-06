@@ -6951,9 +6951,20 @@ public partial class IRGenerator
 
         // A constant outside the range of the type it is compared with can never be equal to it: compared at
         // that type it was truncated (`254 in xs` with xs an int8 array holding -2 answered True).
-        static (long lo, long hi)? RangeOf(Val v)
+        // The type a value is DECLARED with, when the name is known: the Val a module-scope read hands back can
+        // still carry the byte-wide default the first lowering gave the slot (`q: int16 = -2` read as uint8),
+        // which would drop -2 from `q in xs`.
+        (long lo, long hi)? RangeOf(Val v)
         {
-            var t = v switch { Variable vv => vv.Type, Temporary tt => tt.Type, _ => DataType.UNKNOWN };
+            // A Variable's own Type can still be the byte-wide default of a module-scope slot, so only a name
+            // with a declared type answers; an unknown one says nothing and no element is dropped.
+            var t = v switch
+            {
+                Variable vv => variableTypes.TryGetValue(vv.Name, out var dt) && dt != DataType.UNKNOWN && dt == vv.Type
+                    ? dt : DataType.UNKNOWN,
+                Temporary tt => tt.Type,
+                _ => DataType.UNKNOWN,
+            };
             return t switch
             {
                 DataType.UINT8 => (0, 255), DataType.INT8 => (-128, 127),
@@ -6962,21 +6973,73 @@ public partial class IRGenerator
                 _ => null,
             };
         }
-        static bool Fits(Val c, Val other)
-            => c is not Constant { Text: null } k || RangeOf(other) is not { } r || (k.Value >= r.lo && k.Value <= r.hi);
+        bool Fits(Val c, Val other)
+            => c is not Constant { Text: null } k || RangeOf(other) is not { } r || (k.AsLong >= r.lo && k.AsLong <= r.hi);
         elems = elems.Where(e => Fits(lhs, e) && Fits(e, lhs)).ToList();
         if (elems.Count == 0) return new Constant(negate ? 1 : 0);
+        // A uint32 constant past int32 is carried as its bit pattern with an Unsigned mark, and the store that put
+        // the same number into an element carries the pattern without it: folded against each other they were
+        // different numbers (`4000000000 in xs` was False for an element that held 4000000000).
+        static Val Pattern(Val v) => v is Constant { Unsigned: true, Text: null } u ? new Constant(u.Value) : v;
+        lhs = Pattern(lhs);
+        elems = elems.Select(Pattern).ToList();
 
+        // Two run-time values of different widths or signs compare at the narrower width, so a needle holding
+        // 65534 matched an int16 element holding -2. Both go to 32 bits first, each extended by its own type.
+        static bool Narrow(Val v) => v switch
+        {
+            Variable vv => vv.Type is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16,
+            Temporary tt => tt.Type is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16,
+            _ => false,
+        };
+        if (lhs is not Constant && elems.Any(e => e is not Constant && Narrow(e)))
+        {
+            Val Widen(Val v)
+            {
+                if (v is Constant) return v;
+                var wide = MakeTemp(DataType.INT32);
+                Emit(new Copy(v, wide));
+                return wide;
+            }
+            lhs = Widen(lhs);
+            elems = elems.Select(e => e is not Constant && Narrow(e) ? Widen(e) : e).ToList();
+        }
+
+        // The element goes on the left, the needle on the right: the AVR backend compares a constant on the LEFT of
+        // a 32-bit variable at the constant's own width, so 65534 matched an int16 element holding -2.
+        static DataType? Type32(Val v) => v switch
+        {
+            Variable vv => vv.Type, Temporary tt => tt.Type, _ => null,
+        };
+        // An int32 and a uint32 with the same bits are different numbers unless the signed one is not negative.
+        Val? MixedSignedSide(Val e)
+        {
+            if (Type32(e) is { } te && Type32(lhs) is { } tl
+                && ((te == DataType.INT32 && tl == DataType.UINT32) || (te == DataType.UINT32 && tl == DataType.INT32)))
+                return te == DataType.INT32 ? e : lhs;
+            return null;
+        }
+        Temporary EmitCompare(Val e, bool notEqual)
+        {
+            Temporary c = MakeTemp(DataType.UINT8);
+            Emit(new Binary(notEqual ? PyMCU.IR.BinaryOp.NotEqual : PyMCU.IR.BinaryOp.Equal, e, lhs, c));
+            if (MixedSignedSide(e) is not { } signedSide) return c;
+            Temporary r = MakeTemp(DataType.UINT8);
+            string done = MakeLabel();
+            Emit(new Copy(c, r));
+            Emit(notEqual ? new JumpIfNotZero(c, done) : new JumpIfZero(c, done));
+            Emit(new Binary(notEqual ? PyMCU.IR.BinaryOp.LessThan : PyMCU.IR.BinaryOp.GreaterEqual,
+                signedSide, new Constant(0), r));
+            Emit(new Label(done));
+            return r;
+        }
         Temporary result = MakeTemp(DataType.UINT8);
         if (negate)
         {
-            Temporary cmp = MakeTemp(DataType.UINT8);
-            Emit(new Binary(PyMCU.IR.BinaryOp.NotEqual, lhs, elems[0], cmp));
-            Emit(new Copy(cmp, result));
+            Emit(new Copy(EmitCompare(elems[0], true), result));
             for (int i = 1; i < elems.Count; ++i)
             {
-                Temporary ci = MakeTemp(DataType.UINT8);
-                Emit(new Binary(PyMCU.IR.BinaryOp.NotEqual, lhs, elems[i], ci));
+                Temporary ci = EmitCompare(elems[i], true);
                 string endLbl = MakeLabel();
                 Emit(new JumpIfZero(result, endLbl));
                 Emit(new Copy(ci, result));
@@ -6985,13 +7048,10 @@ public partial class IRGenerator
         }
         else
         {
-            Temporary cmp = MakeTemp(DataType.UINT8);
-            Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, elems[0], cmp));
-            Emit(new Copy(cmp, result));
+            Emit(new Copy(EmitCompare(elems[0], false), result));
             for (int i = 1; i < elems.Count; ++i)
             {
-                Temporary ci = MakeTemp(DataType.UINT8);
-                Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, elems[i], ci));
+                Temporary ci = EmitCompare(elems[i], false);
                 string endLbl = MakeLabel();
                 Emit(new JumpIfNotZero(result, endLbl));
                 Emit(new Copy(ci, result));
