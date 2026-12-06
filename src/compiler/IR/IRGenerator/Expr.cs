@@ -3541,9 +3541,27 @@ public partial class IRGenerator
     private List<Expression>? SlotListElements(string name, bool loadArrays = false)
     {
         string key = ResolveNameKey(name);
+        string? arrKey = ArrayKey(name) ?? (arraySizes.ContainsKey(key) ? key : null);
+        bool sram = arrKey != null && (arraysWithVariableIndex.Contains(arrKey) || moduleSramArrays.Contains(arrKey));
+        // A list kept in one variable per element (a literal bound to a local, or a local annotated array
+        // nothing indexes at run time): the elements are the slots.
+        string? slotKey = literalSequenceArrays.Contains(key) ? key
+            : arrKey != null && !sram && variableTypes.ContainsKey(arrKey + "__0") ? arrKey : null;
+        if (slotKey != null && !sram && !arraysWithVariableIndex.Contains(slotKey) && !moduleSramArrays.Contains(slotKey)
+            && arraySizes.TryGetValue(slotKey, out int n) && n > 0)
+        {
+            var elems = new List<Expression>(n);
+            for (int k = 0; k < n; k++)
+            {
+                string slot = slotKey + "__" + k;
+                if (!variableTypes.TryGetValue(slot, out var dt)) return null;
+                elems.Add(new PreEvaluatedExpr(new Variable(slot, dt), null));
+            }
+            return elems;
+        }
         // A list promoted to storage by a write (an element store, a swap, reverse()) is an array: each
         // element is loaded where it is read, so the read sees what the writes left.
-        if (loadArrays && !literalSequenceArrays.Contains(key) && ArrayKey(name) is { } arrKey
+        if (loadArrays && arrKey != null && sram
             && arrayElemTypes.TryGetValue(arrKey, out var adt) && arraySizes.TryGetValue(arrKey, out int an) && an is > 0 and <= 32
             && !runtimeStrVars.ContainsKey(arrKey))
         {
@@ -3556,16 +3574,7 @@ public partial class IRGenerator
             }
             return loaded;
         }
-        if (!literalSequenceArrays.Contains(key) || !arraySizes.TryGetValue(key, out int n) || n == 0
-            || arraysWithVariableIndex.Contains(key) || moduleSramArrays.Contains(key)) return null;
-        var elems = new List<Expression>(n);
-        for (int k = 0; k < n; k++)
-        {
-            string slot = key + "__" + k;
-            if (!variableTypes.TryGetValue(slot, out var dt)) return null;
-            elems.Add(new PreEvaluatedExpr(new Variable(slot, dt), null));
-        }
-        return elems;
+        return null;
     }
 
     private Val VisitIndex(IndexExpr expr)
