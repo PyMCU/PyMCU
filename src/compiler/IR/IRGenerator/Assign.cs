@@ -5435,6 +5435,10 @@ public partial class IRGenerator
     /// `L.reverse()`): a literal list with such a write is not the sequence its literal spells.
     private readonly HashSet<string> writtenElementNames = new();
 
+    /// The arrays declared with a list literal (`xs: uint8[3] = [1, 2, 3]`, or the module list a write promoted
+    /// to one): CPython prints them as a list, where a bytearray prints `bytearray(b'..')`.
+    private readonly HashSet<string> listInitialisedArrays = new();
+
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
         extendedNames.Clear();
@@ -10393,6 +10397,7 @@ public partial class IRGenerator
                     for (int k = 0; k < Math.Min(count, le.Elements.Count); ++k)
                         if (TryEvalElemConst(le.Elements[k], out int v)) initVals[k] = v;
                     if (!writtenElementNames.Contains(stmt.Target)) arrayLiteralElements[qualified] = le.Elements;
+                    listInitialisedArrays.Add(qualified);
 
                     // An element the folder cannot reduce still has a value at run time.
                     // Only the constants were being stored, so `data: uint8[2] = [a, b]` with

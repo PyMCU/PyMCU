@@ -13089,6 +13089,18 @@ public partial class IRGenerator
             // A whole bytearray, an array slice, or a slice of a __getitem__ object
             // (microcontroller.nvm[0:4]): CPython-style bytearray(b'...') repr. As a
             // scalar the array VARIABLE streamed through decimal_u8 and printed garbage.
+            if (arg is VariableExpr listArrName && ResolveArrayVar(listArrName.Name) is { } listArr
+                && listInitialisedArrays.Contains(listArr.Name) && listArr.Size <= 64)
+            {
+                EmitStreamStr(writeStrFn, "[");
+                for (int li = 0; li < listArr.Size; ++li)
+                {
+                    if (li > 0) EmitStreamStr(writeStrFn, ", ");
+                    EmitPrintArg(new IndexExpr(arg, new IntegerLiteral(li)) { Line = arg.Line });
+                }
+                EmitStreamStr(writeStrFn, "]");
+                return;
+            }
             if (TryEmitByteArrayReprArg(writeStrFn, arg)) return;
 
             // `print((a, b))` is the tuple CPython prints, not a tuple the program builds
