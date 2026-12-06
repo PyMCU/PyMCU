@@ -6945,6 +6945,24 @@ public partial class IRGenerator
             foreach (var e in rhsElems) elems.Add(VisitExpression(e));
         }
 
+        // A constant outside the range of the type it is compared with can never be equal to it: compared at
+        // that type it was truncated (`254 in xs` with xs an int8 array holding -2 answered True).
+        static (long lo, long hi)? RangeOf(Val v)
+        {
+            var t = v switch { Variable vv => vv.Type, Temporary tt => tt.Type, _ => DataType.UNKNOWN };
+            return t switch
+            {
+                DataType.UINT8 => (0, 255), DataType.INT8 => (-128, 127),
+                DataType.UINT16 => (0, 65535), DataType.INT16 => (-32768, 32767),
+                DataType.UINT32 => (0, 4294967295L), DataType.INT32 => (int.MinValue, int.MaxValue),
+                _ => null,
+            };
+        }
+        static bool Fits(Val c, Val other)
+            => c is not Constant { Text: null } k || RangeOf(other) is not { } r || (k.Value >= r.lo && k.Value <= r.hi);
+        elems = elems.Where(e => Fits(lhs, e) && Fits(e, lhs)).ToList();
+        if (elems.Count == 0) return new Constant(negate ? 1 : 0);
+
         Temporary result = MakeTemp(DataType.UINT8);
         if (negate)
         {
