@@ -431,6 +431,7 @@ public partial class IRGenerator
         if (instanceClasses.ContainsKey(src))
         {
             BindLoopVarToInstance(src, dst);
+            loopInstanceAliases.Add(dst);
             return;
         }
         // The stale marks of the binding dst replaces die first (same rebind rule as

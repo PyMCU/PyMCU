@@ -58,9 +58,10 @@ def test_a_list_of_named_instances_is_those_instances(tmp_path, py_parser, loop)
 
 
 @pytest.mark.parametrize("py_parser", FRONTENDS)
-def test_a_loop_variable_copy_carries_the_optional_tag(tmp_path, py_parser):
+def test_a_loop_variable_over_constructed_instances_reads_the_element_tag(tmp_path, py_parser):
+    # The loop variable IS the element (see test_a_loop_variable_over_instances_is_the_element), so the
+    # Optional field is read where the element keeps it: no per-field copy, no unset `$tag`.
     src = ("from pymcu.hal.console import print\nobjs = [P(1), P(2)]\nobjs[1].set(0)\n"
            "for p in objs:\n    print(p.f is None)\n")
     pairs = copies(tmp_path, src, py_parser)
-    assert ("main.objs__0_f$tag", "main.p_f$tag") in pairs
-    assert ("main.objs__1_f$tag", "main.p_f$tag") in pairs
+    assert not any(d and d.startswith("main.p_") for _, d in pairs)

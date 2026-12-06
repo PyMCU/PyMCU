@@ -2045,7 +2045,22 @@ public partial class IRGenerator
         return rewritten;
     }
 
+    /// The loop variables a loop bound to an element instance (alias), forgotten where the loop ends so the
+    /// stale alias does not read as "a name still holds the object" to a later call that returns an instance.
+    private readonly List<string> loopInstanceAliases = new();
+
     private void VisitFor(ForStmt stmt)
+    {
+        int aliasMark = loopInstanceAliases.Count;
+        try { VisitForCore(stmt); }
+        finally
+        {
+            for (int i = loopInstanceAliases.Count - 1; i >= aliasMark; --i) ForgetInstanceFacts(loopInstanceAliases[i]);
+            loopInstanceAliases.RemoveRange(aliasMark, loopInstanceAliases.Count - aliasMark);
+        }
+    }
+
+    private void VisitForCore(ForStmt stmt)
     {
         if (EscapingLoopVarStores(stmt) is { } storing) { VisitFor(storing); return; }
 
