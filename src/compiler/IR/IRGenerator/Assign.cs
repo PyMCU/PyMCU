@@ -11837,6 +11837,15 @@ public partial class IRGenerator
 
     private void VisitTupleUnpack(TupleUnpackStmt stmt)
     {
+        // `p, q = q, p` over instances: an instance is the storage its name owns (`p_v`, `p_f`), so the
+        // names cannot be exchanged by rebinding them, and copying only the handles moved nothing.
+        if (stmt.Value is TupleExpr instTuple && stmt.StarredIndex < 0 && instTuple.Elements.Count == stmt.Targets.Count
+            && instTuple.Elements.Any(e => e is VariableExpr iv && !string.IsNullOrEmpty(InstanceClassOfName(iv.Name))))
+            throw UserError(
+                $"'{string.Join(", ", stmt.Targets)} = ...' exchanges instances: an instance is the storage its name "
+                + "owns, so the names cannot be swapped and the objects are not moved. Swap the fields one by one, "
+                + "or keep the instances in a list and swap the list entries' fields.", stmt);
+
         // `x, y = key`, where `key` is a NAME standing for a compile-time sequence (#352).
         //
         // This is what a two-index subscript's dunder writes: the pair arrives bound to the

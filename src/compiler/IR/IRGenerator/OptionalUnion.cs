@@ -3724,6 +3724,17 @@ public partial class IRGenerator
     /// Whether the expression can hand back a runtime-optional value: a provable None,
     /// a live optional name, or a call whose callee is tagged. Used before the operand
     /// is evaluated, so it answers from the AST alone.
+    private bool NameHoldsSlotInstance(string name)
+    {
+        foreach (var start in new[] { ModuleQualifiedLocalKey(name), name })
+        {
+            string cur = start;
+            for (int d = 0; d < 20 && variableAliases.TryGetValue(cur, out var nx) && !string.IsNullOrEmpty(nx); d++) cur = nx;
+            if (slotInstances.ContainsKey(cur)) return true;
+        }
+        return false;
+    }
+
     private bool ExprMayBeOptional(Expression? e) => e switch
     {
         null => false,
@@ -3734,6 +3745,9 @@ public partial class IRGenerator
         // A field some class keeps as a tagged union (`objs[0].f`, the element of a list of boxed
         // instances): the probe says maybe, and the operand's own tag decides.
         MemberAccessExpr { Object: IndexExpr } m => classFieldLayout.Keys.Any(c => IsUnionField(c, m.Member, out _)),
+        // The same field read through a name that holds a boxed instance (`a.f` after `objs[0].f = 3`).
+        MemberAccessExpr { Object: VariableExpr ov } m when slotInstances.Count > 0 && NameHoldsSlotInstance(ov.Name)
+            => classFieldLayout.Keys.Any(c => IsUnionField(c, m.Member, out _)),
         BinaryExpr { Op: AstBinOp.Or or AstBinOp.And } b
             => ExprMayBeOptional(b.Left) || ExprMayBeOptional(b.Right),
         _ => false,

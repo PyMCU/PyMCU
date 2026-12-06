@@ -10894,8 +10894,14 @@ public partial class IRGenerator
         if (LiveOptionalTag(arg) is { } live)
         {
             Val optPayload = EvalOptionalCarry(arg);
+            // A field of a boxed instance is read from its slot, with the tag beside it: the flat tag the name
+            // table holds is not the one the slot's methods keep.
+            var (printTag, printMembers) = (live.tag, live.members);
+            if (arg is MemberAccessExpr && TagOfVal(optPayload) is { } slotTag && ValNameOf(optPayload) is { } slotName
+                && optionalMembersByName.TryGetValue(slotName, out var slotMembers))
+                (printTag, printMembers) = (slotTag, slotMembers);
             beforeEmit?.Invoke();
-            EmitOptionalStream(writeStrFn, floatFn, optPayload, live.tag, live.members);
+            EmitOptionalStream(writeStrFn, floatFn, optPayload, printTag, printMembers);
             return true;
         }
         if (OptionalKeyOfExpr(arg) is { } noneKey && noneValuedNames.Contains(noneKey))
