@@ -32,6 +32,37 @@ public class ListReverseExtendTests
     private static List<Instruction> Main(ProgramIR ir) => ir.Functions.Single(f => f.Name == "main").Body.ToList();
 
     [Theory, MemberData(nameof(FrontEnds))]
+    public void ReverseOfAListOfKnownLengthSwapsTheEnds(bool cpython)
+    {
+        var body = Main(Gen(cpython, "def main():\n    L = [PORTB.value, 2, 3]\n    L.reverse()\n    PORTB.value = L[0]\nmain()\n"));
+        // L[0] <- L[2] and L[2] <- the saved first element: the two ends swap, the middle stays.
+        body.OfType<Copy>().Any(c => c.Src is Variable { Name: "main.L__2" } && c.Dst is Variable { Name: "main.L__0" }).Should().BeTrue();
+        body.OfType<Copy>().Any(c => c.Dst is Variable { Name: "main.L__2" }).Should().BeTrue();
+        body.OfType<Copy>().Any(c => c.Dst is Variable { Name: "main.L__1" } && c.Src is not Constant).Should().BeFalse();
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ReverseOfALiteralListReordersItsElements(bool cpython)
+    {
+        Gen(cpython, "L = [1, 2, 3]\nL.reverse()\nPORTB.value = L[0]\n");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ReverseOfABufferAndOfARunTimeListCompiles(bool cpython)
+    {
+        Gen(cpython, "def main():\n    b = bytearray(4)\n    b[0] = PORTB.value\n    b.reverse()\n    PORTB.value = b[3]\nmain()\n");
+        var body = Main(Gen(cpython, "def main():\n    L: list[uint8] = [1, 2, 3]\n    L.append(PORTB.value)\n"
+            + "    L.reverse()\n    PORTB.value = L[0]\nmain()\n"));
+        body.Any(i => i is Label).Should().BeTrue("a run-time list reverses in a loop over its length");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void SortStaysRefused(bool cpython)
+    {
+        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, "def main():\n    L = [3, 1, 2]\n    L.sort()\nmain()\n"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
     public void ExtendInAnUnrolledLoopGrowsOncePerIteration(bool cpython)
     {
         var body = Main(Gen(cpython, "def main():\n    L = [1, 2]\n    for i in range(3):\n        L.extend([i, i])\n"

@@ -37,7 +37,6 @@ public class RefusalNamesTheCauseTests
     {
         foreach (var src in new[]
         {
-            Head + "L = [3, 1, 2]\nL.reverse()\ndef main():\n    PORTB.value = L[0]\nmain()\n",
             Head + "L = [3, 1, 2]\ndef f():\n    global L\n    L.reverse()\ndef main():\n    f()\n    PORTB.value = L[0]\nmain()\n",
         })
         {
@@ -89,8 +88,8 @@ public class RefusalNamesTheCauseTests
     public void AListMethodThatIsMissingSaysWhatARunTimeListHas(bool cpython)
     {
         var msg = Refusal(cpython, Head
-            + "def main():\n    L: list[uint8] = [3, 1, 2]\n    L.reverse()\n    PORTB.value = L[0]\nmain()\n");
-        Assert.Contains("list.reverse(): method not supported", msg);
-        Assert.Contains("append() and clear()", msg);
+            + "def main():\n    L: list[uint8] = [3, 1, 2]\n    L.sort()\n    PORTB.value = L[0]\nmain()\n");
+        Assert.Contains("list.sort(): method not supported", msg);
+        Assert.Contains("append(), clear() and reverse()", msg);
     }
 }

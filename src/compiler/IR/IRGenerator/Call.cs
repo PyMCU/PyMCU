@@ -402,6 +402,25 @@ public partial class IRGenerator
                 // fixed-size array: no lowering reorders one in place. Said here, before the
                 // receiver is evaluated, because the fall-through names a different cause
                 // ("'L' is an integer", or a call to a function `L_reverse` nothing defines).
+                // `reverse()` of a list or buffer whose length is known while compiling has a fixed meaning:
+                // swap the first element with the last, the second with the one before it, and so on, each
+                // swap an ordinary indexed store on whatever storage the name has.
+                if (memC.Member == "reverse" && expr.Args.Count == 0
+                    && memC.Object is VariableExpr reverseVe
+                    && (IsCompileTimeList(reverseVe) || ResolveArrayVar(reverseVe.Name) != null)
+                    && TryKnownLength(reverseVe, expr, out int n))
+                {
+                    for (int i = 0; i < n / 2; i++)
+                    {
+                        int j = n - 1 - i;
+                        var tmp = new VariableExpr("__reverse" + NextTempSerial()) { Line = expr.Line, Column = expr.Column };
+                        IndexExpr At(int k) => new IndexExpr(reverseVe, new IntegerLiteral(k)) { Line = expr.Line, Column = expr.Column };
+                        VisitStatement(new AssignStmt(tmp, At(i)) { Line = expr.Line, Column = expr.Column });
+                        VisitStatement(new AssignStmt(At(i), At(j)) { Line = expr.Line, Column = expr.Column });
+                        VisitStatement(new AssignStmt(At(j), tmp) { Line = expr.Line, Column = expr.Column });
+                    }
+                    return new NoneVal();
+                }
                 if (memC.Member is "reverse" or "sort" && expr.Args.Count == 0
                     && memC.Object is VariableExpr reorderVe
                     && (IsCompileTimeList(reorderVe) || ResolveArrayVar(reorderVe.Name) != null))
@@ -479,9 +498,34 @@ public partial class IRGenerator
                             case "clear" when expr.Args.Count == 0:
                                 EmitListStore(listVar, 0, new Constant(0));
                                 return new NoneVal();
+                            // In place, whatever the length at run time: swap the pair at each end and move in,
+                            // while the two have not met (2i + 1 < n, so n = 0 and n = 1 do nothing).
+                            case "reverse" when expr.Args.Count == 0:
+                            {
+                                string rid = NextTempSerial().ToString();
+                                var vi = new VariableExpr("__rev_i" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vn = new VariableExpr("__rev_n" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vt = new VariableExpr("__rev_t" + rid) { Line = expr.Line, Column = expr.Column };
+                                var vj = new VariableExpr("__rev_j" + rid) { Line = expr.Line, Column = expr.Column };
+                                IndexExpr Elem(Expression k) => new IndexExpr(memC.Object, k) { Line = expr.Line, Column = expr.Column };
+                                BinaryExpr Bin(Expression a, Frontend.BinaryOp op, Expression b) => new BinaryExpr(a, op, b) { Line = expr.Line, Column = expr.Column };
+                                var body = new Block();
+                                body.Statements.Add(new VarDecl(vj.Name, "uint16",
+                                    Bin(Bin(vn, Frontend.BinaryOp.Sub, new IntegerLiteral(1)), Frontend.BinaryOp.Sub, vi)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(vt, Elem(vi)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(Elem(vi), Elem(vj)) { Line = expr.Line });
+                                body.Statements.Add(new AssignStmt(Elem(vj), vt) { Line = expr.Line });
+                                body.Statements.Add(new AugAssignStmt(vi, Frontend.AugOp.Add, new IntegerLiteral(1)) { Line = expr.Line });
+                                VisitStatement(new VarDecl(vn.Name, "uint16",
+                                    new CallExpr(new VariableExpr("len"), new List<Expression> { memC.Object }) { Line = expr.Line }) { Line = expr.Line });
+                                VisitStatement(new VarDecl(vi.Name, "uint16", new IntegerLiteral(0)) { Line = expr.Line });
+                                VisitStatement(new WhileStmt(
+                                    Bin(Bin(Bin(vi, Frontend.BinaryOp.Add, vi), Frontend.BinaryOp.Add, new IntegerLiteral(1)),
+                                        Frontend.BinaryOp.Less, vn), body) { Line = expr.Line });
+                                return new NoneVal();
+                            }
                             default:
-                                throw UserError($"list.{memC.Member}(): method not supported. A run-time list has append() and "
-                                    + "clear() only; for the rest keep the elements in a fixed-size array "
+                                throw UserError($"list.{memC.Member}(): method not supported. A run-time list has append(), clear() and reverse() only; for the rest keep the elements in a fixed-size array "
                                     + "(`x: uint8[N]`) and index it", memC);
                         }
                     }
@@ -14520,6 +14564,26 @@ public partial class IRGenerator
             Emit(new Binary(BinaryOp.Add, ptrTyped, scaledPlusTwo, finalAddr));
         }
         return finalAddr;
+    }
+
+    /// <summary>
+    /// The length of a list or buffer when `len()` answers it while compiling, else false. `len()`
+    /// refuses what it cannot measure, and the caller has its own, more exact, refusal to give.
+    /// </summary>
+    private bool TryKnownLength(VariableExpr name, CallExpr at, out int length)
+    {
+        length = 0;
+        try
+        {
+            if (VisitExpression(new CallExpr(new VariableExpr("len"), new List<Expression> { name })
+                { Line = at.Line, Column = at.Column }) is not Constant { Value: >= 0 } c) return false;
+            length = c.Value;
+            return true;
+        }
+        catch (PyMCU.Common.CompilerError)
+        {
+            return false;
+        }
     }
 
     /// <summary>
