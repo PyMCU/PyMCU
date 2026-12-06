@@ -211,4 +211,29 @@ public class ModuleFunctionAliasTests
             ("ma", "n: uint8 = 0\ndef h2():\n    global n\n    n = 2\ncb = h2\n"));
         Assert.Equal(new[] { "ma_h2" }, CalleesOf(ir, "other"));
     }
+
+    private const string Isr = "from pymcu.types import inline, Callable, compile_isr\n"
+        + "def h1():\n    pass\n@inline\ndef install(h: Callable):\n    compile_isr(h, 0x0020)\ncb = h1\n";
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABoundNameRegisteredAsAnInterruptHandlerIsTheFunction(bool cpython)
+    {
+        foreach (var use in new[] { "compile_isr(cb, 0x0020)\n", "install(cb)\n", "install(h1)\n" })
+        {
+            var ir = Gen(cpython, Isr + use);
+            var h1 = ir.Functions.Single(f => f.Name == "h1");
+            Assert.True(h1.IsInterrupt, use);
+            Assert.Equal(0x0020, h1.InterruptVector);
+        }
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ABoundNamePassedToACallableParameterIsTheFunctionsAddress(bool cpython)
+    {
+        var ir = Gen(cpython, "from pymcu.types import Callable\ndef h1():\n    pass\n"
+            + "def run(f: Callable):\n    f()\ncb = h1\ncb2 = cb\nrun(h1)\nrun(cb)\nrun(cb2)\n");
+        var passed = ir.Functions.Single(f => f.Name == "main").Body.OfType<Call>()
+            .Where(c => c.FunctionName == "run").Select(c => ((FunctionRef)c.Args[0]).FunctionName).ToList();
+        Assert.Equal(new[] { "h1", "h1", "h1" }, passed);
+    }
 }

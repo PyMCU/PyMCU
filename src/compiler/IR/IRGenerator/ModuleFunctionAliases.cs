@@ -9,6 +9,27 @@ public partial class IRGenerator
     /// the name from any function of that file is a direct call of the function.
     private readonly Dictionary<string, string> moduleFnAliases = new();
 
+    /// The function a name stands for where it is used as a call target or as a value (an argument
+    /// for a Callable parameter, a `compile_isr` handler, `funcref`): the function a frame bound it
+    /// to (`f = a`), the one its module bound it to at its top level (`cb = h2`), the one an
+    /// import brought, else the name's own function. A name that a frame binds some other way is
+    /// not an alias of anything.
+    private string ResolveFunctionName(string name)
+    {
+        string fnAliasKey = !string.IsNullOrEmpty(currentInlinePrefix)
+            ? currentInlinePrefix + name
+            : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : name);
+        return loopFunctionAliases.TryGetValue(fnAliasKey, out var boundFn)
+            ? boundFn
+            : ModuleFnAlias(name) is { } moduleBoundFn
+              && ShadowingFrameKey(name) == null && !LocalScopeBinds(name)
+                ? moduleBoundFn
+                : ImportedModuleFnAlias(name) is { } importedBoundFn
+                  && ShadowingFrameKey(name) == null && !LocalScopeBinds(name)
+                    ? importedBoundFn
+                    : ResolveCallee(name);
+    }
+
     /// The function the module-level name binds in the module being lowered. The module prefix of a
     /// method carries a class segment, so each leading segment is tried.
     private string? ModuleFnAlias(string name) =>

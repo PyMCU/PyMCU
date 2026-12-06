@@ -239,18 +239,7 @@ public partial class IRGenerator
         if (expr.Callee is VariableExpr varE)
         {
             // A name bound to a function by `f = a` calls that function directly.
-            string fnAliasKey = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + varE.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + varE.Name : varE.Name);
-            callee = loopFunctionAliases.TryGetValue(fnAliasKey, out var boundFn)
-                ? boundFn
-                : ModuleFnAlias(varE.Name) is { } moduleBoundFn
-                  && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
-                    ? moduleBoundFn
-                    : ImportedModuleFnAlias(varE.Name) is { } importedBoundFn
-                      && ShadowingFrameKey(varE.Name) == null && !LocalScopeBinds(varE.Name)
-                        ? importedBoundFn
-                        : ResolveCallee(varE.Name);
+            callee = ResolveFunctionName(varE.Name);
         }
         else if (expr.Callee is MemberAccessExpr memC)
         {
@@ -2311,7 +2300,7 @@ public partial class IRGenerator
                     string rawName = argVar.Name.Contains('.')
                         ? argVar.Name.Substring(argVar.Name.LastIndexOf('.') + 1)
                         : argVar.Name;
-                    string resolvedFn = ResolveCallee(rawName);
+                    string resolvedFn = ResolveFunctionName(rawName);
                     if (functionParams.ContainsKey(resolvedFn) || functionReturnTypes.ContainsKey(resolvedFn))
                     {
                         argVal = new FunctionRef(resolvedFn);
@@ -13300,7 +13289,7 @@ public partial class IRGenerator
         string resolvedName = key;
         int lastDot = resolvedName.LastIndexOf('.');
         if (lastDot >= 0) resolvedName = resolvedName.Substring(lastDot + 1);
-        string fnName = ResolveCallee(resolvedName);
+        string fnName = ResolveFunctionName(resolvedName);
 
         return new FunctionRef(fnName);
     }
@@ -13695,7 +13684,7 @@ public partial class IRGenerator
             int lastDot = resolvedName.LastIndexOf('.');
             if (lastDot >= 0)
                 resolvedName = resolvedName.Substring(lastDot + 1);
-            handlerFuncName = ResolveCallee(resolvedName);
+            handlerFuncName = ResolveFunctionName(resolvedName);
             handlerProvided = !string.IsNullOrEmpty(handlerFuncName);
         }
         else
