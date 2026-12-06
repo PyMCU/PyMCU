@@ -5431,16 +5431,33 @@ public partial class IRGenerator
         + "reached so far in lowering order, so a read of an element that extend adds is refused. "
         + $"Declare the final size ('{name}: uint8[N] = [...]') or read it after the extend in the same module";
 
+    /// The bare names of the lists the program writes element-wise anywhere (`L[i] = v`, a swap, `L[i] += v`,
+    /// `L.reverse()`): a literal list with such a write is not the sequence its literal spells.
+    private readonly HashSet<string> writtenElementNames = new();
+
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
         extendedNames.Clear();
+        writtenElementNames.Clear();
+        void NoteTarget(Expression? t)
+        {
+            switch (t)
+            {
+                case IndexExpr { Target: VariableExpr v } ie: writtenSubscripts.Add(ie); writtenElementNames.Add(v.Name); break;
+                case IndexExpr { Target: MemberAccessExpr m } ie: writtenSubscripts.Add(ie); writtenElementNames.Add(m.Member); break;
+                case IndexExpr ie: writtenSubscripts.Add(ie); break;
+                case TupleExpr te: foreach (var e in te.Elements) NoteTarget(e); break;
+            }
+        }
         void Walk(IEnumerable<Statement> body)
         {
             foreach (var st in PyMCU.Frontend.TypeInference.WalkStatements(body))
                 switch (st)
                 {
-                    case AssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
-                    case AugAssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case AssignStmt a: NoteTarget(a.Target); break;
+                    case AugAssignStmt a: NoteTarget(a.Target); break;
+                    case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "reverse", Object: VariableExpr rv }, Args.Count: 0 } }:
+                        writtenElementNames.Add(rv.Name); break;
                     case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "extend" } em } }:
                         extendedNames.Add(em.Object is VariableExpr ev ? ev.Name
                             : em.Object is MemberAccessExpr eam ? eam.Member : ""); break;
@@ -10375,7 +10392,7 @@ public partial class IRGenerator
                 {
                     for (int k = 0; k < Math.Min(count, le.Elements.Count); ++k)
                         if (TryEvalElemConst(le.Elements[k], out int v)) initVals[k] = v;
-                    arrayLiteralElements[qualified] = le.Elements;
+                    if (!writtenElementNames.Contains(stmt.Target)) arrayLiteralElements[qualified] = le.Elements;
 
                     // An element the folder cannot reduce still has a value at run time.
                     // Only the constants were being stored, so `data: uint8[2] = [a, b]` with

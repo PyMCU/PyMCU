@@ -1898,7 +1898,7 @@ public partial class IRGenerator
                     => listBound,
                 // A list literal the function writes into is not a constant sequence any more:
                 // membership reads each of its slots.
-                VariableExpr rsl when SlotListElements(rsl.Name) is { } slotElems => slotElems,
+                VariableExpr rsl when SlotListElements(rsl.Name, loadArrays: true) is { } slotElems => slotElems,
                 // The same three tables reached through a FIELD. `num not in self.digits` is
                 // how a driver validates its argument, and it was refused by a sentence
                 // listing the spellings it had just been given.
@@ -3538,9 +3538,24 @@ public partial class IRGenerator
     /// The elements of a list literal kept in slots (one variable per element), as expressions that read
     /// them, or null when the name is not such a list.
     /// </summary>
-    private List<Expression>? SlotListElements(string name)
+    private List<Expression>? SlotListElements(string name, bool loadArrays = false)
     {
         string key = ResolveNameKey(name);
+        // A list promoted to storage by a write (an element store, a swap, reverse()) is an array: each
+        // element is loaded where it is read, so the read sees what the writes left.
+        if (loadArrays && !literalSequenceArrays.Contains(key) && ArrayKey(name) is { } arrKey
+            && arrayElemTypes.TryGetValue(arrKey, out var adt) && arraySizes.TryGetValue(arrKey, out int an) && an is > 0 and <= 32
+            && !runtimeStrVars.ContainsKey(arrKey))
+        {
+            var loaded = new List<Expression>(an);
+            for (int k = 0; k < an; k++)
+            {
+                var tmp = MakeTemp(adt);
+                Emit(new ArrayLoad(arrKey, new Constant(k), tmp, adt, an));
+                loaded.Add(new PreEvaluatedExpr(tmp, null));
+            }
+            return loaded;
+        }
         if (!literalSequenceArrays.Contains(key) || !arraySizes.TryGetValue(key, out int n) || n == 0
             || arraysWithVariableIndex.Contains(key) || moduleSramArrays.Contains(key)) return null;
         var elems = new List<Expression>(n);
