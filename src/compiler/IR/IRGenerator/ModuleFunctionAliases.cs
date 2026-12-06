@@ -202,8 +202,9 @@ public partial class IRGenerator
             // method) and stored a function from a def: the store was dropped and the first binding kept.
             var nonPlain = topLevel.OfType<AssignStmt>()
                 .Where(a => a.Target is VariableExpr tn && binds.GetValueOrDefault(tn.Name) == 1
-                            && a.Value is LambdaExpr or MemberAccessExpr)
-                .ToDictionary(a => ((VariableExpr)a.Target).Name, a => a.Value is LambdaExpr ? "a lambda" : "a method or attribute");
+                            && a.Value is LambdaExpr or MemberAccessExpr or NoneLiteral)
+                .ToDictionary(a => ((VariableExpr)a.Target).Name,
+                              a => a.Value is LambdaExpr ? "a lambda" : a.Value is NoneLiteral ? "None" : "a method or attribute");
             if (nonPlain.Count > 0)
                 foreach (var fn in AllDefs(ast))
                 {

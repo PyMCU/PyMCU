@@ -92,3 +92,26 @@ def test_an_and_or_used_only_as_a_condition_is_not_a_value_use(tmp_path, py_pars
     body = f"k = 4\n{setup}GPIOR0.value = 7 if ({cond}) else 8\n"
     proc = run(tmp_path, body, py_parser)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_a_function_name_is_truthy_in_an_elif(tmp_path, py_parser):
+    body = "k = 4\nif k == 1:\n    GPIOR0.value = 5\nelif f:\n    GPIOR0.value = 1\nelse:\n    GPIOR0.value = 2\n"
+    assert stored_constants(tmp_path, body, py_parser) == [1]
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("expr, expected", [
+    ("bool(cb)", 0), ("bool(not cb)", 1), ("3 if (cb and 1) else 4", 4), ("5 if cb else 6", 6),
+])
+def test_a_name_bound_to_none_is_falsy_in_every_context(tmp_path, py_parser, expr, expected):
+    assert stored_constants(tmp_path, f"cb = None\nGPIOR0.value = {expr}\n", py_parser) == [expected]
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_a_global_none_assigned_a_function_from_a_def_is_refused(tmp_path, py_parser):
+    # the store was dropped, so `if cb:` after `setit()` took the false branch
+    proc = run(tmp_path, "cb = None\ndef setit():\n    global cb\n    cb = f\nsetit()\nif cb:\n    GPIOR0.value = 1\n",
+               py_parser)
+    assert proc.returncode != 0
+    assert "bound to None at the top level" in proc.stdout + proc.stderr

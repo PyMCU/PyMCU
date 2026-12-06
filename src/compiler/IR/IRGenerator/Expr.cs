@@ -1992,6 +1992,8 @@ public partial class IRGenerator
             if ((keepsLeft ? expr.Left : expr.Right) is VariableExpr keptFn && IsFunctionValuedName(keptFn))
                 throw UserError($"'{keptFn.Name}' is a function, and this expression evaluates to it. A function has "
                     + "no value to use here; call it, or test it in an `if`.", keptFn);
+            // `cb and 1` with cb None IS None; reading the name hands back its never-written slot.
+            if (keepsLeft && IsNoneValued(expr.Left)) return new NoneVal();
             return keepsLeft ? VisitExpression(expr.Left)
                 : VisitShortCircuitRight(expr.Left, expr.Right, expr.Op == AstBinOp.And);
         }
@@ -2824,6 +2826,8 @@ public partial class IRGenerator
         // A bare optional as the condition is a tag test, not a payload read -- the
         // carry-eval keeps the section-8 refusal for everything inside the arms.
         Val cond = EvalOptionalCarry(truthCond);
+        // A condition that evaluated to None (`cb and 1` with cb None keeps the None) is false.
+        if (cond is NoneVal) return Arm(expr.FalseVal);
         if (cond is Constant c)
         {
             if (c.Value != 0) return Arm(expr.TrueVal);

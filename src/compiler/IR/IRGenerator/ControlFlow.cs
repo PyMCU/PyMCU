@@ -1367,7 +1367,9 @@ public partial class IRGenerator
             bool isLastElif = i == stmt.ElifBranches.Count - 1;
             nextLabel = (isLastElif && stmt.ElseBranch == null) ? endLabel : MakeLabel();
 
-            var elifCond = stmt.ElifBranches[i].Condition;
+            // The value path below reads this expression again when the jump says "not decided here": it must be
+            // the lowered one (a function name is `True`, an instance asks its __bool__), as the `if` is.
+            var elifCond = LowerInstanceTruthiness(stmt.ElifBranches[i].Condition);
             var elifBlock = stmt.ElifBranches[i].Body;
 
             int elifCondStart = currentInstructions.Count;
