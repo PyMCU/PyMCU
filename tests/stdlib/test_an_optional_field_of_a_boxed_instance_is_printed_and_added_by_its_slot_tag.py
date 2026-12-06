@@ -81,3 +81,11 @@ def test_a_name_bound_from_a_call_that_returned_an_instance_is_refused_not_read_
     proc = run(tmp_path, "def ident(x):\n    return x\np = P(2)\nq = ident(p)\n" + use, py_parser)
     assert proc.returncode != 0
     assert "is a number here" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_the_payload_of_an_integer_union_is_not_loaded_as_a_float(tmp_path, py_parser):
+    # a float load of an integer's bytes made rp2040/rp2350 print 0 for a uint8 3 (AVR copies raw bytes)
+    body = main_body(tmp_path, "p = P(1)\np.set(3)\nprint(p.f)\n", py_parser)
+    loads = [i for i in body if i["$t"] == "lind"]
+    assert loads and all(i["dst"]["type"] != 6 for i in loads)       # 6 is FLOAT

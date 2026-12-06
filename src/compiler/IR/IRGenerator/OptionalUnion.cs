@@ -3072,7 +3072,12 @@ public partial class IRGenerator
     private Val EmitSlotUnionFieldLoad(string arrName, bool isPtr, int off, DataType payloadTy,
         int tagOff, string cls, string field, int slotTotal)
     {
-        Val payload = EmitSlotFieldLoad(arrName, isPtr, off, payloadTy, slotTotal);
+        // The payload holds the live member's raw bytes. When no member is a float it is not a float: loading it
+        // as one made a target with a float register file convert the integer's bits (a uint8 3 read as 4e-45,
+        // printed 0), which the AVR byte-copy hid.
+        var members = ClassUnionMembers(cls, field);
+        DataType loadTy = payloadTy == DataType.FLOAT && !members.Contains("float") ? DataType.UINT32 : payloadTy;
+        Val payload = EmitSlotFieldLoad(arrName, isPtr, off, loadTy, slotTotal);
         Temporary tag = MakeTemp(DataType.UINT8);
         if (isPtr) Emit(new BytearrayLoad(arrName, new Constant(tagOff), tag));
         else Emit(new ArrayLoad(arrName, new Constant(tagOff), tag, DataType.UINT8, slotTotal));
@@ -3172,6 +3177,8 @@ public partial class IRGenerator
     /// array, where the field's address is already a computed pointer.
     private Val EmitSlotUnionFieldLoadAddr(Val addr, DataType payloadTy, string cls, string field)
     {
+        // Raw member bytes, not a float, unless a member is one (see EmitSlotUnionFieldLoad).
+        if (payloadTy == DataType.FLOAT && !ClassUnionMembers(cls, field).Contains("float")) payloadTy = DataType.UINT32;
         Temporary payload = MakeTemp(payloadTy);
         Emit(new LoadIndirect(addr, payload, payloadTy));
         Temporary tagAddr = MakeTemp(FlashPtrType);
