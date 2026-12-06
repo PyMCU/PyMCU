@@ -11840,7 +11840,10 @@ public partial class IRGenerator
         // `p, q = q, p` over instances: an instance is the storage its name owns (`p_v`, `p_f`), so the
         // names cannot be exchanged by rebinding them, and copying only the handles moved nothing.
         if (stmt.Value is TupleExpr instTuple && stmt.StarredIndex < 0 && instTuple.Elements.Count == stmt.Targets.Count
-            && instTuple.Elements.Any(e => e is VariableExpr iv && !string.IsNullOrEmpty(InstanceClassOfName(iv.Name))))
+            && instTuple.Elements.Any(e => e is VariableExpr iv && !string.IsNullOrEmpty(InstanceClassOfName(iv.Name)))
+            // only a real exchange: a target that is also read at ANOTHER position (`x, y = a, b` just aliases)
+            && Enumerable.Range(0, stmt.Targets.Count).Any(k => Enumerable.Range(0, instTuple.Elements.Count)
+                .Any(j => j != k && instTuple.Elements[j] is VariableExpr rv && rv.Name == stmt.Targets[k])))
             throw UserError(
                 $"'{string.Join(", ", stmt.Targets)} = ...' exchanges instances: an instance is the storage its name "
                 + "owns, so the names cannot be swapped and the objects are not moved. Swap the fields one by one, "

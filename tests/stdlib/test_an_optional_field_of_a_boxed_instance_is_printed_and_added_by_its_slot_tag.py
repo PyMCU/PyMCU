@@ -65,3 +65,10 @@ def test_an_exchange_of_instances_is_refused(tmp_path, py_parser):
     proc = run(tmp_path, "p = P(1)\nq = P(2)\np, q = q, p\nprint(p.v)\n", py_parser)
     assert proc.returncode != 0
     assert "exchanges instances" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+def test_binding_two_names_to_two_instances_is_not_an_exchange(tmp_path, py_parser):
+    # `x, y = a, b` only aliases the objects; probe 753_unpack_of_instance_element_aliases_the_object.
+    body = main_body(tmp_path, "a = P(1)\nb = P(2)\nx, y = a, b\nx.set(4)\nprint(a.v, y.v)\n", py_parser)
+    assert body
