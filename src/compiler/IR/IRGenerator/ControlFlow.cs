@@ -207,20 +207,17 @@ public partial class IRGenerator
             return -1;
         }
 
-        // A function-pointer slot always holds a function, and a function is truthy.
-        if (moduleFnDispatch.Count > 0)
+        // A function name, an alias of one or a function-pointer slot is a function, and a function is truthy.
+        if (cond is VariableExpr fnTruth && IsFunctionValuedName(fnTruth))
         {
-            if (cond is VariableExpr slotTruth && DispatchSlotOf(slotTruth.Name) != null)
-            {
-                if (jumpIfTrue) Emit(new Jump(targetLabel));
-                return 2;
-            }
-            if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr slotNot } && DispatchSlotOf(slotNot.Name) != null)
-            {
-                if (jumpIfTrue) return -1;
-                Emit(new Jump(targetLabel));
-                return -1;
-            }
+            if (jumpIfTrue) Emit(new Jump(targetLabel));
+            return 2;
+        }
+        if (cond is UnaryExpr { Op: AstUnOp.Not, Operand: VariableExpr fnNot } && IsFunctionValuedName(fnNot))
+        {
+            if (jumpIfTrue) return -1;
+            Emit(new Jump(targetLabel));
+            return -1;
         }
 
         // `not x` where x is bound to None -- the mirror of the check above: None is

@@ -381,6 +381,16 @@ public partial class IRGenerator
         return functionParams.ContainsKey(fn) ? new FunctionRef(fn) : null;
     }
 
+    /// Whether the name stands for a function (a def, an alias of one, or a function-pointer slot) and not for a
+    /// variable that happens to share its name. Such a name is always truthy.
+    private bool IsFunctionValuedName(VariableExpr v)
+    {
+        if (moduleFnDispatch.Count > 0 && DispatchSlotOf(v.Name) != null) return true;
+        if (ShadowingFrameKey(v.Name) != null || LocalScopeBinds(v.Name)) return false;
+        string fn = ResolveFunctionName(v.Name);
+        return functionParams.ContainsKey(fn) || inlineFunctions.ContainsKey(fn);
+    }
+
     /// `op == inc`, `op != inc`, `op is inc`, `op is not inc` where `op` is a function-pointer slot: the
     /// two code addresses are compared at run time. Null when the comparison is not one.
     private Val? TryEmitFunctionAddressCompare(BinaryExpr expr)
