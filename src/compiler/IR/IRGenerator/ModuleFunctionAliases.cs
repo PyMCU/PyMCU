@@ -153,12 +153,15 @@ public partial class IRGenerator
                 foreach (var inner in TypeInference.WalkStatements(st))
                     if (inner is AssignStmt { Target: VariableExpr iv, Value: VariableExpr isv } && fnNames.Contains(isv.Name))
                         moduleFnAliasesByRuntimeCondition.Add(prefix + iv.Name);
+            // `cb2 = cb` after `cb = h2` binds the same function: an alias of a name bound once to a
+            // function is that function, resolved here so no call has to chase the chain.
             foreach (var st in topLevel)
                 if (st is AssignStmt { Target: VariableExpr tv, Value: VariableExpr sv }
-                    && binds.GetValueOrDefault(tv.Name) == 1 && fnNames.Contains(sv.Name)
+                    && binds.GetValueOrDefault(tv.Name) == 1
+                    && (fnNames.Contains(sv.Name) || aliases.ContainsKey(sv.Name))
                     && !ast.Functions.Any(f => f.Name == tv.Name)
                     && !ast.GlobalStatements.OfType<ClassDef>().Any(c => c.Name == tv.Name))
-                    aliases[tv.Name] = sv.Name;
+                    aliases[tv.Name] = aliases.TryGetValue(sv.Name, out var viaAlias) ? viaAlias : sv.Name;
             if (aliases.Count == 0) continue;
 
             foreach (var fn in AllDefs(ast))

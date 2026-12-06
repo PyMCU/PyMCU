@@ -218,7 +218,11 @@ public partial class IRGenerator
                 || constantVariables.ContainsKey(srcKey);
             if (!srcIsVariable)
             {
-                string resolvedFn = ResolveCallee(fnSrc.Name);
+                // The source may itself be a name bound to a function (`cb2 = cb` after `cb = h2`).
+                string resolvedFn = loopFunctionAliases.TryGetValue(srcKey, out var srcViaAlias)
+                    ? srcViaAlias
+                    : ModuleFnAlias(fnSrc.Name) is { } srcModuleFn && !LocalScopeBinds(fnSrc.Name)
+                        ? srcModuleFn : ResolveCallee(fnSrc.Name);
                 if (functionParams.ContainsKey(resolvedFn) || inlineFunctions.ContainsKey(resolvedFn))
                 {
                     string tgtKey = !string.IsNullOrEmpty(currentInlinePrefix)

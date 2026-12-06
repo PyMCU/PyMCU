@@ -314,6 +314,9 @@ public partial class IRGenerator
                     }
                     string mangledMod = realMod.Replace('.', '_');
                     string modFn = mangledMod + "_" + memC.Member;
+                    // `m.cb()` where m binds `cb = h2` at its top level calls h2 directly, as `cb()` does in m.
+                    if (moduleFnAliases.Count > 0 && moduleFnAliases.TryGetValue(modFn, out var moduleBoundFn))
+                        modFn = moduleBoundFn;
 
                     // A package that only RE-EXPORTS the callee: `pkg/__init__.py` doing
                     // `from pkg.mod import f` compiles f under the DEFINING module, so

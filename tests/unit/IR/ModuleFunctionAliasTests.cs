@@ -118,10 +118,37 @@ public class ModuleFunctionAliasTests
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
-    public void AnAliasOfAnAliasOrACopyOfTheNameIsRefusedNotMisresolved(bool cpython)
+    public void AnAliasOfAnAliasIsTheSameFunction(bool cpython)
     {
-        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "a = h1\nb = a\ndef f():\n    b()\nf()\n"));
-        Assert.ThrowsAny<CompilerError>(() => Gen(cpython, Fns + "cb = h1\nx = cb\nx()\n"));
+        // `b = a` after `a = h1`: both names mean h1, from a function and from the module level.
+        var fromFn = Gen(cpython, Fns + "a = h1\nb = a\ndef f():\n    b()\nf()\n");
+        Assert.Equal(new[] { "h1" }, CalleesOf(fromFn, "f"));
+        var top = Gen(cpython, Fns + "cb = h1\nx = cb\nx()\n");
+        Assert.Contains("h1", CalleesOf(top, "main"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasOfAnAliasRebindingIsStillRefused(bool cpython)
+    {
+        Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+            Fns + "cb = h1\ncb2 = cb\ndef swap():\n    global cb2\n    cb2 = h2\nswap()\ncb2()\n"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AnAliasOfAnAliasOfAnImportedModuleIsCalledThroughTheImport(bool cpython)
+    {
+        const string ma = "def h2():\n    pass\ncb = h2\ncb2 = cb\n";
+        var viaModule = Gen(cpython, "import ma\ndef go():\n    ma.cb2()\ngo()\n", ("ma", ma));
+        Assert.Equal(new[] { "ma_h2" }, CalleesOf(viaModule, "go"));
+        var viaFrom = Gen(cpython, "from ma import cb2\ndef go():\n    cb2()\ngo()\n", ("ma", ma));
+        Assert.Equal(new[] { "ma_h2" }, CalleesOf(viaFrom, "go"));
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void ASingleAliasIsCalledThroughImportMa(bool cpython)
+    {
+        var ir = Gen(cpython, "import ma\ndef go():\n    ma.cb()\ngo()\n", ("ma", "def h2():\n    pass\ncb = h2\n"));
+        Assert.Equal(new[] { "ma_h2" }, CalleesOf(ir, "go"));
     }
 
     [Theory, MemberData(nameof(FrontEnds))]
