@@ -4056,8 +4056,7 @@ public partial class IRGenerator
         List<GuardedOperand> operands,
         List<List<string>> memberNames,
         Func<Expression[], int[], Val?> emitLeaf,
-        Func<string?[], string> raiseMessage,
-        Func<bool, int>? noneLeafResult = null)
+        Func<string?[], string> raiseMessage)
     {
         // Enumerate every member combination, optional operands first so a leaf's
         // check order reads left-to-right the way the operands do.
@@ -4087,18 +4086,7 @@ public partial class IRGenerator
 
             Val? result = null;
             List<string>? leafMembers = null;
-            if (raises && noneLeafResult != null)
-            {
-                bool everyOperandIsNone = Enumerable.Range(0, operands.Count).All(k => memberNames[k][combo[k]] == "None");
-                int noneAnswer = noneLeafResult(everyOperandIsNone);
-                // `==` / `!=` never fault on None: the answer is known without touching the payload.
-                var answer = MakeTemp(DataType.UINT8);
-                Emit(new Copy(new Constant(noneAnswer), answer));
-                result = answer;
-                leafMembers = GuardedLeafMembers(answer);
-                raises = false;
-            }
-            else if (raises)
+if (raises)
             {
                 var names = new string?[operands.Count];
                 for (int k = 0; k < operands.Count; ++k)
@@ -4460,6 +4448,8 @@ public partial class IRGenerator
                 { Line = expr.Line });
         }
 
+        if (isEq) return EmitOptionalEquality(expr, lhs, rhs);
+
         var ops = new List<GuardedOperand> { lhs, rhs };
         var names = new List<List<string>>
         {
@@ -4472,9 +4462,65 @@ public partial class IRGenerator
                 var leafExpr = new BinaryExpr(exprs[0], expr.Op, exprs[1]) { Line = expr.Line };
                 return VisitExpression(leafExpr);
             },
-            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!),
-            // None == None is True, None == any number is False, and != is the opposite: no fault.
-            noneLeafResult: isEq ? (allNone => (allNone ? 1 : 0) ^ (expr.Op == AstBinOp.NotEqual ? 1 : 0)) : null);
+            raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!));
+    }
+
+    /// <summary>
+    /// `a == b` / `a != b` with a live Optional on either side. None equals only None, so the answer for
+    /// a None operand comes from the tags alone and only a payload pair is compared, at the payloads' own
+    /// width: the None test is a compare against the None member's index, which a member the list grows
+    /// by later (an inferred name stored a wider number in a loop) cannot move. The result is one plain
+    /// byte, 0 or 1, whatever width the payload compare produced.
+    /// </summary>
+    private Val EmitOptionalEquality(BinaryExpr expr, GuardedOperand lhs, GuardedOperand rhs)
+    {
+        bool ne = expr.Op == AstBinOp.NotEqual;
+        var result = MakeTemp(DataType.UINT8);
+        string done = MakeLabel();
+        string bothPayload = MakeLabel();
+
+        Expression Leaf(GuardedOperand op, List<string> marked)
+        {
+            if (op.Tag == null)
+                return op.Evaluated != null
+                    ? new PreEvaluatedExpr(op.Evaluated, null) { Line = op.Ast.Line } : op.Ast;
+            int mi = Enumerable.Range(0, op.Members!.Count).First(i => i != NoneIndex(op.Members));
+            if (op.Key != null) { narrowedOptionals[op.Key] = mi; marked.Add(op.Key); }
+            return op.FromAst
+                ? op.Ast
+                : new PreEvaluatedExpr(MemberRead(op.Payload!, mi, op.Members), null) { Line = op.Ast.Line };
+        }
+
+        void Answer(int value) { Emit(new Copy(new Constant(value), result)); Emit(new Jump(done)); }
+
+        if (lhs.IsOptional && rhs.IsOptional)
+        {
+            string leftPayload = MakeLabel();
+            Emit(new JumpIfNotEqual(lhs.Tag!, new Constant(NoneIndex(lhs.Members!)), leftPayload));
+            // Left is None: equal exactly when the right is None too.
+            var rightNone = MakeTemp(DataType.UINT8);
+            Emit(new Binary(ne ? BinaryOp.NotEqual : BinaryOp.Equal, rhs.Tag!, new Constant(NoneIndex(rhs.Members!)), rightNone));
+            Emit(new Copy(rightNone, result));
+            Emit(new Jump(done));
+            Emit(new Label(leftPayload));
+            Emit(new JumpIfNotEqual(rhs.Tag!, new Constant(NoneIndex(rhs.Members!)), bothPayload));
+            Answer(ne ? 1 : 0);
+        }
+        else
+        {
+            var opt = lhs.IsOptional ? lhs : rhs;
+            Emit(new JumpIfNotEqual(opt.Tag!, new Constant(NoneIndex(opt.Members!)), bothPayload));
+            Answer(ne ? 1 : 0);
+        }
+
+        Emit(new Label(bothPayload));
+        var marks = new List<string>();
+        var leafExpr = new BinaryExpr(Leaf(lhs, marks), expr.Op, Leaf(rhs, marks)) { Line = expr.Line };
+        Val compared = VisitExpression(leafExpr);
+        foreach (var k in marks) narrowedOptionals.Remove(k);
+        Emit(new Copy(compared, result));
+        Emit(new Label(done));
+        return result;
     }
 
     /// <summary>
