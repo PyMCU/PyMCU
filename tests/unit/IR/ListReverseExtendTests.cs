@@ -85,4 +85,27 @@ public class ListReverseExtendTests
             Assert.Contains("runs in a different context than where", ex.Message);
         }
     }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AListDeclaredAndExtendedInTheSameRunTimeIterationStillCompiles(bool cpython)
+    {
+        // The list is fresh on every pass, so one compile-time size bump per pass is exact.
+        Gen(cpython, "def main():\n    for i in range(PORTB.value):\n        L = [1, 2]\n        L.extend([3])\n"
+            + "        PORTB.value = len(L)\nmain()\n");
+        Gen(cpython, "def main():\n    while PORTB.value:\n        L = [1, 2]\n        L.extend([3])\n"
+            + "        PORTB.value = len(L)\nmain()\n");
+        Gen(cpython, "def main():\n    if PORTB.value:\n        L = [1, 2]\n        L.extend([3])\n"
+            + "        PORTB.value = len(L)\nmain()\n");
+    }
+
+    [Theory, MemberData(nameof(FrontEnds))]
+    public void AListBoundOutsideTheRunTimeLoopIsStillRefused(bool cpython)
+    {
+        foreach (var loop in new[] { "for i in range(PORTB.value):", "while PORTB.value:" })
+        {
+            var ex = Assert.ThrowsAny<CompilerError>(() => Gen(cpython,
+                "def main():\n    L = [1, 2]\n    " + loop + "\n        L.extend([3])\n    PORTB.value = len(L)\nmain()\n"));
+            Assert.Contains("runs in a different context than where", ex.Message);
+        }
+    }
 }

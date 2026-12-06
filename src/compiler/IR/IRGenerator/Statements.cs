@@ -1378,6 +1378,12 @@ public partial class IRGenerator
         if (stmt is AssignStmt assign)
         {
             VisitAssign(assign);
+            // A list bound here is fresh each time this statement runs: remember the run-time branch
+            // (an `if` arm, a loop body) it was bound in, so an extend() in the same one is the
+            // declaration's own and only an extend from outside it is refused.
+            if (assign.Target is VariableExpr listTgt && assign.Value is ListExpr
+                && ResolveBufferKey(listTgt) is { } listKey)
+                bufferDeclBranchTokens[listKey] = new List<int>(_runtimeBranchTokens);
             return;
         }
 
