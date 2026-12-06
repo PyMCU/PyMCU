@@ -413,6 +413,10 @@ public partial class IRGenerator
                 || InstanceStorageName(binExpr.Right) != null)
                 return 0;
 
+            // A name known to be None on either side makes the comparison the test of the other side.
+            if (NoneValuedNameComparedForEquality(binExpr) != null)
+                return 0;
+
             // `x == 0` / `x != 0` where x is a live Optional: None is never equal to a number and
             // there is no fault, so the value path decides on the tag before it reads the payload.
             if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual

@@ -3736,6 +3736,21 @@ public partial class IRGenerator
         _ => false,
     };
 
+    /// `a == b` / `a != b` where one operand is a NAME the compiler knows is None: None equals only None, so
+    /// the comparison is the test `other == None` / `other != None` (a tag read, a fold, or a compile-time
+    /// answer). Without this the other operand's payload was compared with the None name's, which holds
+    /// whatever the slot was last given. Returns the rewritten expression, or null.
+    private BinaryExpr? NoneValuedNameComparedForEquality(BinaryExpr expr)
+    {
+        if (expr.Op is not (AstBinOp.Equal or AstBinOp.NotEqual)
+            || expr.Left is NoneLiteral || expr.Right is NoneLiteral) return null;
+        bool leftNone = expr.Left is VariableExpr && IsNoneValued(expr.Left);
+        bool rightNone = expr.Right is VariableExpr && IsNoneValued(expr.Right);
+        if (!leftNone && !rightNone) return null;
+        var other = leftNone ? expr.Right : expr.Left;
+        return new BinaryExpr(other, expr.Op, new NoneLiteral { Line = expr.Line }) { Line = expr.Line, Column = expr.Column };
+    }
+
     /// RFC 0009 section 5: `v is None` on a live optional is a tag compare -- the tag
     /// byte against the None member index (always the last). A name provably None or
     /// provably narrowed keeps the compile-time answer the caller's fold gives.

@@ -1542,6 +1542,8 @@ public partial class IRGenerator
         // RFC 0009: `v is None` on a live runtime optional reads the tag byte. The
         // fold below only knows compile-time None and would answer FALSE for a name
         // whose tag says otherwise at run time -- the silent miscompile this exists for.
+        if (NoneValuedNameComparedForEquality(expr) is { } nameIsNone)
+            return VisitExpression(nameIsNone);
         if (TryEmitOptionalNoneTest(expr) is { } noneTest)
             return noneTest;
 
