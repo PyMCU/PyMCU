@@ -201,6 +201,8 @@ public class IndexExpr : Expression
 public class ListExpr : Expression
 {
     public List<Expression> Elements { get; }
+    /// The list is the decoded payload of a `b"..."` literal: it prints as `b'..'`, not `[..]`.
+    public bool IsBytes { get; init; }
     public ListExpr(List<Expression> elements) => Elements = elements;
 }
 

@@ -455,7 +455,7 @@ public static class PythonAstReader
             {
                 var elements = new List<Expression>();
                 foreach (var x in e.GetProperty("elements").EnumerateArray()) elements.Add(ReadExpr(x)!);
-                return Located(new ListExpr(elements), e);
+                return Located(new ListExpr(elements) { IsBytes = e.TryGetProperty("bytes", out var isBytes) && isBytes.GetBoolean() }, e);
             }
             case "Tuple":
             {

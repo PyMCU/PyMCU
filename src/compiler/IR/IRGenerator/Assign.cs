@@ -1183,7 +1183,7 @@ public partial class IRGenerator
                 elemExprs = repeated;
             }
             if (elemExprs != null && TryVisitCtListAssign(listTarget, elemExprs,
-                keepTupleMark: stmt.Value is TupleExpr)) return;
+                keepTupleMark: stmt.Value is TupleExpr, isBytes: stmt.Value is ListExpr { IsBytes: true })) return;
 
             // `[e for v in xs if c]` over a runtime heap list, or `[e] * n`
             // with a runtime count: no compile-time element list exists, but a
@@ -5438,6 +5438,9 @@ public partial class IRGenerator
     /// The arrays declared with a list literal (`xs: uint8[3] = [1, 2, 3]`, or the module list a write promoted
     /// to one): CPython prints them as a list, where a bytearray prints `bytearray(b'..')`.
     private readonly HashSet<string> listInitialisedArrays = new();
+
+    /// The arrays bound to a `b"..."` literal: they print as `b'..'`.
+    private readonly HashSet<string> bytesBoundArrays = new();
 
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
@@ -10778,7 +10781,7 @@ public partial class IRGenerator
     /// subscript stores into the same slots the initialisers wrote.
     /// </summary>
     private bool TryVisitCtListAssign(VariableExpr target, List<Expression> elemExprs,
-                                      List<DataType>? elemTypes = null, bool keepTupleMark = false)
+                                      List<DataType>? elemTypes = null, bool keepTupleMark = false, bool isBytes = false)
     {
         string qualified = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + target.Name
@@ -10895,6 +10898,7 @@ public partial class IRGenerator
             literalSequenceArrays.Remove(qualified);
             literalSeqElemKinds.Remove(qualified);
         }
+        if (isBytes) bytesBoundArrays.Add(qualified); else bytesBoundArrays.Remove(qualified);
         constSequenceBindings.Remove(qualified);
         if (allConst && !useSram && !writtenList)
             constSequenceBindings[qualified] =

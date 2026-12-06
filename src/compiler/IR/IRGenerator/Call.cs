@@ -11626,7 +11626,7 @@ public partial class IRGenerator
     // the CPython repr, one uart_write_byte_repr call per byte at compile-time-known
     // indices. Returns false (caller falls back) when the size is not statically
     // known or the target stdlib has no repr helper.
-    private bool TryEmitByteArrayReprArg(string writeStrFn, Expression arg)
+    private bool TryEmitByteArrayReprArg(string writeStrFn, Expression arg, bool asBytes = false)
     {
         List<int>? indices = null;
         Expression? target = null;
@@ -11665,7 +11665,7 @@ public partial class IRGenerator
         string? reprFn = ResolveByteReprFn();
         if (reprFn == null) return false;
 
-        EmitStreamStr(writeStrFn, "bytearray(b'");
+        EmitStreamStr(writeStrFn, asBytes ? "b'" : "bytearray(b'");
         foreach (int i in indices)
         {
             Val b = VisitExpression(new IndexExpr(target, new IntegerLiteral(i)));
@@ -11674,7 +11674,7 @@ public partial class IRGenerator
             Emit(new Call(reprFn, new List<Val> { tmp }, tmp));
         }
 
-        EmitStreamStr(writeStrFn, "')");
+        EmitStreamStr(writeStrFn, asBytes ? "'" : "')");
         return true;
     }
 
@@ -13057,6 +13057,9 @@ public partial class IRGenerator
             // `v = [GPIOR0.value + 1, ...]; print(v)` printed `0`. Ahead of
             // ModuleConstListValues: an all-constant literal resolves there too, and its
             // path writes tuple brackets for a LIST.
+            if (arg is VariableExpr bytesName && ResolveArrayVar(bytesName.Name) is { } bytesArr
+                && bytesBoundArrays.Contains(bytesArr.Name) && TryEmitByteArrayReprArg(writeStrFn, arg, asBytes: true))
+                return;
             if (arg is VariableExpr litSeqName && ResolveArrayVar(litSeqName.Name) is { } litSeq
                 && TryEmitLiteralSequenceRepr(writeStrFn, litSeq.Name,
                        tupleBoundNames.Contains(litSeq.Name) || IsTupleBound(litSeqName.Name), EmitPrintArg))
