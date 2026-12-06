@@ -4042,7 +4042,7 @@ public partial class IRGenerator
         List<List<string>> memberNames,
         Func<Expression[], int[], Val?> emitLeaf,
         Func<string?[], string> raiseMessage,
-        int? noneLeafResult = null)
+        Func<bool, int>? noneLeafResult = null)
     {
         // Enumerate every member combination, optional operands first so a leaf's
         // check order reads left-to-right the way the operands do.
@@ -4072,8 +4072,10 @@ public partial class IRGenerator
 
             Val? result = null;
             List<string>? leafMembers = null;
-            if (raises && noneLeafResult is { } noneAnswer)
+            if (raises && noneLeafResult != null)
             {
+                bool everyOperandIsNone = Enumerable.Range(0, operands.Count).All(k => memberNames[k][combo[k]] == "None");
+                int noneAnswer = noneLeafResult(everyOperandIsNone);
                 // `==` / `!=` never fault on None: the answer is known without touching the payload.
                 var answer = MakeTemp(DataType.UINT8);
                 Emit(new Copy(new Constant(noneAnswer), answer));
@@ -4406,7 +4408,7 @@ public partial class IRGenerator
             or AstBinOp.Div or AstBinOp.FloorDiv or AstBinOp.Mod or AstBinOp.Pow;
         bool isCmp = expr.Op is AstBinOp.Less or AstBinOp.LessEq
             or AstBinOp.Greater or AstBinOp.GreaterEq;
-        // `x == 0` / `x != 0` on a live optional module global: None is never equal to a number, no fault.
+        // `x == 0` / `x != 0` on a live Optional: None is never equal to a number, no fault.
         bool isEq = expr.Op is AstBinOp.Equal or AstBinOp.NotEqual;
         if (!isArith && !isCmp && !isEq) return null;
         if (!CouldBeGuardedOperand(expr.Left) && !CouldBeGuardedOperand(expr.Right))
@@ -4432,10 +4434,8 @@ public partial class IRGenerator
         }
 
         // Two live Optionals compared with each other keep their refusal: None == None is True.
-        // Only for an optional module global: an Optional local keeps its refusal (oracle probe 406
-        // pins `pos != last` as one, and a comparison of two Optionals is not decided here either).
-        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone || (lhs.IsOptional && rhs.IsOptional)
-                     || !IsTaggedGlobalKey(lhs.IsOptional ? lhs.Key : rhs.Key)))
+        // A provably-None operand is the `is None` shape, decided elsewhere.
+        if (isEq && (lhs.AlwaysNone || rhs.AlwaysNone))
         {
             if (lhs.Evaluated == null && rhs.Evaluated == null) return null;
             return VisitExpression(new BinaryExpr(
@@ -4458,7 +4458,8 @@ public partial class IRGenerator
                 return VisitExpression(leafExpr);
             },
             raiseMessage: n => GuardedBinaryMessage(expr.Op, n[0]!, n[1]!),
-            noneLeafResult: isEq ? (expr.Op == AstBinOp.NotEqual ? 1 : 0) : null);
+            // None == None is True, None == any number is False, and != is the opposite: no fault.
+            noneLeafResult: isEq ? (allNone => (allNone ? 1 : 0) ^ (expr.Op == AstBinOp.NotEqual ? 1 : 0)) : null);
     }
 
     /// <summary>

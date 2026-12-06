@@ -413,11 +413,11 @@ public partial class IRGenerator
                 || InstanceStorageName(binExpr.Right) != null)
                 return 0;
 
-            // `x == 0` / `x != 0` where x is a live optional module global: None is never equal to a number and
+            // `x == 0` / `x != 0` where x is a live Optional: None is never equal to a number and
             // there is no fault, so the value path decides on the tag before it reads the payload.
             if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual
                 && binExpr.Left is not NoneLiteral && binExpr.Right is not NoneLiteral
-                && (IsTaggedGlobalKey(LiveOptionalTag(binExpr.Left)?.key) || IsTaggedGlobalKey(LiveOptionalTag(binExpr.Right)?.key)))
+                && (LiveOptionalTag(binExpr.Left) != null || LiveOptionalTag(binExpr.Right) != null))
                 return 0;
 
             RejectBareRegisterOperands(binExpr);

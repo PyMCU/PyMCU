@@ -217,12 +217,26 @@ public class OptionalPrintTests
     }
 
     [Fact]
-    public void AComparisonOtherThanIsNone_KeepsTheRefusal()
+    public void AnEqualityWithANumber_IsDecidedFromTheTag()
     {
-        Refusal(ReadFn +
+        // `r == 5` never faults on None in CPython (None == 5 is False), so it compiles: the tag
+        // decides the None case and only a payload tag compares the payload.
+        var main = Main(ReadFn +
             "def main():\n" +
             "    r = read(GPIOR0.value)\n" +
-            "    print(r == 5)\n").Should().Contain("may be None here");
+            "    print(r == 5)\n");
+        main.Body.Any(i => i is JumpIfNotEqual or JumpIfEqual).Should().BeTrue();
+        main.Body.Any(i => i is SignalError).Should().BeFalse("equality raises nothing on None");
+    }
+
+    [Fact]
+    public void AnOrderingComparison_StillRaisesOnNone()
+    {
+        Main(ReadFn +
+            "def main():\n" +
+            "    r = read(GPIOR0.value)\n" +
+            "    print(r < 5)\n").Body.Any(i => i is SignalError
+                or Call { FunctionName: "__pymcu_unhandled_exn" or "__pymcu_raise" }).Should().BeTrue();
     }
 
     [Fact]
