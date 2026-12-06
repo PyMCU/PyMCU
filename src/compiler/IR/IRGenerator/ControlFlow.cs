@@ -443,6 +443,13 @@ public partial class IRGenerator
                 && (LiveOptionalTag(binExpr.Left) != null || LiveOptionalTag(binExpr.Right) != null))
                 return 0;
 
+            // A name bound to None against a run-time value: None equals nothing but None, and the value
+            // path decides it (from the other side's tag when that is an Optional). Read here, the None
+            // name's slot is never written and the comparison answered whatever that slot happened to hold.
+            if (binExpr.Op is Frontend.BinaryOp.Equal or Frontend.BinaryOp.NotEqual
+                && IsNoneValued(binExpr.Left) != IsNoneValued(binExpr.Right))
+                return 0;
+
             RejectBareRegisterOperands(binExpr);
 
             // `if s == "running":` where s holds one of several texts. Interning gives equal
