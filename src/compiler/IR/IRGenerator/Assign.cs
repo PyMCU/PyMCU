@@ -276,6 +276,17 @@ public partial class IRGenerator
                             + "and pass the function, or take its address with funcref().", fnTgt);
 
                     ForgetBindingFacts(fnTgt.Name);
+                    // The name no longer holds None: `cb = None` then `cb = f` leaves `cb is None` False.
+                    noneValuedNames.Remove(tgtKey);
+                    noneValuedNames.Remove(fnTgt.Name);
+                    noneValuedNames.Remove("main." + fnTgt.Name);
+                    // ... and it is no run-time Optional any more: the tag the None binding gave it is stale.
+                    foreach (var staleKey in new[] { tgtKey, fnTgt.Name, "main." + fnTgt.Name })
+                    {
+                        optionalTagSlots.Remove(staleKey);
+                        optionalMembersByName.Remove(staleKey);
+                        narrowedOptionals.Remove(staleKey);
+                    }
                     loopFunctionAliases[tgtKey] = resolvedFn;
                     MarkBound(tgtKey);
                     return;

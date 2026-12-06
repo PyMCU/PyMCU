@@ -115,3 +115,11 @@ def test_a_global_none_assigned_a_function_from_a_def_is_refused(tmp_path, py_pa
                py_parser)
     assert proc.returncode != 0
     assert "bound to None at the top level" in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("scope", ["module", "function"])
+def test_a_name_rebound_from_none_to_a_function_is_no_longer_none(tmp_path, py_parser, scope):
+    inner = "cb = None\nGPIOR0.value = cb is None\ncb = f\nGPIOR0.value = cb is None\nGPIOR0.value = cb is not None\nGPIOR0.value = cb and 5\n"
+    body = inner if scope == "module" else "def main():\n" + "".join("    " + l + "\n" for l in inner.splitlines()) + "main()\n"
+    assert stored_constants(tmp_path, body, py_parser) == [1, 0, 1, 5]
