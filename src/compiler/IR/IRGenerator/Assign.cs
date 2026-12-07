@@ -3872,6 +3872,8 @@ public partial class IRGenerator
             // handle, and `q.v = 5` wrote a field of nothing.
             if (memExpr2.Object is VariableExpr handleRecv && objVal is Variable handleVar && baseName == handleVar.Name
                 && !instanceClasses.ContainsKey(baseName) && string.IsNullOrEmpty(InstanceClassOfName(handleRecv.Name))
+                && !variableAliases.ContainsKey(baseName) && !producedInstanceClasses.ContainsKey(baseName)
+                && !maybeInstanceClasses.ContainsKey(baseName)
                 && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
                 && !loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(handleRecv.Name))
                 && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)

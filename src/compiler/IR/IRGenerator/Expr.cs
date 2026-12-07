@@ -6960,8 +6960,9 @@ public partial class IRGenerator
             // with a declared type answers; an unknown one says nothing and no element is dropped.
             var t = v switch
             {
-                Variable vv => variableTypes.TryGetValue(vv.Name, out var dt) && dt != DataType.UNKNOWN && dt == vv.Type
-                    ? dt : DataType.UNKNOWN,
+                Variable vv => (variableTypes.TryGetValue(vv.Name, out var dt) ? dt
+                                : mutableGlobals.TryGetValue(vv.Name, out var gt) ? gt : DataType.UNKNOWN) is var known
+                               && known != DataType.UNKNOWN && known == vv.Type ? known : DataType.UNKNOWN,
                 Temporary tt => tt.Type,
                 _ => DataType.UNKNOWN,
             };
@@ -7005,8 +7006,9 @@ public partial class IRGenerator
             elems = elems.Select(e => e is not Constant && Narrow(e) ? Widen(e) : e).ToList();
         }
 
-        // The element goes on the left, the needle on the right: the AVR backend compares a constant on the LEFT of
-        // a 32-bit variable at the constant's own width, so 65534 matched an int16 element holding -2.
+        // A constant goes on the RIGHT of every compare: the AVR backend takes the width of a compare from a constant
+        // on its left, so `-128 != q` with q = -129 (an int16 variable) compared one byte and found 127 equal.
+        // The needle is the right operand against a run-time element, because the optimizer may turn it into a constant.
         static DataType? Type32(Val v) => v switch
         {
             Variable vv => vv.Type, Temporary tt => tt.Type, _ => null,
@@ -7019,44 +7021,36 @@ public partial class IRGenerator
                 return te == DataType.INT32 ? e : lhs;
             return null;
         }
-        Temporary EmitCompare(Val e, bool notEqual)
+        Temporary EmitCompare(Val e)
         {
             Temporary c = MakeTemp(DataType.UINT8);
-            Emit(new Binary(notEqual ? PyMCU.IR.BinaryOp.NotEqual : PyMCU.IR.BinaryOp.Equal, e, lhs, c));
+            if (e is Constant) Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, e, c));
+            else Emit(new Binary(PyMCU.IR.BinaryOp.Equal, e, lhs, c));
             if (MixedSignedSide(e) is not { } signedSide) return c;
             Temporary r = MakeTemp(DataType.UINT8);
             string done = MakeLabel();
             Emit(new Copy(c, r));
-            Emit(notEqual ? new JumpIfNotZero(c, done) : new JumpIfZero(c, done));
-            Emit(new Binary(notEqual ? PyMCU.IR.BinaryOp.LessThan : PyMCU.IR.BinaryOp.GreaterEqual,
-                signedSide, new Constant(0), r));
+            Emit(new JumpIfZero(c, done));
+            Emit(new Binary(PyMCU.IR.BinaryOp.GreaterEqual, signedSide, new Constant(0), r));
             Emit(new Label(done));
             return r;
         }
+        // `in` is the chain; `not in` is its negation, derived here and nowhere else.
         Temporary result = MakeTemp(DataType.UINT8);
+        Emit(new Copy(EmitCompare(elems[0]), result));
+        for (int i = 1; i < elems.Count; ++i)
+        {
+            Temporary ci = EmitCompare(elems[i]);
+            string endLbl = MakeLabel();
+            Emit(new JumpIfNotZero(result, endLbl));
+            Emit(new Copy(ci, result));
+            Emit(new Label(endLbl));
+        }
         if (negate)
         {
-            Emit(new Copy(EmitCompare(elems[0], true), result));
-            for (int i = 1; i < elems.Count; ++i)
-            {
-                Temporary ci = EmitCompare(elems[i], true);
-                string endLbl = MakeLabel();
-                Emit(new JumpIfZero(result, endLbl));
-                Emit(new Copy(ci, result));
-                Emit(new Label(endLbl));
-            }
-        }
-        else
-        {
-            Emit(new Copy(EmitCompare(elems[0], false), result));
-            for (int i = 1; i < elems.Count; ++i)
-            {
-                Temporary ci = EmitCompare(elems[i], false);
-                string endLbl = MakeLabel();
-                Emit(new JumpIfNotZero(result, endLbl));
-                Emit(new Copy(ci, result));
-                Emit(new Label(endLbl));
-            }
+            Temporary notIn = MakeTemp(DataType.UINT8);
+            Emit(new Binary(PyMCU.IR.BinaryOp.Equal, result, new Constant(0), notIn));
+            return notIn;
         }
 
         return result;
@@ -8174,6 +8168,8 @@ public partial class IRGenerator
             // A NAME bound from a call that returned an instance (`q = ident(p)`) is only the handle: it has no class
             // here and no fields under its own name, so `q.v` read a slot nothing wrote (0) and `q.v = 5` was lost.
             if (objVal is Variable recvVar && baseName == recvVar.Name && !instanceClasses.ContainsKey(baseName)
+                && !variableAliases.ContainsKey(baseName) && !producedInstanceClasses.ContainsKey(baseName)
+                && !maybeInstanceClasses.ContainsKey(baseName)
                 && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
                 && expr.Object is VariableExpr handleName
                 && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)
