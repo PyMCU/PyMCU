@@ -7932,6 +7932,15 @@ public partial class IRGenerator
             ? currentInlinePrefix + stmt.Name
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + stmt.Name : stmt.Name);
         variableTypes[q2] = dt;
+        // The module-level name is also a global slot (the scan sized it from its first literal): a later plain
+        // `q = 2` stores through that slot, so it has to be as wide as the declaration, or the store was a byte
+        // into a name declared int32 (the verifier's "written at UINT8 but used at INT32").
+        if (AtModuleLevelScope && string.IsNullOrEmpty(currentInlinePrefix)
+            && mutableGlobals.TryGetValue(currentModulePrefix + stmt.Name, out var scannedSlot)
+            && scannedSlot is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32
+            && dt is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32
+            && dt != scannedSlot)
+            mutableGlobals[currentModulePrefix + stmt.Name] = dt;
         // A declared union knows its member list before the initializer's copy runs,
         // so the payload store can pick the member's width rather than the slot's.
         if (stmt.UnionMembers != null)

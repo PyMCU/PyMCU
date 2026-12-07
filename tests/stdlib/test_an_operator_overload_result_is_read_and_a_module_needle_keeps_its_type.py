@@ -75,3 +75,24 @@ def test_not_in_is_the_negation_of_the_in_chain_and_constants_are_on_the_right(t
     compares = [i for i in main if i["$t"] == "binary" and i["op"] in (7, 8)]
     assert not any(i["op"] == 8 and i["src2"].get("value") != 0 for i in compares)      # no NotEqual chain
     assert not any(i["src1"]["$t"] == "const" and i["src2"].get("name") == "q" for i in compares)
+
+
+@pytest.mark.parametrize("py_parser", FRONTENDS)
+@pytest.mark.parametrize("decl", ["int16", "int32", "uint16"])
+def test_a_module_name_reassigned_after_its_declaration_keeps_the_declared_width(tmp_path, py_parser, decl):
+    # `q: int32 = 258` then `q = 2` stored through the scan's byte-wide slot: the verifier said
+    # "'q' is written at UINT8 but used at INT32"
+    src = ("from pymcu.types import int16, int32, uint16\nfrom pymcu.hal.console import print\n"
+           f"q: {decl} = 258\nprint(q)\nq = 2\nprint(q)\nq = 3\nprint(q)\n")
+    (tmp_path / "main.py").write_text(src)
+    env = dict(os.environ, PYMCU_VERIFY_IR="1")
+    if py_parser:
+        env["PYMCU_PY_PARSER"] = "1"
+    else:
+        env.pop("PYMCU_PY_PARSER", None)
+    proc = subprocess.run(
+        [str(PYMCUC), str(tmp_path / "main.py"), "--target", "atmega328p", "--freq", "16000000",
+         "-I", str(tmp_path), "-I", str(STDLIB), "--emit-ir", str(tmp_path / "o.mir")],
+        capture_output=True, text=True, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ir-verify" not in proc.stdout + proc.stderr
