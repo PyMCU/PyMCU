@@ -411,6 +411,8 @@ public partial class IRGenerator
                && !string.IsNullOrEmpty(next) && seen.Add(next))
             origin = next;
         variableAliases[dst] = origin;
+        loopVarAliasKeys.Add(dst);
+        loopInstanceAliases.Add(dst);
         if (instanceClasses.TryGetValue(origin, out var cls) && cls != null)
             instanceClasses[dst] = cls;
         else if (instanceClasses.TryGetValue(src, out cls) && cls != null)
@@ -426,6 +428,13 @@ public partial class IRGenerator
     /// </summary>
     private void BindInstanceForIteration(string src, string dst)
     {
+        // The loop variable IS the element (a reference, as in Python): a store through it, a mutating
+        // method and a read after the loop all reach the element. A field copy made the writes vanish.
+        if (instanceClasses.ContainsKey(src))
+        {
+            BindLoopVarToInstance(src, dst);
+            return;
+        }
         // The stale marks of the binding dst replaces die first (same rebind rule as
         // BindLoopVarToInstance): an earlier scalar fold or an earlier class on the
         // name must not describe this iteration's instance.
@@ -444,6 +453,23 @@ public partial class IRGenerator
             {
                 DataType dt = DataTypeExtensions.StringToDataType(type);
                 variableTypes[to] = dt;
+                // An Optional field is a payload plus its `$tag` byte. The copy carries the tag, and the
+                // payload only when the tag says there is one: a None field has no payload to read, and
+                // reading its slot (never written) was a read-never-written the verifier rightly flags.
+                if (EnsureUnionField(from, cls, field, out var fieldMembers))
+                {
+                    EnsureUnionField(to, cls, field, out _);
+                    variableTypes[to + "$tag"] = DataType.UINT8;
+                    var fromTag = new Variable(from + "$tag", DataType.UINT8);
+                    string noPayload = MakeLabel();
+                    if (NoneIndex(fieldMembers) >= 0)
+                        Emit(new JumpIfEqual(fromTag, new Constant(NoneIndex(fieldMembers)), noPayload));
+                    variableTypes[to] = variableTypes.TryGetValue(from, out var pdt) ? pdt : dt;
+                    Emit(new Copy(new Variable(from, variableTypes[to]), new Variable(to, variableTypes[to])));
+                    Emit(new Label(noPayload));
+                    Emit(new Copy(fromTag, new Variable(to + "$tag", DataType.UINT8)));
+                    continue;
+                }
                 Emit(new Copy(new Variable(from, dt), new Variable(to, dt)));
             }
         }
@@ -604,7 +630,9 @@ public partial class IRGenerator
         Note(instanceClasses.Keys); Note(slotInstances.Keys); Note(constSequenceBindings.Keys);
         Note(dictLiteralBindings.Keys); Note(setLiteralBindings.Keys); Note(listLiteralParams.Keys);
         Note(arrayLiteralElements.Keys); Note(namedTupleElements.Keys); Note(instanceArrayClass.Keys);
-        Note(noneValuedNames); Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
+        // noneValuedNames stays out: a name bound to None has no storage at all, so a read of its slot is a bug
+        // the verifier must see, not a placeholder read.
+        Note(constantVariables.Keys); Note(constantAddressVariables.Keys);
         Note(floatConstantVariables.Keys); Note(localConstantValues.Keys);
         Note(strConstantVariables.Keys); Note(runtimeStrVars.Keys); Note(bufferLogicalLen.Keys);
         Note(multiStrVariables.Keys); Note(multiStrCandidates.Keys);

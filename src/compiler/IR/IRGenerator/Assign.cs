@@ -58,6 +58,23 @@ public partial class IRGenerator
                 : (!string.IsNullOrEmpty(currentFunction)
                     ? currentFunction + "." + bindTgt.Name
                     : bindTgt.Name);
+            // The loop variable of a loop over instances is the element; binding the NAME to something else
+            // ends that, and only attribute stores go through to the element. The new value is built into the
+            // name's own storage, so it must not find the element's through the alias.
+            // A name rebound after a loop that left early is an ordinary name again (the RHS is lowered first, so a
+            // read of the old loop variable in it was already refused).
+            if (loopVarLeftEarly.Count > 0 && !ReadsName(stmt.Value, bindTgt.Name))
+                foreach (string earlyKey in new[] { bindKey, "main." + bindTgt.Name, bindTgt.Name })
+                    loopVarLeftEarly.Remove(earlyKey);
+            foreach (string loopKey in new[] { bindKey, "main." + bindTgt.Name, bindTgt.Name }.Distinct())
+                if (loopVarAliasKeys.Contains(loopKey) && variableAliases.ContainsKey(loopKey))
+                {
+                    if (ReadsName(stmt.Value, bindTgt.Name))
+                        throw UserError(
+                            $"'{bindTgt.Name}' is the loop variable of a loop over instances, so it is the element itself; "
+                            + "rebinding it from its own value is not supported. Bind the new value to another name.", stmt);
+                    ForgetInstanceFacts(loopKey);
+                }
             string bindBookKey = KeyDecidedByPass("AssignTarget", bindTgt.Name,
                 () => BookkeepingKey(bindTgt.Name, bindKey));
             MarkBound(bindKey, bindBookKey);
@@ -259,6 +276,17 @@ public partial class IRGenerator
                             + "and pass the function, or take its address with funcref().", fnTgt);
 
                     ForgetBindingFacts(fnTgt.Name);
+                    // The name no longer holds None: `cb = None` then `cb = f` leaves `cb is None` False.
+                    noneValuedNames.Remove(tgtKey);
+                    noneValuedNames.Remove(fnTgt.Name);
+                    noneValuedNames.Remove("main." + fnTgt.Name);
+                    // ... and it is no run-time Optional any more: the tag the None binding gave it is stale.
+                    foreach (var staleKey in new[] { tgtKey, fnTgt.Name, "main." + fnTgt.Name })
+                    {
+                        optionalTagSlots.Remove(staleKey);
+                        optionalMembersByName.Remove(staleKey);
+                        narrowedOptionals.Remove(staleKey);
+                    }
                     loopFunctionAliases[tgtKey] = resolvedFn;
                     MarkBound(tgtKey);
                     return;
@@ -1183,7 +1211,7 @@ public partial class IRGenerator
                 elemExprs = repeated;
             }
             if (elemExprs != null && TryVisitCtListAssign(listTarget, elemExprs,
-                keepTupleMark: stmt.Value is TupleExpr)) return;
+                keepTupleMark: stmt.Value is TupleExpr, isBytes: stmt.Value is ListExpr { IsBytes: true })) return;
 
             // `[e for v in xs if c]` over a runtime heap list, or `[e] * n`
             // with a runtime count: no compile-time element list exists, but a
@@ -1792,14 +1820,17 @@ public partial class IRGenerator
         // Snapshot current field values (flattened/aliased) before we repoint the instance.
         // A union field reads as a tagged val -- payload var plus its `$tag` -- and the
         // slot keeps both: payload at the payload width, then the tag byte beside it.
-        var fieldVals = new List<(string Field, int Off, DataType Ty, int TagOff, Val V)>();
+        var fieldVals = new List<(string Field, int Off, DataType Ty, int TagOff, Val V, Expression? Src)>();
         int off = 0;
         foreach (var (field, type, _) in layout)
         {
             DataType dt = SlotFieldPayloadType(cls, field, type);
-            Val v = VisitExpression(new MemberAccessExpr(new VariableExpr(name), field));
+            var fieldRead = new MemberAccessExpr(new VariableExpr(name), field);
+            Val v = VisitExpression(fieldRead);
             bool un = IsUnionField(cls, field, out _);
-            fieldVals.Add((field, off, dt, un ? off + dt.SizeOf() : -1, v));
+            // A union field the flat storage still holds as None must be boxed as None: with no source
+            // expression the value read as its payload member and the slot's tag said "number".
+            fieldVals.Add((field, off, dt, un ? off + dt.SizeOf() : -1, v, un && IsNoneValued(fieldRead) ? fieldRead : null));
             off += dt.SizeOf() + (un ? 1 : 0);
         }
 
@@ -1817,11 +1848,11 @@ public partial class IRGenerator
         instanceClasses[qn] = cls;
         slotInstances[qn] = slot;
 
-        foreach (var (ffield, foff, fty, ftag, fv) in fieldVals)
+        foreach (var (ffield, foff, fty, ftag, fv, fsrc) in fieldVals)
         {
             if (ftag >= 0)
                 EmitSlotUnionFieldStore(slot, false, foff, fty, ftag, cls, ffield,
-                    null, fv, total, byteWise: true);
+                    fsrc, fv, total, byteWise: true);
             else
                 EmitSlotFieldStore(slot, false, foff, fty, fv, total, byteWise: true);
         }
@@ -3582,24 +3613,35 @@ public partial class IRGenerator
                     return;
                 }
         }
-        if (memExpr2.Object is VariableExpr slotInst)
+        // `objs[0].f = v` on a list of boxed instances: the element's slot, found by its constant index.
+        string? slotElementKey = memExpr2.Object is IndexExpr { Target: VariableExpr slotElemArr } slotElemIdx
+            && TryEvalElemConst(slotElemIdx.Index, out int slotElemK)
+            ? ResolveNameKey(slotElemArr.Name) + "__" + slotElemK : null;
+        if (memExpr2.Object is VariableExpr or IndexExpr && (memExpr2.Object is VariableExpr || slotElementKey != null))
         {
+            string slotInstName = memExpr2.Object is VariableExpr slotInstV ? slotInstV.Name : slotElementKey!;
             // Resolve the instance like the read side does: qualify with the inline prefix /
             // current function FIRST (so `self` inside a force-inlined method resolves to the
             // bound slot instance), then fall back to the bare name. Without the qualified form,
             // `self._field = v` in a force-inlined method chased a non-existent alias for bare
             // "self" and the slot store was silently dropped (e.g. sample()'s self._reads += 1).
             string Chase(string s) { while (s != null && variableAliases.TryGetValue(s, out var a)) s = a; return s; }
-            string qualified = !string.IsNullOrEmpty(currentInlinePrefix)
-                ? currentInlinePrefix + slotInst.Name
-                : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + slotInst.Name : slotInst.Name);
+            string qualified = slotElementKey != null ? slotInstName
+                : !string.IsNullOrEmpty(currentInlinePrefix)
+                    ? currentInlinePrefix + slotInstName
+                    : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + slotInstName : slotInstName);
             string sb = Chase(qualified);
-            if (sb == null || !slotInstances.ContainsKey(sb)) sb = Chase(slotInst.Name);
+            if (sb == null || !slotInstances.ContainsKey(sb)) sb = Chase(slotInstName);
             if (sb != null && slotInstances.TryGetValue(sb, out var slotArrW)
                 && instanceClasses.TryGetValue(sb, out var slotClsW)
                 && TryGetSlotFieldLayout(slotClsW, memExpr2.Member, out int slotOffW,
                     out var slotTyW, out int slotTagW))
             {
+                // The slot is now the field's storage, whatever the flat name was folded to before: a
+                // stale None fact on it made a later read through another name for the same instance
+                // (a loop variable over the list) answer `is None` without looking at the slot.
+                noneValuedNames.Remove(sb + "_" + memExpr2.Member);
+                constantVariables.Remove(sb + "_" + memExpr2.Member);
                 // Direct SRAM array (not a pointer): byte-offset store, matching construction.
                 int slotTotW = arraySizes.TryGetValue(slotArrW, out var tszW) ? tszW : 0;
                 if (slotTagW >= 0)
@@ -3817,7 +3859,30 @@ public partial class IRGenerator
             if (string.IsNullOrEmpty(baseName))
                 throw UserError("Unknown member access in assignment: " + memExpr2.Member, memExpr2);
             while (baseName != null && variableAliases.TryGetValue(baseName, out var alias)) baseName = alias;
+            if (memExpr2.Object is VariableExpr leftEarlyRecv
+                && (loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(leftEarlyRecv.Name))
+                    || loopVarLeftEarly.Contains("main." + leftEarlyRecv.Name) || loopVarLeftEarly.Contains(leftEarlyRecv.Name))
+                && !variableAliases.ContainsKey(ModuleQualifiedLocalKey(leftEarlyRecv.Name)))
+                throw UserError(
+                    $"'{leftEarlyRecv.Name}' was the loop variable of a loop over instances that can end early (break or "
+                    + "return), so after the loop it is the element where the loop stopped, which is a run-time fact "
+                    + "this compiler does not track. Store through the element's list instead.", memExpr2);
             var flattenedName = baseName + "_" + memExpr2.Member;
+            // The store twin of the read refusal: a name bound from a call that returned an instance holds only the
+            // handle, and `q.v = 5` wrote a field of nothing.
+            if (memExpr2.Object is VariableExpr handleRecv && objVal is Variable handleVar && baseName == handleVar.Name
+                && !instanceClasses.ContainsKey(baseName) && string.IsNullOrEmpty(InstanceClassOfName(handleRecv.Name))
+                && !variableAliases.ContainsKey(baseName) && !producedInstanceClasses.ContainsKey(baseName)
+                && !maybeInstanceClasses.ContainsKey(baseName)
+                && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
+                && !loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(handleRecv.Name))
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)
+                     && handleParams.Any(pn => pn == handleRecv.Name || pn.EndsWith("." + handleRecv.Name)))
+                && assignedMemberNamesByClass.Any(kv => kv.Value.Contains(memExpr2.Member)))
+                throw UserError(
+                    $"'{handleRecv.Name}' is a number here, so a store to its member '{memExpr2.Member}' would write a field of "
+                    + "nothing: it holds only the handle of an object a call returned, and the fields of that object live "
+                    + "under the callee's own names. Store where the object is bound.", memExpr2);
 
             // A field write kills the aliases that pointed AT it, exactly as a scalar
             // write does through ForgetBindingFacts: `x = self._f` files
@@ -5431,16 +5496,46 @@ public partial class IRGenerator
         + "reached so far in lowering order, so a read of an element that extend adds is refused. "
         + $"Declare the final size ('{name}: uint8[N] = [...]') or read it after the extend in the same module";
 
+    /// The bare names of the lists the program writes element-wise anywhere (`L[i] = v`, a swap, `L[i] += v`,
+    /// `L.reverse()`): a literal list with such a write is not the sequence its literal spells.
+    private readonly HashSet<string> writtenElementNames = new();
+
+    /// The arrays declared with a list literal (`xs: uint8[3] = [1, 2, 3]`, or the module list a write promoted
+    /// to one): CPython prints them as a list, where a bytearray prints `bytearray(b'..')`.
+    private readonly HashSet<string> listInitialisedArrays = new();
+
+    /// The arrays bound to a `b"..."` literal: they print as `b'..'`.
+    private readonly HashSet<string> bytesBoundArrays = new();
+
+    /// The keys a loop bound as an alias of an element instance: a rebinding of the name ends the alias.
+    private readonly HashSet<string> loopVarAliasKeys = new();
+
+    /// Loop variables whose alias ended with a loop that can leave early (break, return).
+    private readonly HashSet<string> loopVarLeftEarly = new();
+
     private void CollectWrittenSubscripts(ProgramNode main, IEnumerable<ProgramNode> modules)
     {
         extendedNames.Clear();
+        writtenElementNames.Clear();
+        void NoteTarget(Expression? t)
+        {
+            switch (t)
+            {
+                case IndexExpr { Target: VariableExpr v } ie: writtenSubscripts.Add(ie); writtenElementNames.Add(v.Name); break;
+                case IndexExpr { Target: MemberAccessExpr m } ie: writtenSubscripts.Add(ie); writtenElementNames.Add(m.Member); break;
+                case IndexExpr ie: writtenSubscripts.Add(ie); break;
+                case TupleExpr te: foreach (var e in te.Elements) NoteTarget(e); break;
+            }
+        }
         void Walk(IEnumerable<Statement> body)
         {
             foreach (var st in PyMCU.Frontend.TypeInference.WalkStatements(body))
                 switch (st)
                 {
-                    case AssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
-                    case AugAssignStmt { Target: IndexExpr t }: writtenSubscripts.Add(t); break;
+                    case AssignStmt a: NoteTarget(a.Target); break;
+                    case AugAssignStmt a: NoteTarget(a.Target); break;
+                    case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "reverse", Object: VariableExpr rv }, Args.Count: 0 } }:
+                        writtenElementNames.Add(rv.Name); break;
                     case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "extend" } em } }:
                         extendedNames.Add(em.Object is VariableExpr ev ? ev.Name
                             : em.Object is MemberAccessExpr eam ? eam.Member : ""); break;
@@ -7837,6 +7932,15 @@ public partial class IRGenerator
             ? currentInlinePrefix + stmt.Name
             : (!string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + stmt.Name : stmt.Name);
         variableTypes[q2] = dt;
+        // The module-level name is also a global slot (the scan sized it from its first literal): a later plain
+        // `q = 2` stores through that slot, so it has to be as wide as the declaration, or the store was a byte
+        // into a name declared int32 (the verifier's "written at UINT8 but used at INT32").
+        if (AtModuleLevelScope && string.IsNullOrEmpty(currentInlinePrefix)
+            && mutableGlobals.TryGetValue(currentModulePrefix + stmt.Name, out var scannedSlot)
+            && scannedSlot is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32
+            && dt is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16 or DataType.UINT32 or DataType.INT32
+            && dt != scannedSlot)
+            mutableGlobals[currentModulePrefix + stmt.Name] = dt;
         // A declared union knows its member list before the initializer's copy runs,
         // so the payload store can pick the member's width rather than the slot's.
         if (stmt.UnionMembers != null)
@@ -10375,7 +10479,8 @@ public partial class IRGenerator
                 {
                     for (int k = 0; k < Math.Min(count, le.Elements.Count); ++k)
                         if (TryEvalElemConst(le.Elements[k], out int v)) initVals[k] = v;
-                    arrayLiteralElements[qualified] = le.Elements;
+                    if (!writtenElementNames.Contains(stmt.Target)) arrayLiteralElements[qualified] = le.Elements;
+                    listInitialisedArrays.Add(qualified);
 
                     // An element the folder cannot reduce still has a value at run time.
                     // Only the constants were being stored, so `data: uint8[2] = [a, b]` with
@@ -10756,7 +10861,7 @@ public partial class IRGenerator
     /// subscript stores into the same slots the initialisers wrote.
     /// </summary>
     private bool TryVisitCtListAssign(VariableExpr target, List<Expression> elemExprs,
-                                      List<DataType>? elemTypes = null, bool keepTupleMark = false)
+                                      List<DataType>? elemTypes = null, bool keepTupleMark = false, bool isBytes = false)
     {
         string qualified = !string.IsNullOrEmpty(currentInlinePrefix)
             ? currentInlinePrefix + target.Name
@@ -10830,6 +10935,19 @@ public partial class IRGenerator
             }
 
             string elemName = qualified + "__" + k;
+
+            // An element that is the NAME of an instance is that instance, not a copy of its handle: the
+            // slot aliases it (as a hoisted `(a, b)` does), so a field read through the element reaches the
+            // fields the instance owns. A handle copy left `objs__0_v` unwritten and `for p in objs: p.v`
+            // read zero for a field holding a run-time value.
+            if (elemExprs[k] is VariableExpr instNameElem && ctorClasses[k] == null
+                && !string.IsNullOrEmpty(InstanceClassOfName(instNameElem.Name)))
+            {
+                VisitStatement(new AssignStmt(new VariableExpr(target.Name + "__" + k), instNameElem) { Line = instNameElem.Line });
+                instanceClasses[elemName] = InstanceClassOfName(instNameElem.Name)!;
+                continue;
+            }
+
             variableTypes[elemName] = slotDt;
 
             // ZCA constructor element: build the instance directly into the slot (like a plain
@@ -10873,6 +10991,7 @@ public partial class IRGenerator
             literalSequenceArrays.Remove(qualified);
             literalSeqElemKinds.Remove(qualified);
         }
+        if (isBytes) bytesBoundArrays.Add(qualified); else bytesBoundArrays.Remove(qualified);
         constSequenceBindings.Remove(qualified);
         if (allConst && !useSram && !writtenList)
             constSequenceBindings[qualified] =
@@ -11766,6 +11885,18 @@ public partial class IRGenerator
 
     private void VisitTupleUnpack(TupleUnpackStmt stmt)
     {
+        // `p, q = q, p` over instances: an instance is the storage its name owns (`p_v`, `p_f`), so the
+        // names cannot be exchanged by rebinding them, and copying only the handles moved nothing.
+        if (stmt.Value is TupleExpr instTuple && stmt.StarredIndex < 0 && instTuple.Elements.Count == stmt.Targets.Count
+            && instTuple.Elements.Any(e => e is VariableExpr iv && !string.IsNullOrEmpty(InstanceClassOfName(iv.Name)))
+            // only a real exchange: a target that is also read at ANOTHER position (`x, y = a, b` just aliases)
+            && Enumerable.Range(0, stmt.Targets.Count).Any(k => Enumerable.Range(0, instTuple.Elements.Count)
+                .Any(j => j != k && instTuple.Elements[j] is VariableExpr rv && rv.Name == stmt.Targets[k])))
+            throw UserError(
+                $"'{string.Join(", ", stmt.Targets)} = ...' exchanges instances: an instance is the storage its name "
+                + "owns, so the names cannot be swapped and the objects are not moved. Swap the fields one by one, "
+                + "or keep the instances in a list and swap the list entries' fields.", stmt);
+
         // `x, y = key`, where `key` is a NAME standing for a compile-time sequence (#352).
         //
         // This is what a two-index subscript's dunder writes: the pair arrives bound to the

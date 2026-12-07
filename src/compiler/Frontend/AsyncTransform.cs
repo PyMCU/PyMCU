@@ -1120,7 +1120,7 @@ public static class AsyncTransform
                 case TupleExpr tu:
                     return new TupleExpr(tu.Elements.Select(x => E(x, from)).ToList());
                 case ListExpr le:
-                    return new ListExpr(le.Elements.Select(x => E(x, from)).ToList());
+                    return new ListExpr(le.Elements.Select(x => E(x, from)).ToList()) { IsBytes = le.IsBytes };
                 case SetExpr se:
                     return new SetExpr(se.Elements.Select(x => E(x, from)).ToList());
                 case DictExpr de:

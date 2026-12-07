@@ -3038,7 +3038,7 @@ public class Parser
             // The whole `b"..."`, which is what the comment above says is the only thing here
             // worth pointing at: the elements were decoded from its payload and are not tokens
             // the user wrote.
-            return Located(new ListExpr(elems), bytesTok);
+            return Located(new ListExpr(elems) { IsBytes = true }, bytesTok);
         }
 
         if (Match(TokenType.String))

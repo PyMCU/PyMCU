@@ -202,8 +202,9 @@ public partial class IRGenerator
             // method) and stored a function from a def: the store was dropped and the first binding kept.
             var nonPlain = topLevel.OfType<AssignStmt>()
                 .Where(a => a.Target is VariableExpr tn && binds.GetValueOrDefault(tn.Name) == 1
-                            && a.Value is LambdaExpr or MemberAccessExpr)
-                .ToDictionary(a => ((VariableExpr)a.Target).Name, a => a.Value is LambdaExpr ? "a lambda" : "a method or attribute");
+                            && a.Value is LambdaExpr or MemberAccessExpr or NoneLiteral)
+                .ToDictionary(a => ((VariableExpr)a.Target).Name,
+                              a => a.Value is LambdaExpr ? "a lambda" : a.Value is NoneLiteral ? "None" : "a method or attribute");
             if (nonPlain.Count > 0)
                 foreach (var fn in AllDefs(ast))
                 {
@@ -380,6 +381,23 @@ public partial class IRGenerator
             throw UserError($"'{v.Name}' is an @inline function, which has no address to compare with a name rebound at run time.", v);
         return functionParams.ContainsKey(fn) ? new FunctionRef(fn) : null;
     }
+
+    /// Whether the name stands for a function (a def, an alias of one, or a function-pointer slot) and not for a
+    /// variable that happens to share its name. Such a name is always truthy.
+    private bool IsFunctionValuedName(VariableExpr v)
+    {
+        if (moduleFnDispatch.Count > 0 && DispatchSlotOf(v.Name) != null) return true;
+        // A name rebound to a function after another binding (`cb = None` ... `cb = f`) holds it as an alias.
+        if (loopFunctionAliases.TryGetValue(ModuleQualifiedLocalKey(v.Name), out var boundFn)
+            && (functionParams.ContainsKey(boundFn) || inlineFunctions.ContainsKey(boundFn))) return true;
+        if (ShadowingFrameKey(v.Name) != null || LocalScopeBinds(v.Name)) return false;
+        string fn = ResolveFunctionName(v.Name);
+        return functionParams.ContainsKey(fn) || inlineFunctions.ContainsKey(fn);
+    }
+
+    private string ModuleQualifiedLocalKey(string name)
+        => !string.IsNullOrEmpty(currentInlinePrefix) ? currentInlinePrefix + name
+         : !string.IsNullOrEmpty(currentFunction) ? currentFunction + "." + name : name;
 
     /// `op == inc`, `op != inc`, `op is inc`, `op is not inc` where `op` is a function-pointer slot: the
     /// two code addresses are compared at run time. Null when the comparison is not one.

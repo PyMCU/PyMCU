@@ -4733,6 +4733,7 @@ public partial class IRGenerator
                 // Returned straight (`return P(a)`) the constructor mints a slot per call.
                 if (inst.StartsWith("inline", StringComparison.Ordinal) && instanceClasses.ContainsKey(inst)
                     && variableAliases.Any(kv => kv.Value == inst && kv.Key != inst
+                        && !loopVarAliasKeys.Contains(kv.Key)
                         && !kv.Key.StartsWith("inline", StringComparison.Ordinal)
                         && !kv.Key.StartsWith("tmp_", StringComparison.Ordinal)
                         && !Temporary.IsScratchName(kv.Key)))
@@ -8576,6 +8577,7 @@ public partial class IRGenerator
     // min(xs): expanded to the above over the array's elements.
     private Val EmitMinBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         RefuseMinMaxOverInstances(expr, "min");
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "min");
@@ -8616,6 +8618,7 @@ public partial class IRGenerator
     // max(xs): expanded to the above over the array's elements.
     private Val EmitMaxBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         RefuseMinMaxOverInstances(expr, "max");
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "max");
@@ -8690,6 +8693,19 @@ public partial class IRGenerator
         return v;
     }
 
+    /// `sum([v + 1 for v in xs])`: a bracketed comprehension as the one argument of a reduction is the
+    /// generator expression it spells (the list is consumed on the spot), which already reads a stored list.
+    private static CallExpr ListCompArgAsGenerator(CallExpr expr)
+    {
+        if (expr.Args.Count == 0 || expr.Args[0] is not ListCompExpr lc) return expr;
+        var args = new List<Expression>(expr.Args)
+        {
+            [0] = new GeneratorExpr(lc.Element, lc.VarName, lc.Iterable, lc.Var2Name, lc.Iterable2, lc.Filter)
+                { Line = lc.Line, Column = lc.Column },
+        };
+        return new CallExpr(expr.Callee, args) { Line = expr.Line, Column = expr.Column };
+    }
+
     // sum(seq): fold a list literal or sum a fixed-size array's unrolled elements.
     //
     // Both lower to the `+` chain CPython evaluates, `seq[0] + seq[1] + ...`, through
@@ -8700,6 +8716,7 @@ public partial class IRGenerator
     // uint8 200 + 100 + 50 to 94.
     private Val EmitSumBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count > 0 && expr.Args[0] is GeneratorExpr)
             return EmitGenExpReduction(expr, "sum");
         if (expr.Args.Count != 1) throw UserError("sum() expects exactly one argument", expr.Callee);
@@ -8759,6 +8776,10 @@ public partial class IRGenerator
                             + "into it instead.", ArgAt(expr, 0));
 
         if (TryBufferTruthiness(expr.Args[0], out bool bufBool)) return new Constant(bufBool ? 1 : 0);
+
+        // None is falsy: `bool(cb)` for a name bound to None. Left to the comparison below it read as
+        // `cb != 0`, which None-valued names answer True.
+        if (IsNoneValued(expr.Args[0])) return new Constant(0);
 
         // `bool(obj)` asks the object the same question `if obj:` does. It lowered straight to
         // `obj != 0`, which compares whatever the instance collapsed to, so bool() answered 0
@@ -8954,6 +8975,7 @@ public partial class IRGenerator
     // OR-reduction over the elements.
     private Val EmitAnyBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count != 1) throw UserError("any() expects exactly one argument", expr.Callee);
         if (expr.Args[0] is GeneratorExpr) return EmitGenExpReduction(expr, "any");
         if (!(expr.Args[0] is ListExpr le)) throw UserError("any() requires a list literal argument", ArgAt(expr, 0));
@@ -8990,6 +9012,7 @@ public partial class IRGenerator
     // AND-reduction over the elements.
     private Val EmitAllBuiltin(CallExpr expr)
     {
+        expr = ListCompArgAsGenerator(expr);
         if (expr.Args.Count != 1) throw UserError("all() expects exactly one argument", expr.Callee);
         if (expr.Args[0] is GeneratorExpr) return EmitGenExpReduction(expr, "all");
         if (!(expr.Args[0] is ListExpr le)) throw UserError("all() requires a list literal argument", ArgAt(expr, 0));
@@ -10875,8 +10898,14 @@ public partial class IRGenerator
         if (LiveOptionalTag(arg) is { } live)
         {
             Val optPayload = EvalOptionalCarry(arg);
+            // A field of a boxed instance is read from its slot, with the tag beside it: the flat tag the name
+            // table holds is not the one the slot's methods keep.
+            var (printTag, printMembers) = (live.tag, live.members);
+            if (arg is MemberAccessExpr && TagOfVal(optPayload) is { } slotTag && ValNameOf(optPayload) is { } slotName
+                && optionalMembersByName.TryGetValue(slotName, out var slotMembers))
+                (printTag, printMembers) = (slotTag, slotMembers);
             beforeEmit?.Invoke();
-            EmitOptionalStream(writeStrFn, floatFn, optPayload, live.tag, live.members);
+            EmitOptionalStream(writeStrFn, floatFn, optPayload, printTag, printMembers);
             return true;
         }
         if (OptionalKeyOfExpr(arg) is { } noneKey && noneValuedNames.Contains(noneKey))
@@ -11626,7 +11655,7 @@ public partial class IRGenerator
     // the CPython repr, one uart_write_byte_repr call per byte at compile-time-known
     // indices. Returns false (caller falls back) when the size is not statically
     // known or the target stdlib has no repr helper.
-    private bool TryEmitByteArrayReprArg(string writeStrFn, Expression arg)
+    private bool TryEmitByteArrayReprArg(string writeStrFn, Expression arg, bool asBytes = false)
     {
         List<int>? indices = null;
         Expression? target = null;
@@ -11665,7 +11694,7 @@ public partial class IRGenerator
         string? reprFn = ResolveByteReprFn();
         if (reprFn == null) return false;
 
-        EmitStreamStr(writeStrFn, "bytearray(b'");
+        EmitStreamStr(writeStrFn, asBytes ? "b'" : "bytearray(b'");
         foreach (int i in indices)
         {
             Val b = VisitExpression(new IndexExpr(target, new IntegerLiteral(i)));
@@ -11674,7 +11703,7 @@ public partial class IRGenerator
             Emit(new Call(reprFn, new List<Val> { tmp }, tmp));
         }
 
-        EmitStreamStr(writeStrFn, "')");
+        EmitStreamStr(writeStrFn, asBytes ? "'" : "')");
         return true;
     }
 
@@ -13049,6 +13078,12 @@ public partial class IRGenerator
                 return;
             }
 
+            // CPython prints `<function f at 0x..>`; there is no address text to give, and the number the
+            // name lowers to read as 0.
+            if (arg is VariableExpr printedFn && IsFunctionValuedName(printedFn))
+                throw UserError($"print() of the function '{printedFn.Name}' has no text on this target "
+                    + "(CPython prints its repr and address). Print its result, or its name as a string.", printedFn);
+
             if (arg is BooleanLiteral pbl) { EmitStreamStr(writeStrFn, pbl.Value ? "True" : "False"); return; }
             if (IsBoolExpr(arg)) { EmitStreamBool(writeStrFn, arg); return; }
 
@@ -13057,6 +13092,9 @@ public partial class IRGenerator
             // `v = [GPIOR0.value + 1, ...]; print(v)` printed `0`. Ahead of
             // ModuleConstListValues: an all-constant literal resolves there too, and its
             // path writes tuple brackets for a LIST.
+            if (arg is VariableExpr bytesName && ResolveArrayVar(bytesName.Name) is { } bytesArr
+                && bytesBoundArrays.Contains(bytesArr.Name) && TryEmitByteArrayReprArg(writeStrFn, arg, asBytes: true))
+                return;
             if (arg is VariableExpr litSeqName && ResolveArrayVar(litSeqName.Name) is { } litSeq
                 && TryEmitLiteralSequenceRepr(writeStrFn, litSeq.Name,
                        tupleBoundNames.Contains(litSeq.Name) || IsTupleBound(litSeqName.Name), EmitPrintArg))
@@ -13089,6 +13127,18 @@ public partial class IRGenerator
             // A whole bytearray, an array slice, or a slice of a __getitem__ object
             // (microcontroller.nvm[0:4]): CPython-style bytearray(b'...') repr. As a
             // scalar the array VARIABLE streamed through decimal_u8 and printed garbage.
+            if (arg is VariableExpr listArrName && ResolveArrayVar(listArrName.Name) is { } listArr
+                && listInitialisedArrays.Contains(listArr.Name) && listArr.Size <= 64)
+            {
+                EmitStreamStr(writeStrFn, "[");
+                for (int li = 0; li < listArr.Size; ++li)
+                {
+                    if (li > 0) EmitStreamStr(writeStrFn, ", ");
+                    EmitPrintArg(new IndexExpr(arg, new IntegerLiteral(li)) { Line = arg.Line });
+                }
+                EmitStreamStr(writeStrFn, "]");
+                return;
+            }
             if (TryEmitByteArrayReprArg(writeStrFn, arg)) return;
 
             // `print((a, b))` is the tuple CPython prints, not a tuple the program builds

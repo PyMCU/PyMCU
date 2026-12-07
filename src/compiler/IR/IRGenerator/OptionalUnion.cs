@@ -3072,7 +3072,12 @@ public partial class IRGenerator
     private Val EmitSlotUnionFieldLoad(string arrName, bool isPtr, int off, DataType payloadTy,
         int tagOff, string cls, string field, int slotTotal)
     {
-        Val payload = EmitSlotFieldLoad(arrName, isPtr, off, payloadTy, slotTotal);
+        // The payload holds the live member's raw bytes. When no member is a float it is not a float: loading it
+        // as one made a target with a float register file convert the integer's bits (a uint8 3 read as 4e-45,
+        // printed 0), which the AVR byte-copy hid.
+        var members = ClassUnionMembers(cls, field);
+        DataType loadTy = payloadTy == DataType.FLOAT && !members.Contains("float") ? DataType.UINT32 : payloadTy;
+        Val payload = EmitSlotFieldLoad(arrName, isPtr, off, loadTy, slotTotal);
         Temporary tag = MakeTemp(DataType.UINT8);
         if (isPtr) Emit(new BytearrayLoad(arrName, new Constant(tagOff), tag));
         else Emit(new ArrayLoad(arrName, new Constant(tagOff), tag, DataType.UINT8, slotTotal));
@@ -3172,6 +3177,8 @@ public partial class IRGenerator
     /// array, where the field's address is already a computed pointer.
     private Val EmitSlotUnionFieldLoadAddr(Val addr, DataType payloadTy, string cls, string field)
     {
+        // Raw member bytes, not a float, unless a member is one (see EmitSlotUnionFieldLoad).
+        if (payloadTy == DataType.FLOAT && !ClassUnionMembers(cls, field).Contains("float")) payloadTy = DataType.UINT32;
         Temporary payload = MakeTemp(payloadTy);
         Emit(new LoadIndirect(addr, payload, payloadTy));
         Temporary tagAddr = MakeTemp(FlashPtrType);
@@ -3724,6 +3731,17 @@ public partial class IRGenerator
     /// Whether the expression can hand back a runtime-optional value: a provable None,
     /// a live optional name, or a call whose callee is tagged. Used before the operand
     /// is evaluated, so it answers from the AST alone.
+    private bool NameHoldsSlotInstance(string name)
+    {
+        foreach (var start in new[] { ModuleQualifiedLocalKey(name), name })
+        {
+            string cur = start;
+            for (int d = 0; d < 20 && variableAliases.TryGetValue(cur, out var nx) && !string.IsNullOrEmpty(nx); d++) cur = nx;
+            if (slotInstances.ContainsKey(cur)) return true;
+        }
+        return false;
+    }
+
     private bool ExprMayBeOptional(Expression? e) => e switch
     {
         null => false,
@@ -3731,6 +3749,12 @@ public partial class IRGenerator
         VariableExpr ve => OptionalKeyOf(ve.Name) != null || IsNoneValued(ve),
         CallExpr c => CalleeMayReturnOptional(c),
         TernaryExpr t => ExprMayBeOptional(t.TrueVal) || ExprMayBeOptional(t.FalseVal),
+        // A field some class keeps as a tagged union (`objs[0].f`, the element of a list of boxed
+        // instances): the probe says maybe, and the operand's own tag decides.
+        MemberAccessExpr { Object: IndexExpr } m => classFieldLayout.Keys.Any(c => IsUnionField(c, m.Member, out _)),
+        // The same field read through a name that holds a boxed instance (`a.f` after `objs[0].f = 3`).
+        MemberAccessExpr { Object: VariableExpr ov } m when slotInstances.Count > 0 && NameHoldsSlotInstance(ov.Name)
+            => classFieldLayout.Keys.Any(c => IsUnionField(c, m.Member, out _)),
         BinaryExpr { Op: AstBinOp.Or or AstBinOp.And } b
             => ExprMayBeOptional(b.Left) || ExprMayBeOptional(b.Right),
         _ => false,

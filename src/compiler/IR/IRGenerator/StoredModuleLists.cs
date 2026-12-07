@@ -94,6 +94,8 @@ public partial class IRGenerator
                 DataType.UINT16 => DataType.UINT32, DataType.INT16 => DataType.INT32, _ => t,
             };
             // VOID: the read of a stored list's own element (a swap), which adds nothing.
+            // The module-level names bound to a tuple literal (the temp a module-level swap goes through).
+            var moduleTupleValues = new Dictionary<string, List<Expression?>>();
             DataType? TypeOf(Expression e)
             {
                 switch (e)
@@ -114,8 +116,11 @@ public partial class IRGenerator
                             && !scopeLocals.Contains(iv.Name) && !scope.ContainsKey(iv.Name):
                         readCands.Add((key, iv.Name));
                         return DataType.VOID;
-                    case IndexExpr { Target: VariableExpr tv } when scopeLocals.Contains(tv.Name)
-                            && localValues.TryGetValue(tv.Name, out var tvals) && tvals.All(x => x is TupleExpr):
+                    case IndexExpr { Target: VariableExpr tv }
+                            when (scopeLocals.Contains(tv.Name) && localValues.TryGetValue(tv.Name, out var tvals)
+                                  || !scopeLocals.Contains(tv.Name) && !scope.ContainsKey(tv.Name)
+                                     && moduleTupleValues.TryGetValue(tv.Name, out tvals))
+                            && tvals.All(x => x is TupleExpr):
                     {
                         // An element of a local tuple (the temp a multiple assignment `L[0], L[1] = L[1], L[0]`
                         // is rewritten through) is as wide as the widest member of every tuple bound to it.
@@ -243,7 +248,13 @@ public partial class IRGenerator
                 foreach (var st in TypeInference.WalkStatements(body))
                     switch (st)
                     {
-                        case AssignStmt a: Store(a.Target, a.Value, shadow); Alias(a.Target, a.Value, shadow); break;
+                        case AssignStmt a:
+                            if (!inFunction && a.Target is VariableExpr mt0 && a.Value is TupleExpr)
+                            {
+                                if (!moduleTupleValues.TryGetValue(mt0.Name, out var mtl)) moduleTupleValues[mt0.Name] = mtl = new();
+                                mtl.Add(a.Value);
+                            }
+                            Store(a.Target, a.Value, shadow); Alias(a.Target, a.Value, shadow); break;
                         case AugAssignStmt a: Store(a.Target, a.Value, shadow); break;
                         // `L.reverse()` rewrites the elements in place: a store into every one of them.
                         case ExprStmt { Expr: CallExpr { Callee: MemberAccessExpr { Member: "reverse", Object: VariableExpr rv }, Args.Count: 0 } }:

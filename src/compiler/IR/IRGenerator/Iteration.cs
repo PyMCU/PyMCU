@@ -2045,7 +2045,30 @@ public partial class IRGenerator
         return rewritten;
     }
 
+    /// The loop variables a loop bound to an element instance (alias), forgotten where the loop ends so the
+    /// stale alias does not read as "a name still holds the object" to a later call that returns an instance.
+    private readonly List<string> loopInstanceAliases = new();
+
     private void VisitFor(ForStmt stmt)
+    {
+        int aliasMark = loopInstanceAliases.Count;
+        try { VisitForCore(stmt); }
+        finally
+        {
+            // After a loop that runs to its end the variable IS the last element, as in Python. After one
+            // that can leave early it is the element where it stopped, which is a run-time fact: the alias
+            // ends, and a later use of the name is refused with that reason.
+            if (LoopHasEarlyExit(stmt.Body))
+                for (int i = loopInstanceAliases.Count - 1; i >= aliasMark; --i)
+                {
+                    ForgetInstanceFacts(loopInstanceAliases[i]);
+                    loopVarLeftEarly.Add(loopInstanceAliases[i]);
+                }
+            loopInstanceAliases.RemoveRange(aliasMark, loopInstanceAliases.Count - aliasMark);
+        }
+    }
+
+    private void VisitForCore(ForStmt stmt)
     {
         if (EscapingLoopVarStores(stmt) is { } storing) { VisitFor(storing); return; }
 
@@ -2602,6 +2625,15 @@ public partial class IRGenerator
                             $"each element here is a pair, and '{stmt.VarName}' is one name, so there is " +
                             $"nowhere to put the second value. Write 'for {stmt.VarName}, second in ...' to " +
                             "unpack both.", elem);
+                    // `objs[0]`, the element of a list of instances: the loop variable is that instance.
+                    else if (elem is IndexExpr { Target: VariableExpr instArr } instElem
+                             && TryEvalElemConst(instElem.Index, out int instIdx)
+                             && ResolveNameKey(instArr.Name) + "__" + instIdx is var instKey
+                             && instanceClasses.ContainsKey(instKey))
+                    {
+                        BindLoopVarToInstance(instKey, varKey);
+                        EmitUnrolledIteration(stmt.Body, llBrk);
+                    }
                     else if (BindUnrolledRuntimeElement(varKey, elem, preEvaluated[ei], forcedWidth: widestDt))
                         EmitUnrolledIteration(stmt.Body, llBrk);
                     else throw UserError(

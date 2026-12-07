@@ -452,6 +452,6 @@ public partial class IRGenerator
     }
 
     /// Whether <paramref name="e"/> reads the name <paramref name="name"/>.
-    private static bool ReadsName(Expression? e, string name) =>
+    internal static bool ReadsName(Expression? e, string name) =>
         e != null && TypeInference.WalkExpressionTree(e).Any(x => x is VariableExpr v && v.Name == name);
 }

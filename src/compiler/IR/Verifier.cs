@@ -148,12 +148,18 @@ public static class Verifier
                     if (n0 != null) slotSrcs.Add(n0);
                 }
             var jumps = new List<(string kind, string target)>();
+            Instruction? prevIns = null;
             foreach (var ins in f.Body)
             {
                 CollectJumps(ins, jumps);
                 if (lastPhase) CheckStorageKeys(ins, f, declared, violations);
-                CheckReads(ins, f, writtenHere[f.Name], writtenSomewhere, declared,
-                    compileTime, violations);
+                // The copy of an Optional's payload right after a test of that slot's own tag is the
+                // guarded read an Optional by-value copy emits: it runs only when the tag says a
+                // payload exists, so a payload nothing ever writes is not a read of it.
+                if (!IsTagGuardedPayloadCopy(ins, prevIns))
+                    CheckReads(ins, f, writtenHere[f.Name], writtenSomewhere, declared,
+                        compileTime, violations);
+                prevIns = ins;
                 CheckWidths(ins, f, compileTime, slotSrcs, violations);
                 CheckIndexWidths(ins, f, flashTables, violations);
                 CheckTags(ins, f, fnByName, violations);
@@ -550,6 +556,19 @@ public static class Verifier
     // ---------------------------------------------------------------------
     // (d) no read of a slot no path writes
     // ---------------------------------------------------------------------
+
+    /// `jeq|jne N$tag, k, L` immediately followed by `copy N -> dst`.
+    private static bool IsTagGuardedPayloadCopy(Instruction ins, Instruction? prev)
+    {
+        if (ins is not Copy { Src: var src } || ValName(src) is not { } payload) return false;
+        var tag = prev switch
+        {
+            JumpIfEqual j => ValName(j.Src1),
+            JumpIfNotEqual j => ValName(j.Src1),
+            _ => null,
+        };
+        return tag != null && tag == payload + "$tag";
+    }
 
     private static void CheckReads(Instruction ins, Function f,
         HashSet<string> writtenHere, HashSet<string> writtenSomewhere,

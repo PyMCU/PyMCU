@@ -1898,7 +1898,7 @@ public partial class IRGenerator
                     => listBound,
                 // A list literal the function writes into is not a constant sequence any more:
                 // membership reads each of its slots.
-                VariableExpr rsl when SlotListElements(rsl.Name) is { } slotElems => slotElems,
+                VariableExpr rsl when SlotListElements(rsl.Name, loadArrays: true) is { } slotElems => slotElems,
                 // The same three tables reached through a FIELD. `num not in self.digits` is
                 // how a driver validates its argument, and it was refused by a sentence
                 // listing the spellings it had just been given.
@@ -1987,9 +1987,20 @@ public partial class IRGenerator
         if (expr.Op is AstBinOp.And or AstBinOp.Or && TryStaticOperandTruth(expr.Left, out bool leftTruth))
         {
             bool keepsLeft = (expr.Op == AstBinOp.And) != leftTruth;
+            // The expression evaluates to a FUNCTION (`f or 5`, `5 and f`): a function has no value to print,
+            // compare or store here, and the number it lowered to read as 0.
+            if ((keepsLeft ? expr.Left : expr.Right) is VariableExpr keptFn && IsFunctionValuedName(keptFn))
+                throw UserError($"'{keptFn.Name}' is a function, and this expression evaluates to it. A function has "
+                    + "no value to use here; call it, or test it in an `if`.", keptFn);
+            // `cb and 1` with cb None IS None; reading the name hands back its never-written slot.
+            if (keepsLeft && IsNoneValued(expr.Left)) return new NoneVal();
             return keepsLeft ? VisitExpression(expr.Left)
                 : VisitShortCircuitRight(expr.Left, expr.Right, expr.Op == AstBinOp.And);
         }
+
+        if (expr.Op is AstBinOp.And or AstBinOp.Or && expr.Right is VariableExpr rightFn && IsFunctionValuedName(rightFn))
+            throw UserError($"'{rightFn.Name}' is a function, and this expression can evaluate to it. A function has "
+                + "no value to use here; call it, or test it in an `if`.", rightFn);
 
         if (expr.Op == AstBinOp.And)
         {
@@ -2800,17 +2811,27 @@ public partial class IRGenerator
         // object whose __len__ says otherwise (#385). A field that really is None has no class,
         // so the rewrite leaves it alone and the check below still decides it (#334).
         Expression truthCond = LowerInstanceTruthiness(expr.Condition);
-        if (IsNoneValued(truthCond)) return VisitExpression(expr.FalseVal);
+        Val Arm(Expression arm)
+        {
+            // A conditional that evaluates to a function (`f if f else g`) has no value to hand on.
+            if (arm is VariableExpr armFn && IsFunctionValuedName(armFn))
+                throw UserError($"'{armFn.Name}' is a function, and this conditional evaluates to it. A function has "
+                    + "no value to use here; call it, or test it in an `if`.", armFn);
+            return VisitExpression(arm);
+        }
+        if (IsNoneValued(truthCond)) return Arm(expr.FalseVal);
         if (TryBufferTruthiness(truthCond, out bool bufTernTruthy))
-            return VisitExpression(bufTernTruthy ? expr.TrueVal : expr.FalseVal);
+            return Arm(bufTernTruthy ? expr.TrueVal : expr.FalseVal);
 
         // A bare optional as the condition is a tag test, not a payload read -- the
         // carry-eval keeps the section-8 refusal for everything inside the arms.
         Val cond = EvalOptionalCarry(truthCond);
+        // A condition that evaluated to None (`cb and 1` with cb None keeps the None) is false.
+        if (cond is NoneVal) return Arm(expr.FalseVal);
         if (cond is Constant c)
         {
-            if (c.Value != 0) return VisitExpression(expr.TrueVal);
-            return VisitExpression(expr.FalseVal);
+            if (c.Value != 0) return Arm(expr.TrueVal);
+            return Arm(expr.FalseVal);
         }
 
         string falseLabel = MakeLabel();
@@ -3538,19 +3559,43 @@ public partial class IRGenerator
     /// The elements of a list literal kept in slots (one variable per element), as expressions that read
     /// them, or null when the name is not such a list.
     /// </summary>
-    private List<Expression>? SlotListElements(string name)
+    private List<Expression>? SlotListElements(string name, bool loadArrays = false)
     {
         string key = ResolveNameKey(name);
-        if (!literalSequenceArrays.Contains(key) || !arraySizes.TryGetValue(key, out int n) || n == 0
-            || arraysWithVariableIndex.Contains(key) || moduleSramArrays.Contains(key)) return null;
-        var elems = new List<Expression>(n);
-        for (int k = 0; k < n; k++)
+        string? arrKey = ArrayKey(name) ?? (arraySizes.ContainsKey(key) ? key : null);
+        bool sram = arrKey != null && (arraysWithVariableIndex.Contains(arrKey) || moduleSramArrays.Contains(arrKey));
+        // A list kept in one variable per element (a literal bound to a local, or a local annotated array
+        // nothing indexes at run time): the elements are the slots.
+        string? slotKey = literalSequenceArrays.Contains(key) ? key
+            : arrKey != null && !sram && variableTypes.ContainsKey(arrKey + "__0") ? arrKey : null;
+        if (slotKey != null && !sram && !arraysWithVariableIndex.Contains(slotKey) && !moduleSramArrays.Contains(slotKey)
+            && arraySizes.TryGetValue(slotKey, out int n) && n > 0)
         {
-            string slot = key + "__" + k;
-            if (!variableTypes.TryGetValue(slot, out var dt)) return null;
-            elems.Add(new PreEvaluatedExpr(new Variable(slot, dt), null));
+            var elems = new List<Expression>(n);
+            for (int k = 0; k < n; k++)
+            {
+                string slot = slotKey + "__" + k;
+                if (!variableTypes.TryGetValue(slot, out var dt)) return null;
+                elems.Add(new PreEvaluatedExpr(new Variable(slot, dt), null));
+            }
+            return elems;
         }
-        return elems;
+        // A list promoted to storage by a write (an element store, a swap, reverse()) is an array: each
+        // element is loaded where it is read, so the read sees what the writes left.
+        if (loadArrays && arrKey != null && sram
+            && arrayElemTypes.TryGetValue(arrKey, out var adt) && arraySizes.TryGetValue(arrKey, out int an) && an is > 0 and <= 32
+            && !runtimeStrVars.ContainsKey(arrKey))
+        {
+            var loaded = new List<Expression>(an);
+            for (int k = 0; k < an; k++)
+            {
+                var tmp = MakeTemp(adt);
+                Emit(new ArrayLoad(arrKey, new Constant(k), tmp, adt, an));
+                loaded.Add(new PreEvaluatedExpr(tmp, null));
+            }
+            return loaded;
+        }
+        return null;
     }
 
     private Val VisitIndex(IndexExpr expr)
@@ -6904,36 +6949,108 @@ public partial class IRGenerator
             foreach (var e in rhsElems) elems.Add(VisitExpression(e));
         }
 
+        // A constant outside the range of the type it is compared with can never be equal to it: compared at
+        // that type it was truncated (`254 in xs` with xs an int8 array holding -2 answered True).
+        // The type a value is DECLARED with, when the name is known: the Val a module-scope read hands back can
+        // still carry the byte-wide default the first lowering gave the slot (`q: int16 = -2` read as uint8),
+        // which would drop -2 from `q in xs`.
+        (long lo, long hi)? RangeOf(Val v)
+        {
+            // A Variable's own Type can still be the byte-wide default of a module-scope slot, so only a name
+            // with a declared type answers; an unknown one says nothing and no element is dropped.
+            var t = v switch
+            {
+                Variable vv => (variableTypes.TryGetValue(vv.Name, out var dt) ? dt
+                                : mutableGlobals.TryGetValue(vv.Name, out var gt) ? gt : DataType.UNKNOWN) is var known
+                               && known != DataType.UNKNOWN && known == vv.Type ? known : DataType.UNKNOWN,
+                Temporary tt => tt.Type,
+                _ => DataType.UNKNOWN,
+            };
+            return t switch
+            {
+                DataType.UINT8 => (0, 255), DataType.INT8 => (-128, 127),
+                DataType.UINT16 => (0, 65535), DataType.INT16 => (-32768, 32767),
+                DataType.UINT32 => (0, 4294967295L), DataType.INT32 => (int.MinValue, int.MaxValue),
+                _ => null,
+            };
+        }
+        bool Fits(Val c, Val other)
+            => c is not Constant { Text: null } k || RangeOf(other) is not { } r || (k.AsLong >= r.lo && k.AsLong <= r.hi);
+        elems = elems.Where(e => Fits(lhs, e) && Fits(e, lhs)).ToList();
+        if (elems.Count == 0) return new Constant(negate ? 1 : 0);
+        // A uint32 constant past int32 is carried as its bit pattern with an Unsigned mark, and the store that put
+        // the same number into an element carries the pattern without it: folded against each other they were
+        // different numbers (`4000000000 in xs` was False for an element that held 4000000000).
+        static Val Pattern(Val v) => v is Constant { Unsigned: true, Text: null } u ? new Constant(u.Value) : v;
+        lhs = Pattern(lhs);
+        elems = elems.Select(Pattern).ToList();
+
+        // Two run-time values of different widths or signs compare at the narrower width, so a needle holding
+        // 65534 matched an int16 element holding -2. Both go to 32 bits first, each extended by its own type.
+        static bool Narrow(Val v) => v switch
+        {
+            Variable vv => vv.Type is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16,
+            Temporary tt => tt.Type is DataType.UINT8 or DataType.INT8 or DataType.UINT16 or DataType.INT16,
+            _ => false,
+        };
+        if (lhs is not Constant && elems.Any(e => e is not Constant && Narrow(e)))
+        {
+            Val Widen(Val v)
+            {
+                if (v is Constant) return v;
+                var wide = MakeTemp(DataType.INT32);
+                Emit(new Copy(v, wide));
+                return wide;
+            }
+            lhs = Widen(lhs);
+            elems = elems.Select(e => e is not Constant && Narrow(e) ? Widen(e) : e).ToList();
+        }
+
+        // A constant goes on the RIGHT of every compare: the AVR backend takes the width of a compare from a constant
+        // on its left, so `-128 != q` with q = -129 (an int16 variable) compared one byte and found 127 equal.
+        // The needle is the right operand against a run-time element, because the optimizer may turn it into a constant.
+        static DataType? Type32(Val v) => v switch
+        {
+            Variable vv => vv.Type, Temporary tt => tt.Type, _ => null,
+        };
+        // An int32 and a uint32 with the same bits are different numbers unless the signed one is not negative.
+        Val? MixedSignedSide(Val e)
+        {
+            if (Type32(e) is { } te && Type32(lhs) is { } tl
+                && ((te == DataType.INT32 && tl == DataType.UINT32) || (te == DataType.UINT32 && tl == DataType.INT32)))
+                return te == DataType.INT32 ? e : lhs;
+            return null;
+        }
+        Temporary EmitCompare(Val e)
+        {
+            Temporary c = MakeTemp(DataType.UINT8);
+            if (e is Constant) Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, e, c));
+            else Emit(new Binary(PyMCU.IR.BinaryOp.Equal, e, lhs, c));
+            if (MixedSignedSide(e) is not { } signedSide) return c;
+            Temporary r = MakeTemp(DataType.UINT8);
+            string done = MakeLabel();
+            Emit(new Copy(c, r));
+            Emit(new JumpIfZero(c, done));
+            Emit(new Binary(PyMCU.IR.BinaryOp.GreaterEqual, signedSide, new Constant(0), r));
+            Emit(new Label(done));
+            return r;
+        }
+        // `in` is the chain; `not in` is its negation, derived here and nowhere else.
         Temporary result = MakeTemp(DataType.UINT8);
+        Emit(new Copy(EmitCompare(elems[0]), result));
+        for (int i = 1; i < elems.Count; ++i)
+        {
+            Temporary ci = EmitCompare(elems[i]);
+            string endLbl = MakeLabel();
+            Emit(new JumpIfNotZero(result, endLbl));
+            Emit(new Copy(ci, result));
+            Emit(new Label(endLbl));
+        }
         if (negate)
         {
-            Temporary cmp = MakeTemp(DataType.UINT8);
-            Emit(new Binary(PyMCU.IR.BinaryOp.NotEqual, lhs, elems[0], cmp));
-            Emit(new Copy(cmp, result));
-            for (int i = 1; i < elems.Count; ++i)
-            {
-                Temporary ci = MakeTemp(DataType.UINT8);
-                Emit(new Binary(PyMCU.IR.BinaryOp.NotEqual, lhs, elems[i], ci));
-                string endLbl = MakeLabel();
-                Emit(new JumpIfZero(result, endLbl));
-                Emit(new Copy(ci, result));
-                Emit(new Label(endLbl));
-            }
-        }
-        else
-        {
-            Temporary cmp = MakeTemp(DataType.UINT8);
-            Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, elems[0], cmp));
-            Emit(new Copy(cmp, result));
-            for (int i = 1; i < elems.Count; ++i)
-            {
-                Temporary ci = MakeTemp(DataType.UINT8);
-                Emit(new Binary(PyMCU.IR.BinaryOp.Equal, lhs, elems[i], ci));
-                string endLbl = MakeLabel();
-                Emit(new JumpIfNotZero(result, endLbl));
-                Emit(new Copy(ci, result));
-                Emit(new Label(endLbl));
-            }
+            Temporary notIn = MakeTemp(DataType.UINT8);
+            Emit(new Binary(PyMCU.IR.BinaryOp.Equal, result, new Constant(0), notIn));
+            return notIn;
         }
 
         return result;
@@ -7955,13 +8072,29 @@ public partial class IRGenerator
                 .Distinct()
                 .OrderBy(n => n)
                 .ToList();
-            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe)
+            if (expr.Object is VariableExpr leftEarly
+                && (loopVarLeftEarly.Contains(ModuleQualifiedLocalKey(leftEarly.Name))
+                    || loopVarLeftEarly.Contains("main." + leftEarly.Name) || loopVarLeftEarly.Contains(leftEarly.Name)))
                 throw UserError(
-                    $"'{numVe.Name}' is a number here, so it has no member '{expr.Member}'. "
+                    $"'{leftEarly.Name}' was the loop variable of a loop over instances that can end early (break or "
+                    + "return), so after the loop it is the element where the loop stopped, which is a run-time fact "
+                    + $"this compiler does not track. Read the element through its list instead.", expr);
+            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var thisParams)
+                     && thisParams.Any(pn => pn == numVe.Name || pn.EndsWith("." + numVe.Name))))
+                throw UserError(
+                    $"'{numVe.Name}' is a number here, so it has no member '{expr.Member}'. '{expr.Member}' is a field of "
+                    + $"{string.Join(", ", ownersOfMember)}, and this name holds only the instance's handle: it was bound "
+                    + "by a statement that does not carry the fields (a swap of instances, a copy through a call, a "
+                    + $"loop variable that outlived its loop). Bind the instance by name (`{numVe.Name} = obj`) or read "
+                    + "it through its list.", expr);
+            if (ownersOfMember.Count > 0 && expr.Object is VariableExpr numVe2)
+                throw UserError(
+                    $"'{numVe2.Name}' is a number here, so it has no member '{expr.Member}'. "
                     + $"'{expr.Member}' is a field of {string.Join(", ", ownersOfMember)}, and an "
                     + "instance passed to a parameter that declares no type arrives as a plain "
                     + $"number. Annotate the parameter with its class, e.g. "
-                    + $"`{numVe.Name}: {ownersOfMember[0]}`.",
+                    + $"`{numVe2.Name}: {ownersOfMember[0]}`.",
                     expr);
             throw UserError($"'{expr.Member}' is not a member of a numeric value", expr);
         }
@@ -8032,6 +8165,20 @@ public partial class IRGenerator
             // shape that does carry its fields through a temporary has answered above. Reading
             // on would fabricate that name and read 0 with no diagnostic (#526), while a METHOD
             // on the same receiver is already refused -- so refuse the field the same way.
+            // A NAME bound from a call that returned an instance (`q = ident(p)`) is only the handle: it has no class
+            // here and no fields under its own name, so `q.v` read a slot nothing wrote (0) and `q.v = 5` was lost.
+            if (objVal is Variable recvVar && baseName == recvVar.Name && !instanceClasses.ContainsKey(baseName)
+                && !variableAliases.ContainsKey(baseName) && !producedInstanceClasses.ContainsKey(baseName)
+                && !maybeInstanceClasses.ContainsKey(baseName)
+                && !variableTypes.ContainsKey(flattenedName) && !mutableGlobals.ContainsKey(flattenedName)
+                && expr.Object is VariableExpr handleName
+                && !(functionParams.TryGetValue(currentFunction ?? "", out var handleParams)
+                     && handleParams.Any(pn => pn == handleName.Name || pn.EndsWith("." + handleName.Name)))
+                && assignedMemberNamesByClass.Where(kv => kv.Value.Contains(expr.Member)).Select(kv => kv.Key).Any())
+                throw UserError(
+                    $"'{handleName.Name}' is a number here, so it has no member '{expr.Member}': it holds only the handle of an "
+                    + "object a call returned, and the fields of that object live under the callee's own names. Return the "
+                    + "instance from an @inline function, or read the field where the object is bound.", expr);
             if (objVal is Temporary recvTmp && baseName == recvTmp.Name
                 && !variableTypes.ContainsKey(flattenedName)
                 && !mutableGlobals.ContainsKey(flattenedName))

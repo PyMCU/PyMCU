@@ -488,7 +488,7 @@ def e_constant(node):
         return {"k": "Str", "value": strip_triple_quote_newline(node, v)}
     if isinstance(v, bytes):
         # What the C# parser produces for b"...": a list of byte values.
-        return {"k": "List", "elements": [{"k": "Int", "value": b, "line": line_of(node)} for b in v]}
+        return {"k": "List", "bytes": True, "elements": [{"k": "Int", "value": b, "line": line_of(node)} for b in v]}
     if v is Ellipsis:
         raise Unsupported(
             "'...' is the Ellipsis literal, and PyMCU has no value for one. As a placeholder "
